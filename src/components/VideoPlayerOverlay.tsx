@@ -256,29 +256,18 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   };
 
   const handlePiP = async () => {
-    const el = videoRef.current as (HTMLVideoElement & {
-      webkitSupportsPresentationMode?: (mode: string) => boolean;
-      webkitSetPresentationMode?: (mode: string) => void;
-      webkitPresentationMode?: string;
-    }) | null;
+    const el = videoRef.current as (HTMLVideoElement & { webkitSetPresentationMode?: (m: string) => void }) | null;
     if (!el) return;
     try {
-      if (document.pictureInPictureElement || el.webkitPresentationMode === 'picture-in-picture') {
-        if (document.pictureInPictureElement) {
-          await document.exitPictureInPicture();
-        } else if (el.webkitSetPresentationMode) {
-          el.webkitSetPresentationMode('inline');
-        }
-      } else {
-        if (el.paused) await el.play();
-        if (document.pictureInPictureEnabled && el.requestPictureInPicture) {
-          await el.requestPictureInPicture();
-        } else if (el.webkitSetPresentationMode && el.webkitSupportsPresentationMode?.('picture-in-picture')) {
-          el.webkitSetPresentationMode('picture-in-picture');
-        }
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+      } else if (document.pictureInPictureEnabled && el.requestPictureInPicture) {
+        await el.requestPictureInPicture();
+      } else if (el.webkitSetPresentationMode) {
+        el.webkitSetPresentationMode('picture-in-picture');
       }
     } catch {
-      // ignore PiP restrictions
+      // ignore PiP errors on restricted devices
     }
   };
 
