@@ -1,0 +1,824 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  BadgeCheck,
+  Camera,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  ExternalLink,
+  Heart,
+  ListVideo,
+  Loader2,
+  Lock,
+  LogOut,
+  Play,
+  PlayCircle,
+  Plus,
+  Settings,
+  Share2,
+  Star,
+  Trash2,
+  User as UserIcon,
+} from 'lucide-react';
+import loginBg from '../assets/images/yucine_login_bg_1798662221304.jpg';
+import type {
+  ThemeMode,
+  UserRatingRecord,
+  UserWatchList,
+  VideoItem,
+  WatchProgress,
+} from '../../shared/types';
+import { formatDuration, formatRemaining } from '../lib/format';
+import { VideoPoster } from './VideoPoster';
+import { YuCineLogo } from './YuCineLogo';
+
+export type ProfileSubpage =
+  | 'root'
+  | 'yuapps'
+  | 'lists'
+  | 'favorites'
+  | 'ratings'
+  | 'continue'
+  | 'edit-profile'
+  | 'set-password';
+
+const YUAPPS_CATALOG = [
+  {
+    name: 'YuBooks Reader',
+    subtitle: 'leia e ouça seus livros',
+    url: 'https://yubooks-reader-yuapps.pages.dev/',
+    iconUrl: 'https://yubooks-reader-yuapps.pages.dev/icon-192.png?v=2',
+  },
+  {
+    name: 'Oblivion',
+    subtitle: 'músicas e vídeos',
+    url: 'https://oblivion-ana.pages.dev/',
+    iconUrl: 'https://oblivion-ana.pages.dev/apple-touch-icon.png',
+  },
+  {
+    name: 'StarPlay',
+    subtitle: 'músicas e vídeos',
+    url: 'https://starplay-2br.pages.dev/',
+    iconUrl: 'https://starplay-2br.pages.dev/starplay_icon.png',
+  },
+  {
+    name: 'YuEstuda',
+    subtitle: 'estudos e simulados',
+    url: 'https://yuestuda-yuapps.pages.dev/',
+    iconUrl: 'https://yuestuda-yuapps.pages.dev/apple-touch-icon.png',
+  },
+  {
+    name: 'YuFinance',
+    subtitle: 'controle financeiro',
+    url: 'https://controle-financeiro-yuapps.pages.dev/',
+    iconUrl:
+      "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='112' fill='%236d28d9'/%3E%3Crect x='96' y='150' width='320' height='220' rx='36' fill='%23ede9fe'/%3E%3Ccircle cx='352' cy='260' r='28' fill='%236d28d9'/%3E%3Ctext x='150' y='285' font-family='Arial' font-size='92' font-weight='bold' fill='%236d28d9'%3ER$%3C/text%3E%3C/svg%3E",
+  },
+  {
+    name: 'YuFood',
+    subtitle: 'receitas e alimentação',
+    url: 'https://yufood-yuapps.pages.dev/',
+    iconUrl:
+      "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='112' fill='%236d28d9'/%3E%3Ctext x='256' y='345' font-size='235' text-anchor='middle'%3E%F0%9F%8D%BD%EF%B8%8F%3C/text%3E%3C/svg%3E",
+  },
+];
+
+export interface ProfileScreenProps {
+  userName: string;
+  userEmail?: string;
+  userPhoto?: string;
+  isGuest: boolean;
+  hasPasswordProvider: boolean;
+  theme: ThemeMode;
+  favorites: VideoItem[];
+  lists: UserWatchList[];
+  ratings: Record<string, UserRatingRecord>;
+  history: WatchProgress[];
+  onPlay: (video: VideoItem, queue?: VideoItem[], startAt?: number) => void;
+  onRemoveFavorite: (videoKey: string) => Promise<void>;
+  onCreateList: (name: string) => Promise<void>;
+  onDeleteList: (listId: string) => Promise<void>;
+  onRemoveFromList: (listId: string, videoKey: string) => Promise<void>;
+  onUpdateRating: (record: UserRatingRecord, stars: number) => Promise<void>;
+  onRemoveProgress: (videoKey: string) => Promise<void>;
+  onUpdateProfile: (displayName: string, photoUrl: string) => Promise<{ ok: boolean; error?: string }>;
+  onUpdatePassword: (
+    newPassword: string,
+    currentPassword?: string
+  ) => Promise<{ ok: boolean; error?: string; mode?: 'linked' | 'updated' }>;
+  onOpenSettings: () => void;
+  onLogout: () => void;
+}
+
+export const ProfileScreen: React.FC<ProfileScreenProps> = ({
+  userName,
+  userEmail,
+  userPhoto,
+  isGuest,
+  hasPasswordProvider,
+  theme,
+  favorites,
+  lists,
+  ratings,
+  history,
+  onPlay,
+  onRemoveFavorite,
+  onCreateList,
+  onDeleteList,
+  onRemoveFromList,
+  onUpdateRating,
+  onRemoveProgress,
+  onUpdateProfile,
+  onUpdatePassword,
+  onOpenSettings,
+  onLogout,
+}) => {
+  const [subpage, setSubpage] = useState<ProfileSubpage>('root');
+  const [sharedCopied, setSharedCopied] = useState(false);
+
+  // Edit profile form
+  const [editName, setEditName] = useState(userName);
+  const [editPhoto, setEditPhoto] = useState(userPhoto || '');
+  const [editBusy, setEditBusy] = useState(false);
+  const [editMsg, setEditMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Password form
+  const [curPassword, setCurPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [pwdBusy, setPwdBusy] = useState(false);
+  const [pwdMsg, setPwdMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Lists creation
+  const [newListName, setNewListName] = useState('');
+  const [creatingList, setCreatingList] = useState(false);
+
+  useEffect(() => {
+    setEditName(userName);
+    setEditPhoto(userPhoto || '');
+  }, [userName, userPhoto]);
+
+  const isLight = theme === 'light';
+  const ratingEntries = Object.values(ratings);
+  const continueEntries = history.filter((h) => !h.completed && h.positionSec > 5);
+  const handleHandle = userEmail
+    ? `@${userEmail.split('@')[0].toLowerCase().replace(/[^a-z0-9._-]/g, '')}`
+    : '@convidado';
+
+  const handleShare = async () => {
+    const shareUrl = window.location.origin;
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: 'YuCine', url: shareUrl });
+        return;
+      }
+      await navigator.clipboard?.writeText(shareUrl);
+      setSharedCopied(true);
+      setTimeout(() => setSharedCopied(false), 1800);
+    } catch {
+      // ignore cancelled share
+    }
+  };
+
+  const openSubpage = (next: ProfileSubpage) => {
+    setEditMsg(null);
+    setPwdMsg(null);
+    setSubpage(next);
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editName.trim() || editBusy) return;
+    setEditBusy(true);
+    setEditMsg(null);
+    const res = await onUpdateProfile(editName.trim(), editPhoto.trim());
+    setEditBusy(false);
+    if (res.ok) {
+      setEditMsg({ ok: true, text: 'Perfil atualizado.' });
+    } else {
+      setEditMsg({ ok: false, text: res.error || 'Não foi possível salvar.' });
+    }
+  };
+
+  const handleSavePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwdMsg(null);
+    if (newPassword.length < 6) {
+      setPwdMsg({ ok: false, text: 'A senha precisa ter pelo menos 6 caracteres.' });
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setPwdMsg({ ok: false, text: 'As senhas não conferem.' });
+      return;
+    }
+    setPwdBusy(true);
+    const res = await onUpdatePassword(newPassword, hasPasswordProvider ? curPassword : undefined);
+    setPwdBusy(false);
+    if (res.ok) {
+      setCurPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setPwdMsg({
+        ok: true,
+        text: res.mode === 'linked' ? 'Senha definida na sua conta.' : 'Senha alterada com sucesso.',
+      });
+    } else {
+      setPwdMsg({ ok: false, text: res.error || 'Erro ao definir senha.' });
+    }
+  };
+
+  const handleCreateListSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newListName.trim() || creatingList) return;
+    setCreatingList(true);
+    await onCreateList(newListName.trim());
+    setNewListName('');
+    setCreatingList(false);
+  };
+
+  const subpageTitles: Record<Exclude<ProfileSubpage, 'root'>, string> = {
+    yuapps: 'YuApps',
+    lists: 'Minhas listas',
+    favorites: 'Favoritos',
+    ratings: 'Minhas avaliações',
+    continue: 'Continuar assistindo',
+    'edit-profile': 'Editar perfil',
+    'set-password': 'Definir senha',
+  };
+
+  // Dedicated Perfil Subpages (Back ALWAYS returns strictly to Perfil root)
+  if (subpage !== 'root') {
+    return (
+      <div className="min-h-screen yc-bg pb-36 pt-safe">
+        <header className="sticky top-0 z-20 flex items-center gap-3 px-4 sm:px-7 pt-4 pb-3 bg-[var(--yc-bg)]/85 backdrop-blur-xl">
+          <button
+            type="button"
+            aria-label="Voltar para o Perfil"
+            onClick={() => setSubpage('root')}
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full yc-surface text-[var(--yc-text)]"
+          >
+            <ChevronLeft className="h-5 w-5" />
+          </button>
+          <h1 className="font-display text-[22px] font-bold tracking-tight text-[var(--yc-text)]">
+            {subpageTitles[subpage]}
+          </h1>
+        </header>
+
+        <div key={subpage} className="mx-auto max-w-2xl px-4 sm:px-7 pt-2 space-y-4 yc-slide-in">
+          {subpage === 'yuapps' && (
+            <div className="overflow-hidden rounded-[26px] yc-glass-panel yc-divide-y">
+              {YUAPPS_CATALOG.map((app) => (
+                <a
+                  key={app.name}
+                  href={app.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center gap-3.5 px-4 py-4 text-left hover:bg-white/[0.04] transition"
+                >
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-2xl bg-black/40 border border-white/15">
+                    <img src={app.iconUrl} alt={app.name} className="h-full w-full object-cover" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="font-display text-[15.5px] font-semibold text-[var(--yc-text)]">{app.name}</p>
+                    <p className="text-[13px] yc-muted truncate">{app.subtitle}</p>
+                  </div>
+                  <ExternalLink className="h-4 w-4 yc-muted shrink-0" />
+                </a>
+              ))}
+            </div>
+          )}
+
+          {subpage === 'lists' && (
+            <div className="space-y-4">
+              <form onSubmit={handleCreateListSubmit} className="flex gap-2.5">
+                <input
+                  type="text"
+                  value={newListName}
+                  onChange={(e) => setNewListName(e.target.value)}
+                  placeholder="Nova lista"
+                  className="h-11 flex-1 rounded-full yc-surface px-4 text-[14.5px] text-[var(--yc-text)] placeholder:text-[var(--yc-text-muted)] focus:outline-none focus:border-violet-500"
+                />
+                <button
+                  type="submit"
+                  disabled={!newListName.trim() || creatingList}
+                  aria-label="Criar lista"
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-gradient-to-r from-blue-600 to-violet-600 text-white disabled:opacity-50"
+                >
+                  <Plus className="h-5 w-5" />
+                </button>
+              </form>
+
+              {lists.length === 0 ? (
+                <div className="rounded-[26px] yc-glass-panel px-4 py-12 text-center text-[14.5px] yc-muted">
+                  Nenhuma lista criada
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {lists.map((list) => (
+                    <div key={list.listId} className="overflow-hidden rounded-[26px] yc-glass-panel">
+                      <div className="flex items-center justify-between px-4 py-3.5 border-b yc-divider">
+                        <div className="min-w-0">
+                          <h2 className="truncate font-display text-[16px] font-semibold text-[var(--yc-text)]">
+                            {list.name}
+                          </h2>
+                          <p className="text-[12px] yc-muted font-mono-num">{list.items.length} vídeos</p>
+                        </div>
+                        <button
+                          type="button"
+                          aria-label={`Excluir ${list.name}`}
+                          onClick={() => void onDeleteList(list.listId)}
+                          className="flex h-9 w-9 items-center justify-center rounded-full yc-muted hover:text-rose-400"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
+
+                      {list.items.length > 0 && (
+                        <div className="yc-divide-y">
+                          {list.items.map((item) => (
+                            <div key={item.videoKey} className="flex items-center gap-3 px-4 py-3">
+                              <button
+                                type="button"
+                                onClick={() => onPlay(item, list.items)}
+                                className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                              >
+                                <div className="h-14 w-24 shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
+                                  <VideoPoster src={item.posterUrl} title={item.title} aspect="video" className="h-full w-full" />
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <p className="truncate text-[14.5px] font-semibold text-[var(--yc-text)]">{item.title}</p>
+                                  {item.duration > 0 && (
+                                    <p className="mt-0.5 text-[12px] yc-muted font-mono-num">{formatDuration(item.duration)}</p>
+                                  )}
+                                </div>
+                              </button>
+                              <button
+                                type="button"
+                                aria-label="Remover da lista"
+                                onClick={() => void onRemoveFromList(list.listId, item.videoKey)}
+                                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full yc-muted hover:text-rose-400"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {subpage === 'favorites' && (
+            <div className="overflow-hidden rounded-[26px] yc-glass-panel yc-divide-y">
+              {favorites.length === 0 ? (
+                <div className="px-4 py-12 text-center text-[14.5px] yc-muted">Nenhum filme favoritado</div>
+              ) : (
+                favorites.map((item) => (
+                  <div key={item.videoKey} className="flex items-center gap-3 px-4 py-3">
+                    <button
+                      type="button"
+                      onClick={() => onPlay(item, favorites)}
+                      className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                    >
+                      <div className="h-14 w-24 shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
+                        <VideoPoster src={item.posterUrl} title={item.title} aspect="video" className="h-full w-full" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-[14.5px] font-semibold text-[var(--yc-text)]">{item.title}</p>
+                        <p className="mt-0.5 text-[12px] yc-muted font-mono-num">
+                          {[item.year, item.audioType, item.duration > 0 ? formatDuration(item.duration) : '']
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </p>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Remover dos favoritos"
+                      onClick={() => void onRemoveFavorite(item.videoKey)}
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full yc-muted hover:text-rose-400"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
+          {subpage === 'ratings' && (
+            <div className="overflow-hidden rounded-[26px] yc-glass-panel yc-divide-y">
+              {ratingEntries.length === 0 ? (
+                <div className="px-4 py-12 text-center text-[14.5px] yc-muted">Nenhuma avaliação salva</div>
+              ) : (
+                ratingEntries.map((record) => (
+                  <div key={record.ratingKey} className="flex items-center justify-between gap-3 px-4 py-3.5">
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[15px] font-medium text-[var(--yc-text)]">{record.title}</p>
+                      <div className="mt-1.5 flex items-center gap-1">
+                        {[1, 2, 3, 4, 5].map((star) => (
+                          <button
+                            key={star}
+                            type="button"
+                            aria-label={`${star} estrelas`}
+                            onClick={() => void onUpdateRating(record, star)}
+                            className="p-0.5 transition-transform active:scale-90"
+                          >
+                            <Star
+                              className={`h-4.5 w-4.5 ${
+                                star <= record.stars ? 'fill-amber-400 text-amber-400' : 'text-[var(--yc-text-muted)]/50'
+                              }`}
+                            />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label="Remover avaliação"
+                      onClick={() => void onUpdateRating(record, 0)}
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full yc-muted hover:text-rose-400"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
+          {subpage === 'continue' && (
+            <div className="overflow-hidden rounded-[26px] yc-glass-panel yc-divide-y">
+              {continueEntries.length === 0 ? (
+                <div className="px-4 py-12 text-center text-[14.5px] yc-muted">Nenhum vídeo em andamento</div>
+              ) : (
+                continueEntries.map((entry) => {
+                  const pct =
+                    entry.durationSec > 0 ? Math.min(100, Math.round((entry.positionSec / entry.durationSec) * 100)) : 0;
+                  const video: VideoItem = {
+                    videoKey: entry.videoKey,
+                    source: entry.source,
+                    title: entry.title,
+                    channelId: entry.channelId,
+                    channelName: entry.channelName,
+                    posterUrl: entry.posterUrl,
+                    streamUrl: entry.streamUrl,
+                    duration: entry.durationSec,
+                    sizeBytes: 0,
+                    year: entry.year,
+                  };
+                  return (
+                    <div key={entry.videoKey} className="flex items-center gap-3 px-4 py-3">
+                      <button
+                        type="button"
+                        onClick={() => onPlay(video, undefined, entry.positionSec)}
+                        className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                      >
+                        <div className="relative h-14 w-24 shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
+                          <VideoPoster src={entry.posterUrl} title={entry.title} aspect="video" className="h-full w-full" />
+                          <span className="absolute inset-0 flex items-center justify-center">
+                            <span className="flex h-7 w-7 items-center justify-center rounded-full bg-black/55 text-white">
+                              <Play className="h-3.5 w-3.5 fill-current ml-0.5" />
+                            </span>
+                          </span>
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-[14.5px] font-semibold text-[var(--yc-text)]">{entry.title}</p>
+                          <p className="mt-0.5 text-[12px] yc-muted font-mono-num">
+                            {entry.durationSec > 0 ? formatRemaining(entry.positionSec, entry.durationSec) : ''}
+                          </p>
+                          <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-white/15">
+                            <div
+                              className="h-full rounded-full bg-gradient-to-r from-violet-500 to-blue-400"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Remover de continuar assistindo"
+                        onClick={() => void onRemoveProgress(entry.videoKey)}
+                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full yc-muted hover:text-rose-400"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+
+          {subpage === 'edit-profile' && (
+            <form onSubmit={handleSaveProfile} className="rounded-[26px] yc-glass-panel p-5 space-y-5">
+              <div className="flex items-center gap-4">
+                <div className="flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-full ring-2 ring-white/25 yc-icon-ring text-2xl font-bold text-[var(--yc-text)]">
+                  {editPhoto ? (
+                    <img src={editPhoto} alt={editName} referrerPolicy="no-referrer" className="h-full w-full object-cover" />
+                  ) : (
+                    <span>{(editName || 'Y').slice(0, 1).toUpperCase()}</span>
+                  )}
+                </div>
+                <div className="flex flex-col gap-2">
+                  <p className="text-[14px] font-semibold text-[var(--yc-text)]">{editName || 'Usuário'}</p>
+                  {editPhoto ? (
+                    <button
+                      type="button"
+                      onClick={() => setEditPhoto('')}
+                      className="inline-flex h-9 items-center justify-center gap-1.5 rounded-full yc-surface px-4 text-[12.5px] font-medium text-rose-400 hover:bg-rose-500/10 transition"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>Remover foto atual</span>
+                    </button>
+                  ) : (
+                    <p className="text-[12.5px] yc-muted">Exibindo inicial do nome no círculo</p>
+                  )}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-[13px] font-medium yc-muted">Nome</label>
+                <input
+                  type="text"
+                  required
+                  maxLength={80}
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  placeholder="Seu nome"
+                  className="h-12 w-full rounded-2xl yc-surface px-4 text-[15px] text-[var(--yc-text)] focus:outline-none focus:border-violet-500"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-[13px] font-medium yc-muted">Link da foto (opcional)</label>
+                <input
+                  type="url"
+                  maxLength={500}
+                  value={editPhoto}
+                  onChange={(e) => setEditPhoto(e.target.value)}
+                  placeholder="https://..."
+                  className="h-12 w-full rounded-2xl yc-surface px-4 text-[14px] text-[var(--yc-text)] placeholder:text-[var(--yc-text-muted)] focus:outline-none focus:border-violet-500"
+                />
+              </div>
+
+              {editMsg && (
+                <p className={`text-[13.5px] ${editMsg.ok ? 'text-emerald-400' : 'text-rose-400'}`}>{editMsg.text}</p>
+              )}
+
+              <button
+                type="submit"
+                disabled={editBusy || !editName.trim()}
+                className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-gradient-to-r from-blue-600 to-violet-600 text-[15px] font-semibold text-white disabled:opacity-60"
+              >
+                {editBusy && <Loader2 className="h-4 w-4 animate-spin" />}
+                <span>Salvar alterações</span>
+              </button>
+            </form>
+          )}
+
+          {subpage === 'set-password' && !isGuest && (
+            <form onSubmit={handleSavePassword} className="rounded-[26px] yc-glass-panel p-5 space-y-4">
+              {hasPasswordProvider && (
+                <div className="space-y-1.5">
+                  <label className="block text-[13px] font-medium yc-muted">Senha atual</label>
+                  <input
+                    type="password"
+                    value={curPassword}
+                    onChange={(e) => setCurPassword(e.target.value)}
+                    placeholder="Senha atual"
+                    className="h-12 w-full rounded-2xl yc-surface px-4 text-[15px] text-[var(--yc-text)] focus:outline-none focus:border-violet-500"
+                  />
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <label className="block text-[13px] font-medium yc-muted">Nova senha</label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="Mínimo 6 caracteres"
+                  className="h-12 w-full rounded-2xl yc-surface px-4 text-[15px] text-[var(--yc-text)] focus:outline-none focus:border-violet-500"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-[13px] font-medium yc-muted">Confirmar senha</label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Repita a senha"
+                  className="h-12 w-full rounded-2xl yc-surface px-4 text-[15px] text-[var(--yc-text)] focus:outline-none focus:border-violet-500"
+                />
+              </div>
+
+              {pwdMsg && (
+                <p className={`text-[13.5px] ${pwdMsg.ok ? 'text-emerald-400' : 'text-rose-400'}`}>{pwdMsg.text}</p>
+              )}
+
+              <button
+                type="submit"
+                disabled={pwdBusy}
+                className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-gradient-to-r from-blue-600 to-violet-600 text-[15px] font-semibold text-white disabled:opacity-60"
+              >
+                {pwdBusy && <Loader2 className="h-4 w-4 animate-spin" />}
+                <span>{hasPasswordProvider ? 'Atualizar senha' : 'Definir senha'}</span>
+              </button>
+            </form>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // Perfil Root View matching Reference Image 1 (image_fedba44c.webp)
+  const avatarSrc = userPhoto || loginBg;
+
+  const menuRows: Array<{
+    id: string;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    onClick: () => void;
+    danger?: boolean;
+    hidden?: boolean;
+  }> = [
+    { id: 'lists', label: 'Minhas listas', icon: ListVideo, onClick: () => openSubpage('lists') },
+    { id: 'favorites', label: 'Favoritos', icon: Heart, onClick: () => openSubpage('favorites') },
+    { id: 'ratings', label: 'Minhas avaliações', icon: Star, onClick: () => openSubpage('ratings') },
+    { id: 'continue', label: 'Continuar assistindo', icon: PlayCircle, onClick: () => openSubpage('continue') },
+    { id: 'edit-profile', label: 'Editar perfil', icon: UserIcon, onClick: () => openSubpage('edit-profile') },
+    {
+      id: 'set-password',
+      label: 'Definir senha',
+      icon: Lock,
+      onClick: () => openSubpage('set-password'),
+      hidden: isGuest,
+    },
+    { id: 'settings', label: 'Configurações', icon: Settings, onClick: onOpenSettings },
+    { id: 'logout', label: 'Sair', icon: LogOut, onClick: onLogout, danger: true },
+  ];
+
+  return (
+    <div className="min-h-screen yc-bg pb-36">
+      {/* Top Cat-Cinema Banner fading smoothly into theme background */}
+      <div className="relative h-[228px] w-full overflow-hidden select-none">
+        <img
+          src={loginBg}
+          alt=""
+          aria-hidden="true"
+          className={`h-full w-full object-cover object-center ${isLight ? 'opacity-30' : 'opacity-95'}`}
+        />
+        <div
+          className="absolute inset-0"
+          style={{
+            background: isLight
+              ? 'linear-gradient(180deg, rgba(244,245,249,0.22) 0%, rgba(244,245,249,0.72) 72%, var(--yc-bg) 100%)'
+              : theme === 'black'
+                ? 'linear-gradient(180deg, rgba(0,0,0,0.34) 0%, rgba(0,0,0,0.12) 44%, rgba(0,0,0,0.82) 84%, #000000 100%)'
+                : 'linear-gradient(180deg, rgba(2,5,16,0.38) 0%, rgba(2,5,16,0.14) 44%, rgba(2,5,16,0.84) 84%, #020510 100%)',
+          }}
+        />
+
+        {/* Top Bar over Banner */}
+        <div
+          className="absolute inset-x-0 top-0 z-10 flex items-center justify-between px-4 sm:px-7"
+          style={{ paddingTop: 'calc(env(safe-area-inset-top, 0px) + 14px)' }}
+        >
+          <YuCineLogo size="md" wordmarkTone={isLight ? 'auto' : 'light'} />
+          <button
+            type="button"
+            aria-label="Compartilhar"
+            onClick={() => void handleShare()}
+            className="flex h-10 w-10 items-center justify-center rounded-full yc-surface text-white"
+          >
+            {sharedCopied ? <Check className="h-4.5 w-4.5 text-emerald-400" /> : <Share2 className="h-4.5 w-4.5" />}
+          </button>
+        </div>
+      </div>
+
+      <div className="relative z-10 mx-auto max-w-2xl px-4 sm:px-7 -mt-12 space-y-4">
+        {/* Profile Avatar + Identity + Edit Profile Button */}
+        <div className="flex items-end gap-3.5">
+          <div className="flex h-[84px] w-[84px] shrink-0 items-center justify-center overflow-hidden rounded-full border-2 border-white/30 bg-black/50 shadow-2xl">
+            <img
+              src={avatarSrc}
+              alt={userName}
+              referrerPolicy="no-referrer"
+              className="h-full w-full object-cover"
+            />
+          </div>
+
+          <div className="min-w-0 flex-1 pb-1">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <h1 className="truncate font-display text-[22px] font-bold leading-tight text-[var(--yc-text)]">
+                {userName}
+              </h1>
+              {!isGuest && <BadgeCheck className="h-4.5 w-4.5 shrink-0 text-violet-400 fill-violet-500/20" />}
+            </div>
+            <p className="truncate text-[13px] yc-muted">{handleHandle}</p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => openSubpage('edit-profile')}
+            className="mb-1 h-9 shrink-0 rounded-full yc-surface px-4 text-[13px] font-medium text-[var(--yc-text)] hover:border-white/25 transition whitespace-nowrap"
+          >
+            Editar perfil
+          </button>
+        </div>
+
+        {/* 3-Column Stats Liquid Glass Bar */}
+        <div className="grid grid-cols-3 overflow-hidden rounded-[22px] yc-glass-panel">
+          <button
+            type="button"
+            onClick={() => openSubpage('favorites')}
+            className="py-3.5 px-2 text-center hover:bg-white/[0.04] transition"
+            style={{ borderRight: '1px solid var(--yc-divider)' }}
+          >
+            <p className="font-display text-[20px] font-bold leading-none text-[var(--yc-text)] font-mono-num">
+              {favorites.length}
+            </p>
+            <p className="mt-1.5 text-[12px] yc-muted">Favoritos</p>
+          </button>
+          <button
+            type="button"
+            onClick={() => openSubpage('lists')}
+            className="py-3.5 px-2 text-center hover:bg-white/[0.04] transition"
+            style={{ borderRight: '1px solid var(--yc-divider)' }}
+          >
+            <p className="font-display text-[20px] font-bold leading-none text-[var(--yc-text)] font-mono-num">
+              {lists.length}
+            </p>
+            <p className="mt-1.5 text-[12px] yc-muted">Listas</p>
+          </button>
+          <button
+            type="button"
+            onClick={() => openSubpage('ratings')}
+            className="py-3.5 px-2 text-center hover:bg-white/[0.04] transition"
+          >
+            <p className="font-display text-[20px] font-bold leading-none text-[var(--yc-text)] font-mono-num">
+              {ratingEntries.length}
+            </p>
+            <p className="mt-1.5 text-[12px] yc-muted">Avaliações</p>
+          </button>
+        </div>
+
+        {/* Clean YuApps Glass Card (text + chevron only, no app icons inside) */}
+        <button
+          type="button"
+          onClick={() => openSubpage('yuapps')}
+          className="flex w-full items-center justify-between rounded-[22px] yc-glass-panel px-4.5 py-3.5 text-left hover:bg-white/[0.04] transition"
+        >
+          <div className="min-w-0">
+            <p className="font-display text-[15.5px] font-semibold text-[var(--yc-text)]">YuApps</p>
+            <p className="text-[12.5px] yc-muted">Conheça outros apps</p>
+          </div>
+          <ChevronRight className="h-4.5 w-4.5 yc-muted shrink-0" />
+        </button>
+
+        {/* Menu Card (NO Telegram here; hairline dividers) */}
+        <div className="overflow-hidden rounded-[24px] yc-glass-panel yc-divide-y">
+          {menuRows
+            .filter((r) => !r.hidden)
+            .map(({ id, label, icon: Icon, onClick, danger }) => (
+              <button
+                key={id}
+                type="button"
+                onClick={onClick}
+                className={`flex w-full items-center gap-3.5 px-4 py-3 text-left transition ${
+                  danger ? 'hover:bg-rose-500/10' : 'hover:bg-white/[0.04]'
+                }`}
+              >
+                <div
+                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                    danger
+                      ? 'bg-rose-500/12 border border-rose-400/20 text-rose-400'
+                      : 'yc-icon-ring text-[var(--yc-text)]'
+                  }`}
+                >
+                  <Icon className="h-[17px] w-[17px]" />
+                </div>
+                <span
+                  className={`flex-1 text-[14.5px] font-medium ${
+                    danger ? 'text-rose-400' : 'text-[var(--yc-text)]'
+                  }`}
+                >
+                  {label}
+                </span>
+                <ChevronRight className={`h-4.5 w-4.5 shrink-0 ${danger ? 'text-rose-400/70' : 'yc-muted'}`} />
+              </button>
+            ))}
+        </div>
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,593 @@
+import React, { useState } from 'react';
+import {
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Info,
+  ListVideo,
+  Loader2,
+  LogOut,
+  Moon,
+  Play,
+  Send,
+  Smartphone,
+  Star,
+  Trash2,
+  User as UserIcon,
+  X,
+} from 'lucide-react';
+import type {
+  TelegramStatus,
+  ThemeMode,
+  UserPreferences,
+  UserRatingRecord,
+  UserWatchList,
+} from '../../shared/types';
+import { usePWAInstall } from '../hooks/usePWAInstall';
+
+export type SettingsPage =
+  | 'root'
+  | 'account'
+  | 'telegram'
+  | 'appearance'
+  | 'playback'
+  | 'lists'
+  | 'ratings'
+  | 'about';
+
+interface SettingsScreenProps {
+  userName: string;
+  userEmail?: string;
+  userPhoto?: string;
+  isGuest: boolean;
+  prefs: UserPreferences;
+  telegramStatus: TelegramStatus;
+  lists: UserWatchList[];
+  ratings: Record<string, UserRatingRecord>;
+  initialPage?: SettingsPage;
+  onBackToProfile: () => void;
+  onOpenLibraryLists: () => void;
+  onRemoveRating: (ratingKey: string) => Promise<void>;
+  onUpdatePrefs: (patch: Partial<UserPreferences>) => void;
+  onLogout: () => void;
+  onSendTelegramCode: (phone: string) => Promise<{ ok: boolean; error?: string }>;
+  onVerifyTelegramCode: (
+    code: string,
+    password?: string
+  ) => Promise<{ ok: boolean; needsPassword?: boolean; error?: string }>;
+  onDisconnectTelegram: () => Promise<void>;
+}
+
+const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2];
+
+export const SettingsScreen: React.FC<SettingsScreenProps> = ({
+  userName,
+  userEmail,
+  userPhoto,
+  isGuest,
+  prefs,
+  telegramStatus,
+  lists,
+  ratings,
+  initialPage = 'root',
+  onBackToProfile,
+  onOpenLibraryLists,
+  onRemoveRating,
+  onUpdatePrefs,
+  onLogout,
+  onSendTelegramCode,
+  onVerifyTelegramCode,
+  onDisconnectTelegram,
+}) => {
+  const [page, setPage] = useState<SettingsPage>(initialPage);
+  const [openedTgFromAccount, setOpenedTgFromAccount] = useState(false);
+  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+  const [showIOSGuide, setShowIOSGuide] = useState(false);
+
+  const [tgStep, setTgStep] = useState<'phone' | 'code' | 'password'>(
+    telegramStatus.needsPassword ? 'password' : 'phone'
+  );
+  const [phone, setPhone] = useState('+55');
+  const [code, setCode] = useState('');
+  const [twoFaPassword, setTwoFaPassword] = useState('');
+  const [tgBusy, setTgBusy] = useState(false);
+  const [tgError, setTgError] = useState('');
+
+  const handleBack = () => {
+    setTgError('');
+    if (page === 'telegram' && openedTgFromAccount) {
+      setOpenedTgFromAccount(false);
+      setPage('account');
+      return;
+    }
+    if (page === 'telegram' && initialPage === 'telegram') {
+      onBackToProfile();
+      return;
+    }
+    if (page !== 'root') {
+      setPage('root');
+    } else {
+      onBackToProfile();
+    }
+  };
+
+  const handleSendCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setTgBusy(true);
+    setTgError('');
+    const res = await onSendTelegramCode(phone);
+    setTgBusy(false);
+    if (res.ok) {
+      setTgStep('code');
+      setCode('');
+    } else {
+      setTgError(res.error || 'Erro ao enviar código.');
+    }
+  };
+
+  const handleVerify = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setTgBusy(true);
+    setTgError('');
+    const res = await onVerifyTelegramCode(code, tgStep === 'password' ? twoFaPassword : undefined);
+    setTgBusy(false);
+    if (res.ok) {
+      setCode('');
+      setTwoFaPassword('');
+      setTgStep('phone');
+    } else if (res.needsPassword) {
+      setTgStep('password');
+      setTgError(res.error || '');
+    } else {
+      setTgError(res.error || 'Código inválido.');
+    }
+  };
+
+  const handleDisconnect = async () => {
+    setTgBusy(true);
+    setTgError('');
+    await onDisconnectTelegram();
+    setTgBusy(false);
+    setTgStep('phone');
+  };
+
+  const pageTitle: Record<SettingsPage, string> = {
+    root: 'Configurações',
+    account: 'Conta',
+    telegram: 'Telegram',
+    appearance: 'Aparência',
+    playback: 'Reprodução',
+    lists: 'Listas',
+    ratings: 'Avaliações',
+    about: 'Sobre e Legal',
+  };
+
+  const rows: Array<{
+    id: SettingsPage;
+    label: string;
+    subtitle: string;
+    icon: React.ComponentType<{ className?: string }>;
+  }> = [
+    {
+      id: 'account',
+      label: 'Conta',
+      subtitle: isGuest
+        ? 'Gerencie sua sessão local'
+        : telegramStatus.connected
+          ? 'Conta conectada e Telegram ativo'
+          : 'Gerencie sua conta e conecte o Telegram',
+      icon: UserIcon,
+    },
+    { id: 'appearance', label: 'Aparência', subtitle: 'Tema, cores e interface', icon: Moon },
+    { id: 'playback', label: 'Reprodução', subtitle: 'Velocidade e próximo episódio', icon: Play },
+    { id: 'lists', label: 'Listas', subtitle: 'Suas listas e coleções', icon: ListVideo },
+    { id: 'ratings', label: 'Avaliações', subtitle: 'Suas notas e favoritos avaliados', icon: Star },
+    { id: 'about', label: 'Sobre e Legal', subtitle: 'Versão, termos e privacidade', icon: Info },
+  ];
+
+  const themeOptions: Array<{ id: ThemeMode; label: string; swatch: string }> = [
+    { id: 'oled-blue', label: 'OLED Pro azul', swatch: '#050c24' },
+    { id: 'black', label: 'Preto', swatch: '#000000' },
+    { id: 'light', label: 'Claro', swatch: '#f4f5f9' },
+  ];
+
+  const ratingEntries = Object.values(ratings);
+
+  return (
+    <div className="fixed inset-0 z-30 overflow-y-auto yc-bg pb-36">
+      {/* Clean Header WITHOUT Banner Image matching image_de0a7ed7.webp */}
+      <header
+        className="sticky top-0 z-20 flex items-center gap-3.5 px-4 sm:px-7 pb-4 bg-[var(--yc-bg)]/85 backdrop-blur-xl"
+        style={{ paddingTop: 'calc(env(safe-area-inset-top, 0px) + 16px)' }}
+      >
+        <button
+          type="button"
+          aria-label="Voltar"
+          onClick={handleBack}
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full yc-surface text-[var(--yc-text)]"
+        >
+          <ChevronLeft className="h-5 w-5" />
+        </button>
+        <h1 className="font-display text-[22px] font-bold tracking-tight text-[var(--yc-text)]">
+          {pageTitle[page]}
+        </h1>
+      </header>
+
+      <div key={page} className="mx-auto max-w-2xl px-4 sm:px-7 pt-1 space-y-4 yc-slide-in">
+        {page === 'root' && (
+          <>
+            <div className="overflow-hidden rounded-[28px] yc-glass-panel yc-divide-y">
+              {rows.map(({ id, label, subtitle, icon: Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setPage(id)}
+                  className="flex w-full items-center gap-3.5 px-4 py-4 text-left hover:bg-white/[0.04] transition"
+                >
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl yc-icon-ring text-[var(--yc-text)]">
+                    <Icon className="h-[19px] w-[19px]" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[15.5px] font-semibold text-[var(--yc-text)]">{label}</p>
+                    <p className="mt-0.5 truncate text-[12.5px] yc-muted">{subtitle}</p>
+                  </div>
+                  <ChevronRight className="h-4.5 w-4.5 yc-muted shrink-0" />
+                </button>
+              ))}
+            </div>
+
+            {!isInstalled && (isInstallable || isIOS) && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (isInstallable) {
+                    void install();
+                  } else {
+                    setShowIOSGuide(true);
+                  }
+                }}
+                className="flex w-full items-center gap-3.5 rounded-[24px] yc-glass-panel px-4 py-3.5 text-left hover:bg-white/[0.04] transition"
+              >
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl yc-icon-ring text-[var(--yc-text)]">
+                  <Smartphone className="h-[18px] w-[18px]" />
+                </div>
+                <span className="flex-1 text-[15px] font-medium text-[var(--yc-text)]">
+                  {isIOS ? 'Adicionar à tela inicial' : 'Instalar aplicativo'}
+                </span>
+                <ChevronRight className="h-4.5 w-4.5 yc-muted shrink-0" />
+              </button>
+            )}
+
+            <p className="pt-2 text-center text-[12.5px] yc-muted">YuCine · Versão 2.4.1</p>
+          </>
+        )}
+
+        {page === 'account' && (
+          <div className="space-y-4">
+            <div className="flex items-center gap-3.5 rounded-[26px] yc-glass-panel p-4">
+              <div className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-full yc-icon-ring text-lg font-semibold text-[var(--yc-text)]">
+                {userPhoto ? (
+                  <img src={userPhoto} alt={userName} referrerPolicy="no-referrer" className="h-full w-full object-cover" />
+                ) : (
+                  <span>{(userName || 'Y').slice(0, 1).toUpperCase()}</span>
+                )}
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="truncate font-display text-[17px] font-semibold text-[var(--yc-text)]">{userName}</p>
+                {userEmail && <p className="truncate text-[13px] yc-muted">{userEmail}</p>}
+              </div>
+            </div>
+
+            <div className="overflow-hidden rounded-[26px] yc-glass-panel yc-divide-y">
+              <div className="flex items-center justify-between px-4 py-4">
+                <span className="text-[14px] yc-muted">Nome</span>
+                <span className="text-[14.5px] font-medium text-[var(--yc-text)]">{userName}</span>
+              </div>
+              {userEmail && (
+                <div className="flex items-center justify-between px-4 py-4">
+                  <span className="text-[14px] yc-muted">E-mail</span>
+                  <span className="text-[14.5px] font-medium text-[var(--yc-text)] truncate max-w-[65%]">
+                    {userEmail}
+                  </span>
+                </div>
+              )}
+              {!isGuest && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenedTgFromAccount(true);
+                    setPage('telegram');
+                  }}
+                  className="flex w-full items-center justify-between gap-3 px-4 py-4 text-left hover:bg-white/[0.04] transition"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl yc-icon-ring text-[var(--yc-text)]">
+                      <Send className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-[14.5px] font-medium text-[var(--yc-text)] flex items-center gap-2">
+                        <span>{telegramStatus.connected ? 'Telegram conectado' : 'Conectar Telegram'}</span>
+                        {telegramStatus.connected && <Check className="h-4 w-4 text-emerald-400" />}
+                      </p>
+                      {telegramStatus.connected && telegramStatus.phoneMasked && (
+                        <p className="text-[12px] yc-muted font-mono-num truncate">
+                          {[telegramStatus.phoneMasked, telegramStatus.username ? `@${telegramStatus.username}` : '']
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <ChevronRight className="h-4.5 w-4.5 yc-muted shrink-0" />
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={onLogout}
+              className="flex h-12 w-full items-center justify-center gap-2 rounded-[22px] yc-glass-panel text-[15px] font-semibold text-rose-400 hover:bg-rose-500/10 transition"
+            >
+              <LogOut className="h-4.5 w-4.5" />
+              <span>Sair</span>
+            </button>
+          </div>
+        )}
+
+        {page === 'telegram' && !isGuest && (
+          <div className="rounded-[26px] yc-glass-panel p-5 space-y-4">
+            {telegramStatus.connected ? (
+              <>
+                <div className="flex items-center gap-3.5">
+                  <div className="flex h-12 w-12 items-center justify-center rounded-full yc-icon-ring text-emerald-400">
+                    <Check className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="font-display text-[17px] font-semibold text-[var(--yc-text)]">
+                      {telegramStatus.accountName || 'Conectado'}
+                    </p>
+                    <p className="text-[13px] yc-muted font-mono-num">
+                      {[telegramStatus.phoneMasked, telegramStatus.username ? `@${telegramStatus.username}` : '']
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={tgBusy}
+                  onClick={handleDisconnect}
+                  className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-rose-500/15 border border-rose-400/20 text-[14.5px] font-semibold text-rose-400 hover:bg-rose-500/25 transition disabled:opacity-60"
+                >
+                  {tgBusy && <Loader2 className="h-4 w-4 animate-spin" />}
+                  <span>Desconectar Telegram</span>
+                </button>
+              </>
+            ) : tgStep === 'phone' ? (
+              <form onSubmit={handleSendCode} className="space-y-3.5">
+                <input
+                  type="tel"
+                  required
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  placeholder="+55 11 99999-9999"
+                  className="h-12 w-full rounded-2xl yc-surface px-4 text-[15px] text-[var(--yc-text)] placeholder:text-[var(--yc-text-muted)] font-mono-num focus:outline-none focus:border-violet-500"
+                />
+                {tgError && <p className="text-[13px] text-rose-400">{tgError}</p>}
+                <button
+                  type="submit"
+                  disabled={tgBusy}
+                  className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-gradient-to-r from-blue-600 to-violet-600 text-[15px] font-semibold text-white disabled:opacity-60"
+                >
+                  {tgBusy && <Loader2 className="h-4 w-4 animate-spin" />}
+                  <span>Enviar código</span>
+                </button>
+              </form>
+            ) : (
+              <form onSubmit={handleVerify} className="space-y-3.5">
+                {tgStep === 'code' ? (
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    required
+                    value={code}
+                    onChange={(e) => setCode(e.target.value)}
+                    placeholder="Código"
+                    className="h-12 w-full rounded-2xl yc-surface px-4 text-[16px] tracking-widest text-center text-[var(--yc-text)] font-mono-num focus:outline-none focus:border-violet-500"
+                  />
+                ) : (
+                  <input
+                    type="password"
+                    required
+                    value={twoFaPassword}
+                    onChange={(e) => setTwoFaPassword(e.target.value)}
+                    placeholder="Senha em duas etapas"
+                    className="h-12 w-full rounded-2xl yc-surface px-4 text-[15px] text-[var(--yc-text)] focus:outline-none focus:border-violet-500"
+                  />
+                )}
+                {tgError && <p className="text-[13px] text-rose-400">{tgError}</p>}
+                <button
+                  type="submit"
+                  disabled={tgBusy}
+                  className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-gradient-to-r from-blue-600 to-violet-600 text-[15px] font-semibold text-white disabled:opacity-60"
+                >
+                  {tgBusy && <Loader2 className="h-4 w-4 animate-spin" />}
+                  <span>Confirmar</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTgStep('phone');
+                    setTgError('');
+                  }}
+                  className="h-10 w-full text-[13.5px] font-medium yc-muted hover:text-[var(--yc-text)]"
+                >
+                  Trocar número
+                </button>
+              </form>
+            )}
+          </div>
+        )}
+
+        {page === 'appearance' && (
+          <div className="overflow-hidden rounded-[26px] yc-glass-panel yc-divide-y">
+            {themeOptions.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => onUpdatePrefs({ theme: opt.id })}
+                className="flex w-full items-center justify-between px-4 py-4 text-left hover:bg-white/[0.04] transition"
+              >
+                <div className="flex items-center gap-3">
+                  <span
+                    className="h-7 w-7 rounded-full border border-white/15 shadow-inner"
+                    style={{ backgroundColor: opt.swatch }}
+                  />
+                  <span className="text-[15px] font-medium text-[var(--yc-text)]">{opt.label}</span>
+                </div>
+                {prefs.theme === opt.id && <Check className="h-5 w-5 text-violet-400" />}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {page === 'playback' && (
+          <div className="space-y-4">
+            <div className="overflow-hidden rounded-[26px] yc-glass-panel">
+              <button
+                type="button"
+                onClick={() => onUpdatePrefs({ autoNextEpisode: !prefs.autoNextEpisode })}
+                className="flex w-full items-center justify-between px-4 py-4"
+              >
+                <span className="text-[15px] font-medium text-[var(--yc-text)]">Próximo episódio automático</span>
+                <span
+                  className={`flex h-7 w-12 items-center rounded-full p-1 transition ${
+                    prefs.autoNextEpisode ? 'bg-violet-600 justify-end' : 'bg-white/15 justify-start'
+                  }`}
+                >
+                  <span className="h-5 w-5 rounded-full bg-white shadow" />
+                </span>
+              </button>
+            </div>
+
+            <div className="overflow-hidden rounded-[26px] yc-glass-panel yc-divide-y">
+              <div className="px-4 py-3 text-[13px] font-medium yc-muted">Velocidade padrão</div>
+              <div className="flex flex-wrap gap-2 p-3">
+                {SPEEDS.map((s) => (
+                  <button
+                    key={s}
+                    type="button"
+                    onClick={() => onUpdatePrefs({ defaultSpeed: s })}
+                    className={`h-9 rounded-full px-4 text-[13.5px] font-medium font-mono-num transition ${
+                      prefs.defaultSpeed === s ? 'bg-violet-600 text-white' : 'yc-surface text-[var(--yc-text)]'
+                    }`}
+                  >
+                    {s}x
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {page === 'lists' && (
+          <div className="space-y-4">
+            <div className="overflow-hidden rounded-[26px] yc-glass-panel yc-divide-y">
+              {lists.length === 0 ? (
+                <div className="px-4 py-8 text-center text-[14px] yc-muted">Nenhuma lista criada</div>
+              ) : (
+                lists.map((l) => (
+                  <button
+                    key={l.listId}
+                    type="button"
+                    onClick={onOpenLibraryLists}
+                    className="flex w-full items-center justify-between px-4 py-3.5 text-left hover:bg-white/[0.04] transition"
+                  >
+                    <span className="truncate text-[15px] font-medium text-[var(--yc-text)]">{l.name}</span>
+                    <span className="text-[13px] yc-muted font-mono-num">{l.items.length}</span>
+                  </button>
+                ))
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={onOpenLibraryLists}
+              className="flex h-11 w-full items-center justify-center rounded-full yc-glass-panel text-[14px] font-medium text-violet-400"
+            >
+              Gerenciar listas
+            </button>
+          </div>
+        )}
+
+        {page === 'ratings' && (
+          <div className="overflow-hidden rounded-[26px] yc-glass-panel yc-divide-y">
+            {ratingEntries.length === 0 ? (
+              <div className="px-4 py-8 text-center text-[14px] yc-muted">Nenhuma avaliação salva</div>
+            ) : (
+              ratingEntries.map((r) => (
+                <div key={r.ratingKey} className="flex items-center justify-between gap-3 px-4 py-3.5">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[15px] font-medium text-[var(--yc-text)]">{r.title}</p>
+                    <div className="mt-1 flex items-center gap-1 text-amber-400">
+                      {Array.from({ length: r.stars }).map((_, i) => (
+                        <Star key={i} className="h-3.5 w-3.5 fill-current" />
+                      ))}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Remover avaliação"
+                    onClick={() => void onRemoveRating(r.ratingKey)}
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full yc-muted hover:text-rose-400"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+
+        {page === 'about' && (
+          <div className="overflow-hidden rounded-[26px] yc-glass-panel yc-divide-y">
+            <div className="flex items-center justify-between px-4 py-4">
+              <span className="text-[15px] text-[var(--yc-text)]">Aplicativo</span>
+              <span className="text-[14px] yc-muted">YuCine</span>
+            </div>
+            <div className="px-4 py-4 text-[13.5px] leading-relaxed yc-muted">
+              As sessões do Telegram ficam criptografadas no servidor com AES-256-GCM e vinculadas exclusivamente à sua conta.
+            </div>
+          </div>
+        )}
+      </div>
+
+      {showIOSGuide && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center px-6"
+          onClick={() => setShowIOSGuide(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="yc-glass-panel w-full max-w-[320px] rounded-[24px] p-5 space-y-3 yc-fade-up"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-[17px] font-semibold text-[var(--yc-text)]">Adicionar no iPhone</h3>
+              <button
+                type="button"
+                aria-label="Fechar"
+                onClick={() => setShowIOSGuide(false)}
+                className="flex h-8 w-8 items-center justify-center rounded-full yc-muted"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="text-[13.5px] leading-relaxed yc-muted">
+              1. Toque em <strong>Compartilhar</strong> no Safari.<br />
+              2. Toque em <strong>Adicionar à Tela de Início</strong>.
+            </p>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

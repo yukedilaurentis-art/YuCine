@@ -1,0 +1,927 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import type {
+  ChannelItem,
+  TelegramStatus,
+  ThemeMode,
+  UserPreferences,
+  UserRatingRecord,
+  UserWatchList,
+  VideoItem,
+  VideoSourceOption,
+  WatchProgress,
+} from '../shared/types';
+import { BottomNav, type AppTab } from './components/BottomNav';
+import { ChannelsScreen } from './components/ChannelsScreen';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { HomeScreen, type NovelinhaGroup } from './components/HomeScreen';
+import { LibraryScreen, type LibraryTab } from './components/LibraryScreen';
+import { LoginScreen } from './components/LoginScreen';
+import { MiniPlayer } from './components/MiniPlayer';
+import { ProfileScreen } from './components/ProfileScreen';
+import { SearchScreen } from './components/SearchScreen';
+import { SettingsScreen, type SettingsPage } from './components/SettingsScreen';
+import { VideoPlayerOverlay } from './components/VideoPlayerOverlay';
+import { YuCineLogo } from './components/YuCineLogo';
+import {
+  fetchPublicCatalog,
+  fetchPublicSources,
+  fetchTelegramChannels,
+  fetchTelegramStatus,
+  getCachedMediaToken,
+  refreshMediaToken,
+  requestTelegramCode,
+  requestTelegramDisconnect,
+  searchTelegramApi,
+  submitTelegramSignIn,
+  withFreshMediaToken,
+} from './lib/api';
+import { groupDuplicateVideos, normalizeMediaKey } from './lib/dedupe';
+import {
+  DEFAULT_PREFERENCES,
+  addFavoriteToCloud,
+  addVideoToListInCloud,
+  auth,
+  clearAllProgressFromCloud,
+  createListInCloud,
+  deleteEncryptedTelegramFromCloud,
+  deleteListInCloud,
+  getEncryptedTelegramFromCloud,
+  getUserAccountProviders,
+  listFavoritesFromCloud,
+  listProgressFromCloud,
+  loadListsFromCloud,
+  loadOrCreateProfile,
+  loadRatingsFromCloud,
+  logoutUser,
+  removeFavoriteFromCloud,
+  removeProgressFromCloud,
+  removeRatingFromCloud,
+  removeVideoFromListInCloud,
+  saveEncryptedTelegramToCloud,
+  saveProgressToCloud,
+  saveRatingToCloud,
+  saveUserPreferences,
+  setOrUpdateAccountPassword,
+  updateUserProfileInfo,
+} from './lib/firebase';
+
+const THEME_STORAGE_KEY = 'yucine-theme';
+const THEME_COLORS: Record<ThemeMode, string> = {
+  'oled-blue': '#030712',
+  black: '#000000',
+  light: '#f4f5f9',
+};
+
+function applyTheme(theme: ThemeMode) {
+  const html = document.documentElement;
+  html.classList.remove('theme-oled-blue', 'theme-black', 'theme-light', 'dark');
+  html.classList.add(`theme-${theme}`);
+  if (theme !== 'light') html.classList.add('dark');
+  const meta = document.getElementById('meta-theme-color');
+  if (meta) meta.setAttribute('content', THEME_COLORS[theme]);
+  try {
+    localStorage.setItem(THEME_STORAGE_KEY, theme);
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function getInitialTheme(): ThemeMode {
+  try {
+    const saved = localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === 'oled-blue' || saved === 'black' || saved === 'light') return saved;
+  } catch {
+    // ignore
+  }
+  return 'oled-blue';
+}
+
+function YuCineApp() {
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [localGuest, setLocalGuest] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('yucine-local-guest') === '1';
+    } catch {
+      return false;
+    }
+  });
+
+  const [prefs, setPrefs] = useState<UserPreferences>({ ...DEFAULT_PREFERENCES, theme: getInitialTheme() });
+  const [activeTab, setActiveTab] = useState<AppTab>('home');
+  const [libraryTab, setLibraryTab] = useState<LibraryTab>('favorites');
+  const [settingsOpen, setSettingsOpen] = useState<SettingsPage | null>(null);
+  const [selectedChannel, setSelectedChannel] = useState<ChannelItem | null>(null);
+
+  // Telegram & channels
+  const [telegramStatus, setTelegramStatus] = useState<TelegramStatus>({ configured: false, connected: false });
+  const [tgChannels, setTgChannels] = useState<ChannelItem[]>([]);
+  const [publicSources, setPublicSources] = useState<ChannelItem[]>([]);
+
+  // Catalog & Search
+  const [homePublicVideos, setHomePublicVideos] = useState<VideoItem[]>([]);
+  const [homeTgVideos, setHomeTgVideos] = useState<VideoItem[]>([]);
+  const [catalogLoading, setCatalogLoading] = useState(true);
+
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchSource, setSearchSource] = useState('all');
+  const [searchResults, setSearchResults] = useState<VideoItem[]>([]);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [hasSearched, setHasSearched] = useState(false);
+
+  // User library (cloud-synced in Firestore)
+  const [favorites, setFavorites] = useState<VideoItem[]>([]);
+  const [lists, setLists] = useState<UserWatchList[]>([]);
+  const [ratings, setRatings] = useState<Record<string, UserRatingRecord>>({});
+  const [history, setHistory] = useState<WatchProgress[]>([]);
+
+  const [profileDisplayName, setProfileDisplayName] = useState<string>('');
+  const [profilePhotoUrl, setProfilePhotoUrl] = useState<string>('');
+
+  // Player state
+  const [activeVideo, setActiveVideo] = useState<VideoItem | null>(null);
+  const [playerQueue, setPlayerQueue] = useState<VideoItem[]>([]);
+  const [playerStartAt, setPlayerStartAt] = useState(0);
+  const [playerExpanded, setPlayerExpanded] = useState(false);
+  const [miniPlaying, setMiniPlaying] = useState(false);
+  const [miniProgress, setMiniProgress] = useState(0);
+  const [toggleSignal, setToggleSignal] = useState(0);
+
+  // Apply theme immediately
+  useEffect(() => {
+    applyTheme(prefs.theme);
+  }, [prefs.theme]);
+
+  // Listen to Firebase Auth state
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (currentUser) => {
+      setUser(currentUser);
+      setAuthReady(true);
+    });
+    return unsub;
+  }, []);
+
+  // Load public sources & initial catalog in parallel (works for guests and logged-in users)
+  useEffect(() => {
+    let active = true;
+    setCatalogLoading(true);
+    Promise.all([fetchPublicSources(), fetchPublicCatalog('', 'all', 16)])
+      .then(([sources, items]) => {
+        if (!active) return;
+        setPublicSources(sources);
+        setHomePublicVideos(items);
+        setSearchResults((prev) => (prev.length === 0 ? groupDuplicateVideos(items) : prev));
+      })
+      .finally(() => {
+        if (active) setCatalogLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Hydrate authenticated user data & sync encrypted Telegram session
+  const loadTelegramData = useCallback(async (u: User) => {
+    if (u.isAnonymous) {
+      setTelegramStatus({ configured: false, connected: false });
+      setTgChannels([]);
+      setHomeTgVideos([]);
+      return;
+    }
+
+    const cloudEnvelope = await getEncryptedTelegramFromCloud(u);
+    const status = await fetchTelegramStatus(cloudEnvelope || undefined);
+    setTelegramStatus(status);
+
+    if (status.connected) {
+      void refreshMediaToken();
+      const channels = await fetchTelegramChannels();
+      setTgChannels(channels);
+      const tgItems = await searchTelegramApi('');
+      setHomeTgVideos(tgItems);
+    } else {
+      setTgChannels([]);
+      setHomeTgVideos([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!user) {
+      if (localGuest) {
+        try {
+          const raw = localStorage.getItem('yucine-guest-state');
+          if (raw) {
+            const parsed = JSON.parse(raw) as {
+              favorites?: VideoItem[];
+              lists?: UserWatchList[];
+              ratings?: Record<string, UserRatingRecord>;
+              history?: WatchProgress[];
+            };
+            setFavorites(Array.isArray(parsed.favorites) ? parsed.favorites : []);
+            setLists(Array.isArray(parsed.lists) ? parsed.lists : []);
+            setRatings(parsed.ratings && typeof parsed.ratings === 'object' ? parsed.ratings : {});
+            setHistory(Array.isArray(parsed.history) ? parsed.history : []);
+          }
+        } catch {
+          // ignore corrupted storage
+        }
+      } else {
+        setFavorites([]);
+        setLists([]);
+        setRatings({});
+        setHistory([]);
+      }
+      setTgChannels([]);
+      setHomeTgVideos([]);
+      setTelegramStatus({ configured: false, connected: false });
+      return;
+    }
+
+    let cancelled = false;
+    const hydrate = async () => {
+      const [profilePrefs, favs, userLists, userRatings, prog] = await Promise.all([
+        loadOrCreateProfile(user).catch(() => DEFAULT_PREFERENCES),
+        listFavoritesFromCloud(user.uid).catch(() => []),
+        loadListsFromCloud(user.uid).catch(() => []),
+        loadRatingsFromCloud(user.uid).catch(() => ({})),
+        listProgressFromCloud(user.uid).catch(() => []),
+      ]);
+      if (cancelled) return;
+      setPrefs(profilePrefs);
+      setFavorites(favs);
+      setLists(userLists);
+      setRatings(userRatings);
+      setHistory(prog);
+      await loadTelegramData(user);
+    };
+    void hydrate();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user, localGuest, loadTelegramData]);
+
+  useEffect(() => {
+    if (user || !localGuest) return;
+    try {
+      localStorage.setItem(
+        'yucine-guest-state',
+        JSON.stringify({ favorites, lists, ratings, history })
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [user, localGuest, favorites, lists, ratings, history]);
+
+  // Combined and deduplicated home feed (identical movies across channels merged into 1 card)
+  const homeCombined = useMemo(() => {
+    const interleaved: VideoItem[] = [];
+    const maxLen = Math.max(homeTgVideos.length, homePublicVideos.length);
+    for (let i = 0; i < maxLen; i++) {
+      if (homeTgVideos[i]) interleaved.push(homeTgVideos[i]);
+      if (homePublicVideos[i]) interleaved.push(homePublicVideos[i]);
+    }
+    return groupDuplicateVideos(interleaved);
+  }, [homeTgVideos, homePublicVideos]);
+
+  const completedKeys = useMemo(() => new Set(history.filter((h) => h.completed).map((h) => h.videoKey)), [history]);
+
+  const forYouItems = useMemo(() => {
+    return homeCombined.filter((v) => !completedKeys.has(v.videoKey)).slice(0, 14);
+  }, [homeCombined, completedKeys]);
+
+  const continueItems = useMemo(() => {
+    return history
+      .filter((h) => !h.completed && h.positionSec > 5)
+      .slice(0, 12)
+      .map((h) => ({
+        ...h,
+        video: {
+          videoKey: h.videoKey,
+          source: h.source,
+          title: h.title,
+          channelId: h.channelId,
+          channelName: h.channelName,
+          posterUrl: h.posterUrl,
+          streamUrl: h.streamUrl,
+          duration: h.durationSec,
+          sizeBytes: 0,
+          year: h.year,
+        } satisfies VideoItem,
+      }));
+  }, [history]);
+
+  const featuredVideo = homeCombined[0] || null;
+  const catalogItems = useMemo(() => groupDuplicateVideos(homePublicVideos), [homePublicVideos]);
+
+  // Group multi-episode short dramas/series ("Novelinhas") from user's own followed Telegram channels
+  const novelinhaGroups = useMemo<NovelinhaGroup[]>(() => {
+    const bySeries = new Map<string, VideoItem[]>();
+    for (const item of homeTgVideos) {
+      if (!item.seriesKey || !item.episodeNumber) continue;
+      const list = bySeries.get(item.seriesKey) || [];
+      list.push(item);
+      bySeries.set(item.seriesKey, list);
+    }
+
+    const groups: NovelinhaGroup[] = [];
+    for (const [seriesKey, items] of bySeries) {
+      const hasHint = items.some((it) => it.isNovelinha);
+      if (!hasHint && items.length < 2) continue;
+
+      const sorted = [...items].sort((a, b) => {
+        const sa = a.seasonNumber || 1;
+        const sb = b.seasonNumber || 1;
+        if (sa !== sb) return sa - sb;
+        return (a.episodeNumber || 0) - (b.episodeNumber || 0);
+      });
+
+      const title = sorted.find((it) => it.seriesTitle)?.seriesTitle || sorted[0].title;
+      const posterUrl = sorted.find((it) => it.posterUrl)?.posterUrl || '';
+      const audioType = sorted.find((it) => it.audioType)?.audioType;
+      groups.push({ seriesKey, title, posterUrl, audioType, episodes: sorted });
+    }
+    return groups;
+  }, [homeTgVideos]);
+
+  // Search across Telegram channels & public domain sources, deduplicating duplicates
+  const runSearch = useCallback(
+    async (q: string, sourceId: string) => {
+      setSearchLoading(true);
+      setHasSearched(Boolean(q.trim()) || sourceId !== 'all');
+      try {
+        const isPublicSource = ['archive', 'wikimedia', 'mec', 'nasa', 'pexels', 'pixabay'].includes(sourceId);
+        const isTgChannel = !isPublicSource && sourceId !== 'all';
+
+        const tasks: Array<Promise<VideoItem[]>> = [];
+        if (sourceId === 'all') {
+          if (telegramStatus.connected && user && !user.isAnonymous) {
+            tasks.push(searchTelegramApi(q));
+          }
+          tasks.push(fetchPublicCatalog(q, 'all', 18));
+        } else if (isTgChannel) {
+          if (telegramStatus.connected && user && !user.isAnonymous) {
+            tasks.push(searchTelegramApi(q, sourceId));
+          }
+        } else {
+          tasks.push(fetchPublicCatalog(q, sourceId, 18));
+        }
+
+        const settled = await Promise.all(tasks);
+        const merged: VideoItem[] = [];
+        const maxLen = Math.max(0, ...settled.map((s) => s.length));
+        for (let i = 0; i < maxLen; i++) {
+          for (const list of settled) {
+            if (list[i]) merged.push(list[i]);
+          }
+        }
+        setSearchResults(groupDuplicateVideos(merged));
+      } finally {
+        setSearchLoading(false);
+      }
+    },
+    [telegramStatus.connected, user]
+  );
+
+  // Direct streaming player launcher (uses cached mediaToken synchronously to preserve user gesture)
+  const handlePlayVideo = useCallback(
+    async (video: VideoItem, queue?: VideoItem[], startAt?: number, expand = true) => {
+      const savedProgress = history.find((h) => h.videoKey === video.videoKey);
+      const resumeAt =
+        typeof startAt === 'number'
+          ? startAt
+          : savedProgress && !savedProgress.completed && savedProgress.positionSec > 5
+            ? savedProgress.positionSec
+            : 0;
+
+      const applyMt = (v: VideoItem, token: string): VideoItem => ({
+        ...v,
+        streamUrl: withFreshMediaToken(v.streamUrl, token),
+        posterUrl: withFreshMediaToken(v.posterUrl, token),
+        channelPhotoUrl: v.channelPhotoUrl ? withFreshMediaToken(v.channelPhotoUrl, token) : undefined,
+        alternatives: v.alternatives?.map((alt) => ({
+          ...alt,
+          streamUrl: withFreshMediaToken(alt.streamUrl, token),
+          posterUrl: withFreshMediaToken(alt.posterUrl, token),
+          channelPhotoUrl: alt.channelPhotoUrl ? withFreshMediaToken(alt.channelPhotoUrl, token) : undefined,
+        })),
+      });
+
+      const needsFreshMt =
+        video.source === 'telegram' ||
+        video.streamUrl.startsWith('/api/telegram/') ||
+        Boolean(video.alternatives?.some((alt) => alt.streamUrl.startsWith('/api/telegram/')));
+
+      const cachedMt = getCachedMediaToken();
+      if (needsFreshMt && !cachedMt && user && !user.isAnonymous) {
+        const freshMt = await refreshMediaToken();
+        const prepared = freshMt ? applyMt(video, freshMt) : video;
+        setActiveVideo(prepared);
+      } else {
+        const prepared = needsFreshMt && cachedMt ? applyMt(video, cachedMt) : video;
+        setActiveVideo(prepared);
+      }
+
+      if (queue && queue.length > 0) setPlayerQueue(queue);
+      setPlayerStartAt(resumeAt);
+      if (expand) setPlayerExpanded(true);
+    },
+    [history, user]
+  );
+
+  // Switch between alternative channels for the same movie while preserving current playback time
+  const handleSwitchSource = useCallback((option: VideoSourceOption, currentPosSec: number) => {
+    setActiveVideo((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        videoKey: option.videoKey,
+        source: option.source,
+        channelId: option.channelId,
+        channelName: option.channelName,
+        channelPhotoUrl: option.channelPhotoUrl,
+        posterUrl: option.posterUrl || prev.posterUrl,
+        streamUrl: option.streamUrl,
+        duration: option.duration || prev.duration,
+        sizeBytes: option.sizeBytes,
+        audioType: option.audioType,
+      };
+    });
+    setPlayerStartAt(currentPosSec);
+  }, []);
+
+  const handleClosePlayer = () => {
+    setActiveVideo(null);
+    setPlayerExpanded(false);
+    setMiniPlaying(false);
+  };
+
+  // Toggle favorite
+  const handleToggleFavorite = async (video: VideoItem) => {
+    if (!user && !localGuest) return;
+    const exists = favorites.some((f) => f.videoKey === video.videoKey);
+    if (exists) {
+      setFavorites((prev) => prev.filter((f) => f.videoKey !== video.videoKey));
+      if (user) await removeFavoriteFromCloud(user.uid, video.videoKey).catch(() => undefined);
+    } else {
+      setFavorites((prev) => [video, ...prev]);
+      if (user) await addFavoriteToCloud(user.uid, video).catch(() => undefined);
+    }
+  };
+
+  // Watch lists CRUD
+  const handleCreateList = async (name: string) => {
+    if (!user && !localGuest) return;
+    const created: UserWatchList = user
+      ? await createListInCloud(user.uid, name)
+      : { listId: `list_${Date.now()}`, name, items: [] };
+    setLists((prev) => [...prev, created]);
+  };
+
+  const handleCreateListWithVideo = async (name: string, video: VideoItem) => {
+    if (!user && !localGuest) return;
+    const created: UserWatchList = user
+      ? await createListInCloud(user.uid, name)
+      : { listId: `list_${Date.now()}`, name, items: [] };
+    if (user) await addVideoToListInCloud(user.uid, created.listId, video).catch(() => undefined);
+    setLists((prev) => [...prev, { ...created, items: [video] }]);
+  };
+
+  const handleDeleteList = async (listId: string) => {
+    if (!user && !localGuest) return;
+    const target = lists.find((l) => l.listId === listId);
+    setLists((prev) => prev.filter((l) => l.listId !== listId));
+    if (user) {
+      await deleteListInCloud(
+        user.uid,
+        listId,
+        target ? target.items.map((it) => it.videoKey) : []
+      ).catch(() => undefined);
+    }
+  };
+
+  const handleToggleListVideo = async (listId: string, video: VideoItem) => {
+    if (!user && !localGuest) return;
+    const target = lists.find((l) => l.listId === listId);
+    if (!target) return;
+    const exists = target.items.some((it) => it.videoKey === video.videoKey);
+    if (exists) {
+      setLists((prev) =>
+        prev.map((l) =>
+          l.listId === listId ? { ...l, items: l.items.filter((it) => it.videoKey !== video.videoKey) } : l
+        )
+      );
+      if (user) await removeVideoFromListInCloud(user.uid, listId, video.videoKey).catch(() => undefined);
+    } else {
+      setLists((prev) =>
+        prev.map((l) => (l.listId === listId ? { ...l, items: [video, ...l.items] } : l))
+      );
+      if (user) await addVideoToListInCloud(user.uid, listId, video).catch(() => undefined);
+    }
+  };
+
+  const handleRemoveFromList = async (listId: string, videoKey: string) => {
+    if (!user && !localGuest) return;
+    setLists((prev) =>
+      prev.map((l) => (l.listId === listId ? { ...l, items: l.items.filter((it) => it.videoKey !== videoKey) } : l))
+    );
+    if (user) await removeVideoFromListInCloud(user.uid, listId, videoKey).catch(() => undefined);
+  };
+
+  // Star rating (1..5 stars or 0 to remove)
+  const handleRateVideo = async (video: VideoItem, stars: number) => {
+    if (!user && !localGuest) return;
+    const rKey = normalizeMediaKey(video.rawTitle || video.title, video.year);
+    if (stars <= 0) {
+      setRatings((prev) => {
+        const copy = { ...prev };
+        delete copy[rKey];
+        return copy;
+      });
+      if (user) await removeRatingFromCloud(user.uid, rKey).catch(() => undefined);
+    } else {
+      setRatings((prev) => ({
+        ...prev,
+        [rKey]: { ratingKey: rKey, title: video.title, stars },
+      }));
+      if (user) await saveRatingToCloud(user.uid, rKey, video.title, stars).catch(() => undefined);
+    }
+  };
+
+  // Watch progress save
+  const handleSaveProgress = async (posSec: number, durSec: number) => {
+    if ((!user && !localGuest) || !activeVideo || durSec <= 0) return;
+    const completed = posSec / durSec >= 0.9;
+    setHistory((prev) => {
+      const next: WatchProgress = {
+        videoKey: activeVideo.videoKey,
+        source: activeVideo.source,
+        title: activeVideo.title,
+        channelId: activeVideo.channelId,
+        channelName: activeVideo.channelName,
+        posterUrl: activeVideo.posterUrl,
+        streamUrl: activeVideo.streamUrl,
+        positionSec: Math.round(posSec),
+        durationSec: Math.round(durSec),
+        completed,
+        year: activeVideo.year,
+        updatedAt: Date.now(),
+      };
+      return [next, ...prev.filter((h) => h.videoKey !== activeVideo.videoKey)];
+    });
+    if (user) await saveProgressToCloud(user.uid, activeVideo, posSec, durSec).catch(() => undefined);
+  };
+
+  const handleUpdatePrefs = async (patch: Partial<UserPreferences>) => {
+    setPrefs((prev) => ({ ...prev, ...patch }));
+    if (user) {
+      await saveUserPreferences(user.uid, patch).catch(() => undefined);
+    }
+  };
+
+  // Telegram Connect / Verify / Disconnect handlers
+  const handleSendTelegramCode = async (phone: string) => requestTelegramCode(phone);
+
+  const handleVerifyTelegramCode = async (code: string, password?: string) => {
+    if (!user || user.isAnonymous) return { ok: false, error: 'Entre com sua conta.' };
+    const res = await submitTelegramSignIn(code, password);
+    if (res.ok && res.encryptedSession) {
+      await saveEncryptedTelegramToCloud(user, {
+        encryptedSession: res.encryptedSession,
+        phoneMasked: res.phoneMasked || '',
+        accountName: res.accountName || '',
+        username: res.username || '',
+      }).catch(() => undefined);
+      setTelegramStatus({
+        configured: true,
+        connected: true,
+        phoneMasked: res.phoneMasked,
+        accountName: res.accountName,
+        username: res.username,
+        connectedAt: res.connectedAt,
+      });
+      const channels = await fetchTelegramChannels();
+      setTgChannels(channels);
+      const tgItems = await searchTelegramApi('');
+      setHomeTgVideos(tgItems);
+    }
+    return res;
+  };
+
+  const handleDisconnectTelegram = async () => {
+    if (!user || user.isAnonymous) return;
+    await requestTelegramDisconnect();
+    await deleteEncryptedTelegramFromCloud(user).catch(() => undefined);
+    setTelegramStatus((prev) => ({ configured: prev.configured, connected: false }));
+    setTgChannels([]);
+    setHomeTgVideos([]);
+    if (selectedChannel?.source === 'telegram') setSelectedChannel(null);
+    if (searchSource !== 'all' && !['archive', 'wikimedia', 'mec'].includes(searchSource)) {
+      setSearchSource('all');
+    }
+  };
+
+  // Wait for initial auth check without white flash
+  if (!authReady) {
+    return (
+      <div className="fixed inset-0 flex items-center justify-center bg-[#030712]">
+        <YuCineLogo size="lg" wordmarkTone="light" />
+      </div>
+    );
+  }
+
+  // Unauthenticated -> Fixed cat-cinema LoginScreen (unless localGuest mode active)
+  if (!user && !localGuest) {
+    return (
+      <LoginScreen
+        onGuestFallback={() => {
+          try {
+            localStorage.setItem('yucine-local-guest', '1');
+          } catch {
+            // ignore
+          }
+          setLocalGuest(true);
+        }}
+      />
+    );
+  }
+
+  const isGuestUser = !user || user.isAnonymous;
+  const { hasPassword } = getUserAccountProviders(user);
+  const userName = profileDisplayName || user?.displayName || user?.email?.split('@')[0] || 'Convidado';
+  const userPhoto = profilePhotoUrl || user?.photoURL || undefined;
+  const activeIsFavorite = activeVideo ? favorites.some((f) => f.videoKey === activeVideo.videoKey) : false;
+  const activeRatingKey = activeVideo
+    ? normalizeMediaKey(activeVideo.rawTitle || activeVideo.title, activeVideo.year)
+    : '';
+  const activeRating = activeRatingKey ? ratings[activeRatingKey]?.stars || 0 : 0;
+
+  return (
+    <div className="min-h-screen yc-bg">
+      {activeTab === 'home' && (
+        <HomeScreen
+          userName={userName}
+          userPhoto={userPhoto}
+          featured={featuredVideo}
+          continueItems={continueItems}
+          novelinhaGroups={novelinhaGroups}
+          favorites={favorites}
+          ratings={ratings}
+          channels={tgChannels}
+          recentItems={homeCombined.slice(0, 14)}
+          forYouItems={forYouItems}
+          catalogItems={catalogItems}
+          loading={catalogLoading}
+          onPlay={(v, q, s) => void handlePlayVideo(v, q, s)}
+          onToggleFavorite={(v) => void handleToggleFavorite(v)}
+          onOpenSearch={() => setActiveTab('search')}
+          onOpenChannel={(ch) => {
+            setSelectedChannel(ch);
+            setActiveTab('channels');
+          }}
+          onOpenProfile={() => setActiveTab('profile')}
+          onOpenLibrary={(section) => {
+            setLibraryTab(section);
+            setActiveTab('library');
+          }}
+        />
+      )}
+
+      {activeTab === 'search' && (
+        <SearchScreen
+          channels={tgChannels}
+          publicSources={publicSources}
+          results={searchResults}
+          loading={searchLoading}
+          hasSearched={hasSearched}
+          query={searchQuery}
+          selectedSource={searchSource}
+          onQueryChange={setSearchQuery}
+          onSourceChange={setSearchSource}
+          onSearchSubmit={(q, src) => void runSearch(q, src)}
+          onPlay={(v, q) => void handlePlayVideo(v, q)}
+          onOpenChannel={(ch) => {
+            setSelectedChannel(ch);
+            setActiveTab('channels');
+          }}
+        />
+      )}
+
+      {activeTab === 'channels' && (
+        <ChannelsScreen
+          channels={tgChannels}
+          publicSources={publicSources}
+          telegramConnected={telegramStatus.connected}
+          isGuest={isGuestUser}
+          selectedChannel={selectedChannel}
+          onSelectChannel={setSelectedChannel}
+          onPlay={(v, q) => void handlePlayVideo(v, q)}
+          onOpenTelegramSettings={() => setSettingsOpen('telegram')}
+        />
+      )}
+
+      {activeTab === 'library' && (
+        <LibraryScreen
+          initialTab={libraryTab}
+          favorites={favorites}
+          lists={lists}
+          history={history}
+          onPlay={(v, q, s) => void handlePlayVideo(v, q, s)}
+          onRemoveFavorite={async (key) => {
+            setFavorites((prev) => prev.filter((f) => f.videoKey !== key));
+            if (user) await removeFavoriteFromCloud(user.uid, key).catch(() => undefined);
+          }}
+          onCreateList={handleCreateList}
+          onDeleteList={handleDeleteList}
+          onRemoveFromList={handleRemoveFromList}
+          onRemoveHistory={async (key) => {
+            setHistory((prev) => prev.filter((h) => h.videoKey !== key));
+            if (user) await removeProgressFromCloud(user.uid, key).catch(() => undefined);
+          }}
+          onClearHistory={async () => {
+            const keys = history.map((h) => h.videoKey);
+            setHistory([]);
+            if (user) await clearAllProgressFromCloud(user.uid, keys).catch(() => undefined);
+          }}
+        />
+      )}
+
+      {activeTab === 'profile' && (
+        <ProfileScreen
+          userName={userName}
+          userEmail={user?.email || undefined}
+          userPhoto={userPhoto}
+          isGuest={isGuestUser}
+          hasPasswordProvider={hasPassword}
+          theme={prefs.theme}
+          favorites={favorites}
+          lists={lists}
+          ratings={ratings}
+          history={history}
+          onPlay={(v, q, s) => void handlePlayVideo(v, q, s)}
+          onRemoveFavorite={async (key) => {
+            setFavorites((prev) => prev.filter((f) => f.videoKey !== key));
+            if (user) await removeFavoriteFromCloud(user.uid, key).catch(() => undefined);
+          }}
+          onCreateList={handleCreateList}
+          onDeleteList={handleDeleteList}
+          onRemoveFromList={handleRemoveFromList}
+          onUpdateRating={async (record, stars) => {
+            if (!user && !localGuest) return;
+            if (stars <= 0) {
+              setRatings((prev) => {
+                const copy = { ...prev };
+                delete copy[record.ratingKey];
+                return copy;
+              });
+              if (user) await removeRatingFromCloud(user.uid, record.ratingKey).catch(() => undefined);
+            } else {
+              setRatings((prev) => ({
+                ...prev,
+                [record.ratingKey]: { ...record, stars },
+              }));
+              if (user) await saveRatingToCloud(user.uid, record.ratingKey, record.title, stars).catch(() => undefined);
+            }
+          }}
+          onRemoveProgress={async (key) => {
+            setHistory((prev) => prev.filter((h) => h.videoKey !== key));
+            if (user) await removeProgressFromCloud(user.uid, key).catch(() => undefined);
+          }}
+          onUpdateProfile={async (displayName, photoUrl) => {
+            setProfileDisplayName(displayName);
+            setProfilePhotoUrl(photoUrl);
+            if (!user || user.isAnonymous) return { ok: true };
+            try {
+              await updateUserProfileInfo(user, displayName, photoUrl);
+              return { ok: true };
+            } catch {
+              return { ok: false, error: 'Não foi possível atualizar seu perfil.' };
+            }
+          }}
+          onUpdatePassword={async (newPassword, currentPassword) => {
+            if (!user || user.isAnonymous) {
+              return { ok: false, error: 'Entre com sua conta para definir uma senha.' };
+            }
+            return setOrUpdateAccountPassword(user, newPassword, currentPassword);
+          }}
+          onOpenSettings={() => setSettingsOpen('root')}
+          onLogout={() => {
+            setProfileDisplayName('');
+            setProfilePhotoUrl('');
+            try {
+              localStorage.removeItem('yucine-local-guest');
+            } catch {
+              // ignore
+            }
+            setLocalGuest(false);
+            if (user) void logoutUser();
+          }}
+        />
+      )}
+
+      {/* Clean Liquid Glass Settings Overlay without top photo banner */}
+      {settingsOpen && (
+        <SettingsScreen
+          userName={userName}
+          userEmail={user?.email || undefined}
+          userPhoto={userPhoto}
+          isGuest={isGuestUser}
+          prefs={prefs}
+          telegramStatus={telegramStatus}
+          lists={lists}
+          ratings={ratings}
+          initialPage={settingsOpen}
+          onBackToProfile={() => setSettingsOpen(null)}
+          onOpenLibraryLists={() => {
+            setSettingsOpen(null);
+            setLibraryTab('lists');
+            setActiveTab('library');
+          }}
+          onRemoveRating={async (ratingKey) => {
+            if (!user && !localGuest) return;
+            setRatings((prev) => {
+              const copy = { ...prev };
+              delete copy[ratingKey];
+              return copy;
+            });
+            if (user) await removeRatingFromCloud(user.uid, ratingKey).catch(() => undefined);
+          }}
+          onUpdatePrefs={handleUpdatePrefs}
+          onLogout={() => {
+            setSettingsOpen(null);
+            try {
+              localStorage.removeItem('yucine-local-guest');
+            } catch {
+              // ignore
+            }
+            setLocalGuest(false);
+            if (user) void logoutUser();
+          }}
+          onSendTelegramCode={handleSendTelegramCode}
+          onVerifyTelegramCode={handleVerifyTelegramCode}
+          onDisconnectTelegram={handleDisconnectTelegram}
+        />
+      )}
+
+      {/* Floating MiniPlayer matching BottomNav width and frosted glass */}
+      {activeVideo && !playerExpanded && (
+        <MiniPlayer
+          video={activeVideo}
+          isPlaying={miniPlaying}
+          progressPct={miniProgress}
+          onExpand={() => setPlayerExpanded(true)}
+          onTogglePlay={() => setToggleSignal((n) => n + 1)}
+          onClose={handleClosePlayer}
+        />
+      )}
+
+      {/* Floating Liquid Glass Bottom Nav */}
+      <BottomNav
+        activeTab={activeTab}
+        onChange={(tab) => {
+          if (settingsOpen) setSettingsOpen(null);
+          setActiveTab(tab);
+        }}
+      />
+
+      {/* Persistent Streaming Video Player Overlay */}
+      {activeVideo && (
+        <VideoPlayerOverlay
+          video={activeVideo}
+          resolvedSrc={activeVideo.streamUrl}
+          queue={playerQueue}
+          isFavorite={activeIsFavorite}
+          lists={lists}
+          userRating={activeRating}
+          autoNext={prefs.autoNextEpisode}
+          defaultSpeed={prefs.defaultSpeed}
+          startAt={playerStartAt}
+          isExpanded={playerExpanded}
+          onMinimize={() => setPlayerExpanded(false)}
+          onClose={handleClosePlayer}
+          onToggleFavorite={() => void handleToggleFavorite(activeVideo)}
+          onToggleListVideo={handleToggleListVideo}
+          onCreateListWithVideo={handleCreateListWithVideo}
+          onRateVideo={handleRateVideo}
+          onSwitchSource={handleSwitchSource}
+          onSelectVideo={(next) => void handlePlayVideo(next, playerQueue, 0, playerExpanded)}
+          onProgress={(pos, dur) => void handleSaveProgress(pos, dur)}
+          onPlayStateChange={(isPlaying, pct) => {
+            setMiniPlaying(isPlaying);
+            setMiniProgress(pct);
+          }}
+          toggleSignal={toggleSignal}
+        />
+      )}
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <YuCineApp />
+    </ErrorBoundary>
+  );
+}

@@ -1,0 +1,1090 @@
+import bigInt from 'big-integer';
+import { execFile, spawn } from 'child_process';
+import type { Request, Response } from 'express';
+import { Api, TelegramClient } from 'telegram';
+import { StringSession } from 'telegram/sessions/index.js';
+import { promisify } from 'util';
+import { parseCleanMediaTitle } from '../shared/titleParser.js';
+import type { ChannelItem, TelegramStatus, VideoItem } from '../shared/types.js';
+import { issueInternalStreamToken } from './auth.js';
+import { decryptSession, encryptSession, isEncryptionConfigured, maskPhoneNumber } from './crypto.js';
+import { deleteStoredTelegram, getStoredTelegram, saveStoredTelegram } from './sessionStore.js';
+
+const execFileAsync = promisify(execFile);
+
+interface PendingAuth {
+  client: TelegramClient;
+  phone: string;
+  phoneCodeHash: string;
+  createdAt: number;
+}
+
+interface ActiveClientEntry {
+  client: TelegramClient;
+  phoneMasked: string;
+  accountName: string;
+  username: string;
+  connectedAt: string;
+  lastUsedAt: number;
+}
+
+interface CachedChannels {
+  items: ChannelItem[];
+  fetchedAt: number;
+}
+
+interface CachedBuffer {
+  data: Buffer;
+  contentType: string;
+  fetchedAt: number;
+}
+
+const activeClients = new Map<string, ActiveClientEntry>();
+const pendingAuths = new Map<string, PendingAuth>();
+const channelCaches = new Map<string, CachedChannels>();
+const mediaCache = new Map<string, CachedBuffer>();
+
+const CHANNEL_CACHE_TTL_MS = 3 * 60 * 1000;
+const MEDIA_CACHE_MAX_ITEMS = 320;
+const PENDING_TTL_MS = 10 * 60 * 1000;
+
+function getApiCredentials(): { apiId: number; apiHash: string } | null {
+  const apiIdRaw = process.env.TELEGRAM_API_ID?.trim();
+  const apiHash = process.env.TELEGRAM_API_HASH?.trim();
+  if (!apiIdRaw || !apiHash) return null;
+  const apiId = Number.parseInt(apiIdRaw, 10);
+  if (!Number.isFinite(apiId) || apiId <= 0) return null;
+  return { apiId, apiHash };
+}
+
+export function isTelegramConfigured(): boolean {
+  return Boolean(getApiCredentials() && isEncryptionConfigured());
+}
+
+function setMediaCache(key: string, entry: CachedBuffer) {
+  if (mediaCache.size >= MEDIA_CACHE_MAX_ITEMS) {
+    const oldestKey = mediaCache.keys().next().value;
+    if (oldestKey) mediaCache.delete(oldestKey);
+  }
+  mediaCache.set(key, entry);
+}
+
+function clearUserCaches(uid: string) {
+  channelCaches.delete(uid);
+  const prefix = `${uid}:`;
+  for (const key of Array.from(mediaCache.keys())) {
+    if (key.startsWith(prefix)) mediaCache.delete(key);
+  }
+}
+
+function createRawClient(sessionString: string): TelegramClient {
+  const creds = getApiCredentials();
+  if (!creds) throw new Error('TELEGRAM_NOT_CONFIGURED');
+  const client = new TelegramClient(new StringSession(sessionString), creds.apiId, creds.apiHash, {
+    connectionRetries: 4,
+    useWSS: false,
+  });
+  client.setLogLevel('none' as Parameters<typeof client.setLogLevel>[0]);
+  return client;
+}
+
+const dialogsWarmupPromises = new WeakMap<TelegramClient, Promise<void>>();
+
+async function warmUpDialogsOnce(client: TelegramClient): Promise<void> {
+  const existing = dialogsWarmupPromises.get(client);
+  if (existing) {
+    await existing;
+    return;
+  }
+  const p = client
+    .getDialogs({ limit: 250 })
+    .then(() => undefined)
+    .finally(() => {
+      dialogsWarmupPromises.delete(client);
+    });
+  dialogsWarmupPromises.set(client, p);
+  await p;
+}
+
+async function resolveChannelEntity(client: TelegramClient, channelId: string) {
+  const idStr = channelId.replace(/^-100/, '');
+  const peer = new Api.PeerChannel({ channelId: bigInt(idStr) });
+  try {
+    return await client.getEntity(peer);
+  } catch {
+    await warmUpDialogsOnce(client);
+    return await client.getEntity(peer);
+  }
+}
+
+interface CachedVideoLoc {
+  doc: Api.Document;
+  msgMedia: Api.MessageMediaDocument;
+  dcId: number;
+  totalSize: number;
+  mimeType: string;
+  fetchedAt: number;
+}
+
+const videoLocCache = new Map<string, CachedVideoLoc>();
+const VIDEO_LOC_TTL_MS = 10 * 60 * 1000;
+
+function setVideoLocCache(key: string, entry: CachedVideoLoc) {
+  if (videoLocCache.size >= 250) {
+    const oldest = videoLocCache.keys().next().value;
+    if (oldest) videoLocCache.delete(oldest);
+  }
+  videoLocCache.set(key, entry);
+}
+
+async function restoreClientFromEnvelope(
+  uid: string,
+  encryptedSession: string,
+  meta?: Partial<{ phoneMasked: string; accountName: string; username: string; connectedAt: string }>
+): Promise<ActiveClientEntry | null> {
+  if (!isTelegramConfigured()) return null;
+  try {
+    const rawSession = decryptSession(encryptedSession, uid);
+    if (!rawSession) return null;
+    const client = createRawClient(rawSession);
+    await client.connect();
+    const authorized = await client.checkAuthorization();
+    if (!authorized) {
+      await client.disconnect().catch(() => undefined);
+      deleteStoredTelegram(uid);
+      return null;
+    }
+    const me = (await client.getMe()) as Api.User;
+    const accountName = [me?.firstName, me?.lastName].filter(Boolean).join(' ').trim() || meta?.accountName || 'Telegram';
+    const username = me?.username || meta?.username || '';
+    const phoneMasked = me?.phone ? maskPhoneNumber(me.phone) : meta?.phoneMasked || '';
+    const connectedAt = meta?.connectedAt || new Date().toISOString();
+
+    const entry: ActiveClientEntry = {
+      client,
+      phoneMasked,
+      accountName,
+      username,
+      connectedAt,
+      lastUsedAt: Date.now(),
+    };
+    activeClients.set(uid, entry);
+    saveStoredTelegram(uid, {
+      encryptedSession,
+      phoneMasked,
+      accountName,
+      username,
+      connectedAt,
+    });
+    return entry;
+  } catch {
+    return null;
+  }
+}
+
+async function getActiveClient(uid: string): Promise<ActiveClientEntry | null> {
+  const existing = activeClients.get(uid);
+  if (existing) {
+    existing.lastUsedAt = Date.now();
+    if (!existing.client.connected) {
+      await existing.client.connect().catch(() => undefined);
+    }
+    return existing;
+  }
+  const stored = getStoredTelegram(uid);
+  if (!stored) return null;
+  return restoreClientFromEnvelope(uid, stored.encryptedSession, stored);
+}
+
+export async function disconnectAllTelegramClients(): Promise<void> {
+  const tasks: Promise<void>[] = [];
+  for (const [, entry] of activeClients) {
+    tasks.push(entry.client.disconnect().catch(() => undefined));
+  }
+  for (const [, pending] of pendingAuths) {
+    tasks.push(pending.client.disconnect().catch(() => undefined));
+  }
+  activeClients.clear();
+  pendingAuths.clear();
+  await Promise.allSettled(tasks);
+}
+
+export async function getTelegramStatus(
+  uid: string,
+  syncedEnvelope?: {
+    encryptedSession?: string;
+    phoneMasked?: string;
+    accountName?: string;
+    username?: string;
+    connectedAt?: string;
+  }
+): Promise<TelegramStatus> {
+  const configured = isTelegramConfigured();
+  if (!configured) {
+    return { configured: false, connected: false };
+  }
+
+  let entry = await getActiveClient(uid);
+  if (!entry && syncedEnvelope?.encryptedSession) {
+    entry = await restoreClientFromEnvelope(uid, syncedEnvelope.encryptedSession, syncedEnvelope);
+  }
+
+  if (entry) {
+    return {
+      configured: true,
+      connected: true,
+      phoneMasked: entry.phoneMasked,
+      accountName: entry.accountName,
+      username: entry.username,
+      connectedAt: entry.connectedAt,
+    };
+  }
+
+  const pending = pendingAuths.get(uid);
+  return {
+    configured: true,
+    connected: false,
+    needsPassword: Boolean(pending && Date.now() - pending.createdAt < PENDING_TTL_MS && pending.phoneCodeHash === '__2FA__'),
+  };
+}
+
+export async function sendTelegramCode(uid: string, phoneInput: string): Promise<{ ok: boolean; error?: string }> {
+  const creds = getApiCredentials();
+  if (!creds || !isEncryptionConfigured()) {
+    return { ok: false, error: 'Serviço do Telegram indisponível no momento.' };
+  }
+
+  const phone = phoneInput.replace(/[^\d+]/g, '');
+  if (!/^\+\d{8,15}$/.test(phone)) {
+    return { ok: false, error: 'Informe o número com +DDI e DDD.' };
+  }
+
+  const prev = pendingAuths.get(uid);
+  if (prev) {
+    await prev.client.disconnect().catch(() => undefined);
+    pendingAuths.delete(uid);
+  }
+
+  try {
+    const client = createRawClient('');
+    await client.connect();
+    const result = await client.sendCode({ apiId: creds.apiId, apiHash: creds.apiHash }, phone);
+    pendingAuths.set(uid, {
+      client,
+      phone,
+      phoneCodeHash: result.phoneCodeHash,
+      createdAt: Date.now(),
+    });
+    return { ok: true };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : '';
+    if (message.includes('PHONE_NUMBER_INVALID')) {
+      return { ok: false, error: 'Número inválido.' };
+    }
+    if (message.includes('FLOOD_WAIT')) {
+      return { ok: false, error: 'Muitas tentativas. Aguarde alguns minutos.' };
+    }
+    return { ok: false, error: 'Não foi possível enviar o código.' };
+  }
+}
+
+export async function signInTelegram(
+  uid: string,
+  codeInput: string,
+  passwordInput?: string
+): Promise<{
+  ok: boolean;
+  needsPassword?: boolean;
+  error?: string;
+  encryptedSession?: string;
+  phoneMasked?: string;
+  accountName?: string;
+  username?: string;
+  connectedAt?: string;
+}> {
+  const pending = pendingAuths.get(uid);
+  if (!pending || Date.now() - pending.createdAt > PENDING_TTL_MS) {
+    pendingAuths.delete(uid);
+    return { ok: false, error: 'Código vencido. Solicite um novo.' };
+  }
+
+  try {
+    if (passwordInput && pending.phoneCodeHash === '__2FA__') {
+      const { computeCheck } = await import('telegram/Password.js');
+      const srp = await pending.client.invoke(new Api.account.GetPassword());
+      await pending.client.invoke(
+        new Api.auth.CheckPassword({
+          password: await computeCheck(srp, passwordInput),
+        })
+      );
+    } else {
+      const code = codeInput.replace(/\D/g, '');
+      if (code.length < 4 || code.length > 8) {
+        return { ok: false, error: 'Código inválido.' };
+      }
+      await pending.client.invoke(
+        new Api.auth.SignIn({
+          phoneNumber: pending.phone,
+          phoneCodeHash: pending.phoneCodeHash,
+          phoneCode: code,
+        })
+      );
+    }
+
+    const me = (await pending.client.getMe()) as Api.User;
+    const rawSession = pending.client.session.save() as unknown as string;
+    const encryptedSession = encryptSession(rawSession, uid);
+    const phoneMasked = maskPhoneNumber(me?.phone || pending.phone);
+    const accountName = [me?.firstName, me?.lastName].filter(Boolean).join(' ').trim() || 'Telegram';
+    const username = me?.username || '';
+    const connectedAt = new Date().toISOString();
+
+    const prevActive = activeClients.get(uid);
+    if (prevActive) {
+      await prevActive.client.disconnect().catch(() => undefined);
+    }
+    activeClients.set(uid, {
+      client: pending.client,
+      phoneMasked,
+      accountName,
+      username,
+      connectedAt,
+      lastUsedAt: Date.now(),
+    });
+    pendingAuths.delete(uid);
+    clearUserCaches(uid);
+    saveStoredTelegram(uid, { encryptedSession, phoneMasked, accountName, username, connectedAt });
+
+    return {
+      ok: true,
+      encryptedSession,
+      phoneMasked,
+      accountName,
+      username,
+      connectedAt,
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : '';
+    if (message.includes('SESSION_PASSWORD_NEEDED')) {
+      pending.phoneCodeHash = '__2FA__';
+      pending.createdAt = Date.now();
+      return { ok: false, needsPassword: true, error: 'Digite sua senha de verificação em duas etapas.' };
+    }
+    if (message.includes('PHONE_CODE_INVALID')) {
+      return { ok: false, error: 'Código incorreto. Tente novamente.' };
+    }
+    if (message.includes('PHONE_CODE_EXPIRED')) {
+      pendingAuths.delete(uid);
+      return { ok: false, error: 'Código vencido. Solicite um novo.' };
+    }
+    if (message.includes('PASSWORD_HASH_INVALID')) {
+      return { ok: false, needsPassword: true, error: 'Senha incorreta. Tente novamente.' };
+    }
+    return { ok: false, error: 'Não foi possível conectar.' };
+  }
+}
+
+export async function disconnectTelegram(uid: string): Promise<void> {
+  const pending = pendingAuths.get(uid);
+  if (pending) {
+    await pending.client.disconnect().catch(() => undefined);
+    pendingAuths.delete(uid);
+  }
+  const active = activeClients.get(uid);
+  if (active) {
+    await active.client.invoke(new Api.auth.LogOut()).catch(() => undefined);
+    await active.client.disconnect().catch(() => undefined);
+    activeClients.delete(uid);
+  }
+  deleteStoredTelegram(uid);
+  clearUserCaches(uid);
+}
+
+function extractVideoMeta(
+  msg: Api.Message,
+  channelId: string,
+  channelName: string,
+  mediaToken: string,
+  pairedPosterMsgId?: number
+): VideoItem | null {
+  if (!msg.media || !(msg.media instanceof Api.MessageMediaDocument)) return null;
+  const doc = msg.media.document;
+  if (!(doc instanceof Api.Document)) return null;
+
+  const mime = (doc.mimeType || '').toLowerCase();
+  const videoAttr = doc.attributes.find((a) => a instanceof Api.DocumentAttributeVideo) as Api.DocumentAttributeVideo | undefined;
+  const fileAttr = doc.attributes.find((a) => a instanceof Api.DocumentAttributeFilename) as Api.DocumentAttributeFilename | undefined;
+  const fileName = fileAttr?.fileName || '';
+  const isVideoMime =
+    mime.startsWith('video/') || /\.(mp4|mkv|webm|mov|m4v|avi|flv|wmv|ts|mpg|mpeg)$/i.test(fileName);
+  if (!videoAttr && !isVideoMime) return null;
+
+  const rawCaption = (msg.message || '').trim();
+  const firstLine = rawCaption.split(/\r?\n/)[0]?.trim() || '';
+  const rawBase = firstLine.length >= 2 ? firstLine : fileName || `Vídeo ${msg.id}`;
+  const parsed = parseCleanMediaTitle(rawBase, rawCaption);
+
+  const lines = rawCaption.split(/\r?\n/);
+  const description = lines.length > 1 ? lines.slice(1).join('\n').trim().slice(0, 600) : '';
+  const duration = videoAttr?.duration ? Math.round(videoAttr.duration) : 0;
+  const sizeBytes = doc.size ? Number(doc.size.toString()) : 0;
+  const safeKey = `tg_${channelId.replace(/[^a-zA-Z0-9_-]/g, '')}_${msg.id}`;
+  const hasThumbs = Array.isArray(doc.thumbs) && doc.thumbs.length > 0;
+  const encodedToken = encodeURIComponent(mediaToken);
+  const posterMsgId = pairedPosterMsgId || (hasThumbs ? msg.id : 0);
+
+  const needsRemuxContainer =
+    /\.(mkv|avi|flv|wmv|ts|mpg|mpeg)$/i.test(fileName) ||
+    mime.includes('matroska') ||
+    mime.includes('msvideo') ||
+    mime.includes('x-flv') ||
+    mime.includes('x-ms-wmv');
+
+  const streamEndpoint = needsRemuxContainer ? 'transcode' : 'stream';
+  const novelinhaChannelHint = /\b(novelinha|novela|dorama|drama|k-?drama|c-?drama|micro\s*drama|mini\s*s[eé]rie)\b/i.test(
+    `${channelName} ${rawCaption}`
+  );
+  const isNovelinha = Boolean(
+    parsed.episodeNumber && (novelinhaChannelHint || (duration > 0 && duration <= 2100))
+  );
+
+  return {
+    videoKey: safeKey,
+    source: 'telegram',
+    title: parsed.displayTitle,
+    rawTitle: rawBase,
+    description,
+    channelId,
+    channelName,
+    channelPhotoUrl: `/api/telegram/channel-photo/${encodeURIComponent(channelId)}?mt=${encodedToken}`,
+    posterUrl: posterMsgId ? `/api/telegram/poster/${encodeURIComponent(channelId)}/${posterMsgId}?mt=${encodedToken}` : '',
+    streamUrl: `/api/telegram/${streamEndpoint}/${encodeURIComponent(channelId)}/${msg.id}?mt=${encodedToken}`,
+    duration,
+    sizeBytes,
+    year: parsed.year,
+    date: msg.date || 0,
+    mimeType: mime || 'video/mp4',
+    messageId: msg.id,
+    audioType: parsed.audioType,
+    seriesTitle: parsed.seriesTitle,
+    seriesKey: parsed.seriesKey,
+    seasonNumber: parsed.seasonNumber,
+    episodeNumber: parsed.episodeNumber,
+    isNovelinha,
+  };
+}
+
+export async function listFollowedChannels(uid: string, mediaToken: string): Promise<ChannelItem[]> {
+  const entry = await getActiveClient(uid);
+  if (!entry) return [];
+
+  const cached = channelCaches.get(uid);
+  if (cached && Date.now() - cached.fetchedAt < CHANNEL_CACHE_TTL_MS) {
+    return cached.items.map((ch) => ({
+      ...ch,
+      photoUrl: ch.photoUrl ? `/api/telegram/channel-photo/${encodeURIComponent(ch.id)}?mt=${encodeURIComponent(mediaToken)}` : '',
+    }));
+  }
+
+  const dialogs = await entry.client.getDialogs({ limit: 150 });
+  const channels: ChannelItem[] = [];
+
+  for (const dialog of dialogs) {
+    if (!dialog.isChannel && !dialog.isGroup) continue;
+    const entity = dialog.entity;
+    if (!entity || !(entity instanceof Api.Channel)) continue;
+    const id = entity.id.toString();
+    const hasPhoto = Boolean(entity.photo && !(entity.photo instanceof Api.ChatPhotoEmpty));
+    channels.push({
+      id,
+      title: entity.title || 'Canal',
+      username: entity.username || '',
+      participantsCount: entity.participantsCount || undefined,
+      photoUrl: hasPhoto ? `/api/telegram/channel-photo/${encodeURIComponent(id)}?mt=${encodeURIComponent(mediaToken)}` : '',
+      source: 'telegram',
+    });
+  }
+
+  channelCaches.set(uid, { items: channels, fetchedAt: Date.now() });
+  return channels;
+}
+
+export async function getChannelPhotoBuffer(uid: string, channelId: string): Promise<CachedBuffer | null> {
+  const cacheKey = `${uid}:ch:${channelId}`;
+  const hit = mediaCache.get(cacheKey);
+  if (hit) return hit;
+
+  const entry = await getActiveClient(uid);
+  if (!entry) return null;
+
+  try {
+    const entity = await resolveChannelEntity(entry.client, channelId);
+    const buf = await entry.client.downloadProfilePhoto(entity, { isBig: false });
+    if (!buf || (Buffer.isBuffer(buf) && buf.length === 0)) return null;
+    const data = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
+    const out: CachedBuffer = { data, contentType: 'image/jpeg', fetchedAt: Date.now() };
+    setMediaCache(cacheKey, out);
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+export async function getVideoPosterBuffer(uid: string, channelId: string, messageId: number): Promise<CachedBuffer | null> {
+  const cacheKey = `${uid}:th:${channelId}:${messageId}`;
+  const hit = mediaCache.get(cacheKey);
+  if (hit) return hit;
+
+  const entry = await getActiveClient(uid);
+  if (!entry) return null;
+
+  try {
+    const entity = await resolveChannelEntity(entry.client, channelId);
+    const messages = await entry.client.getMessages(entity, { ids: [messageId] });
+    const msg = messages[0];
+    if (!msg) return null;
+
+    let buf: Buffer | string | undefined;
+    if (msg.media instanceof Api.MessageMediaPhoto) {
+      buf = await entry.client.downloadMedia(msg, {});
+    } else if (msg.media instanceof Api.MessageMediaDocument && msg.media.document instanceof Api.Document) {
+      const thumbs = msg.media.document.thumbs || [];
+      // Pick the highest-resolution non-stripped photo size when available
+      const validThumbs = thumbs.filter((t) => !(t instanceof Api.PhotoStrippedSize) && !(t instanceof Api.PhotoSizeEmpty));
+      const targetThumb = validThumbs.length > 0 ? validThumbs[validThumbs.length - 1] : thumbs[thumbs.length - 1];
+      if (targetThumb) {
+        buf = await entry.client.downloadMedia(msg, { thumb: targetThumb });
+      }
+    }
+
+    if (!buf || (typeof buf === 'string') || buf.length === 0) return null;
+    const data = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
+    const out: CachedBuffer = { data, contentType: 'image/jpeg', fetchedAt: Date.now() };
+    setMediaCache(cacheKey, out);
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+function findAdjacentPhotoMap(messages: Api.Message[]): Map<number, number> {
+  // Many Telegram movie channels post a cover photo immediately before/after the video message
+  const photoMap = new Map<number, number>();
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (!(m instanceof Api.Message)) continue;
+    if (m.media instanceof Api.MessageMediaDocument) {
+      for (const offset of [-1, 1, -2, 2]) {
+        const neighbor = messages[i + offset];
+        if (
+          neighbor instanceof Api.Message &&
+          neighbor.media instanceof Api.MessageMediaPhoto &&
+          Math.abs((neighbor.date || 0) - (m.date || 0)) <= 120
+        ) {
+          photoMap.set(m.id, neighbor.id);
+          break;
+        }
+      }
+    }
+  }
+  return photoMap;
+}
+
+export async function getChannelVideos(
+  uid: string,
+  channelId: string,
+  mediaToken: string,
+  offsetId = 0,
+  limit = 24
+): Promise<{ items: VideoItem[]; nextOffsetId: number; channel?: ChannelItem }> {
+  const entry = await getActiveClient(uid);
+  if (!entry) return { items: [], nextOffsetId: 0 };
+
+  try {
+    const entity = (await resolveChannelEntity(entry.client, channelId)) as Api.Channel;
+    const channelName = entity.title || 'Canal';
+    // Fetch recent mixed messages so adjacent cover photos can pair with videos
+    const messages = await entry.client.getMessages(entity, {
+      limit: Math.min(Math.max(limit * 2, 24), 60),
+      offsetId: offsetId || undefined,
+    });
+
+    const msgList = messages.filter((m): m is Api.Message => m instanceof Api.Message);
+    const photoMap = findAdjacentPhotoMap(msgList);
+
+    const items: VideoItem[] = [];
+    let lastId = 0;
+    for (const msg of msgList) {
+      lastId = msg.id;
+      const item = extractVideoMeta(msg, channelId, channelName, mediaToken, photoMap.get(msg.id));
+      if (item) items.push(item);
+      if (items.length >= limit) break;
+    }
+
+    return {
+      items,
+      nextOffsetId: msgList.length >= 20 ? lastId : 0,
+      channel: {
+        id: channelId,
+        title: channelName,
+        username: entity.username || '',
+        participantsCount: entity.participantsCount || undefined,
+        photoUrl: `/api/telegram/channel-photo/${encodeURIComponent(channelId)}?mt=${encodeURIComponent(mediaToken)}`,
+        source: 'telegram',
+      },
+    };
+  } catch {
+    return { items: [], nextOffsetId: 0 };
+  }
+}
+
+export async function searchTelegramVideos(
+  uid: string,
+  queryText: string,
+  mediaToken: string,
+  channelId?: string,
+  limitPerChannel = 12
+): Promise<VideoItem[]> {
+  const entry = await getActiveClient(uid);
+  if (!entry) return [];
+
+  const channels = channelId
+    ? (await listFollowedChannels(uid, mediaToken)).filter((c) => c.id === channelId)
+    : (await listFollowedChannels(uid, mediaToken)).slice(0, 14);
+
+  if (!channels.length) return [];
+
+  const results: VideoItem[] = [];
+  const concurrency = 4;
+
+  for (let i = 0; i < channels.length; i += concurrency) {
+    const slice = channels.slice(i, i + concurrency);
+    const batch = await Promise.all(
+      slice.map(async (ch) => {
+        try {
+          const entity = await resolveChannelEntity(entry.client, ch.id);
+          const messages = await entry.client.getMessages(entity, {
+            search: queryText || undefined,
+            filter: queryText ? undefined : new Api.InputMessagesFilterVideo(),
+            limit: Math.min(Math.max(limitPerChannel * 2, 16), 40),
+          });
+          const msgList = messages.filter((m): m is Api.Message => m instanceof Api.Message);
+          const photoMap = findAdjacentPhotoMap(msgList);
+          const local: VideoItem[] = [];
+          for (const msg of msgList) {
+            const item = extractVideoMeta(msg, ch.id, ch.title, mediaToken, photoMap.get(msg.id));
+            if (item) local.push(item);
+            if (local.length >= limitPerChannel) break;
+          }
+          return local;
+        } catch {
+          return [];
+        }
+      })
+    );
+    for (const group of batch) results.push(...group);
+  }
+
+  return results.sort((a, b) => (b.date || 0) - (a.date || 0));
+}
+
+function normalizePlayableMime(rawMime: string, fileName = ''): string {
+  const lower = (rawMime || '').split(';')[0].trim().toLowerCase();
+  const ext = fileName.toLowerCase();
+  if (lower === 'video/webm' || ext.endsWith('.webm')) return 'video/webm';
+  if (lower === 'video/x-matroska' || ext.endsWith('.mkv')) return 'video/webm';
+  if (
+    !lower ||
+    lower === 'application/octet-stream' ||
+    lower === 'video/x-m4v' ||
+    lower === 'video/quicktime'
+  ) {
+    return 'video/mp4';
+  }
+  return lower.startsWith('video/') ? lower : 'video/mp4';
+}
+
+async function fetchTelegramVideoLocation(
+  client: TelegramClient,
+  uid: string,
+  channelId: string,
+  messageId: number,
+  forceRefresh = false
+): Promise<CachedVideoLoc | null> {
+  const cacheKey = `${uid}:${channelId}:${messageId}`;
+  if (!forceRefresh) {
+    const cached = videoLocCache.get(cacheKey);
+    if (cached && Date.now() - cached.fetchedAt < VIDEO_LOC_TTL_MS) {
+      return cached;
+    }
+  }
+
+  const entity = await resolveChannelEntity(client, channelId);
+  const messages = await client.getMessages(entity, { ids: [messageId] });
+  const msg = messages[0];
+  if (!msg || !(msg.media instanceof Api.MessageMediaDocument)) return null;
+  const doc = msg.media.document;
+  if (!(doc instanceof Api.Document)) return null;
+
+  const totalSize = Number(doc.size.toString());
+  if (!Number.isFinite(totalSize) || totalSize <= 0) return null;
+
+  const fileAttr = doc.attributes.find((a) => a instanceof Api.DocumentAttributeFilename) as
+    | Api.DocumentAttributeFilename
+    | undefined;
+  const mimeType = normalizePlayableMime(doc.mimeType || '', fileAttr?.fileName || '');
+  const entry: CachedVideoLoc = {
+    doc,
+    msgMedia: msg.media,
+    dcId: doc.dcId,
+    totalSize,
+    mimeType,
+    fetchedAt: Date.now(),
+  };
+  setVideoLocCache(cacheKey, entry);
+  return entry;
+}
+
+const CHUNK_TIMEOUT_MS = 15000;
+const DEFAULT_STREAM_WINDOW_BYTES = 1024 * 1024; // 1 MB progressive chunked window (206 Partial Content)
+
+async function nextChunkWithTimeout<T>(
+  iterator: AsyncIterator<T>,
+  timeoutMs: number
+): Promise<IteratorResult<T>> {
+  let timer: NodeJS.Timeout | null = null;
+  try {
+    return await Promise.race([
+      iterator.next(),
+      new Promise<IteratorResult<T>>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('CHUNK_TIMEOUT')), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export async function streamTelegramVideo(
+  req: Request,
+  res: Response,
+  uid: string,
+  channelId: string,
+  messageId: number
+): Promise<void> {
+  const entry = await getActiveClient(uid);
+  if (!entry) {
+    res.status(401).json({ error: 'Telegram não conectado.' });
+    return;
+  }
+
+  try {
+    let locInfo = await fetchTelegramVideoLocation(entry.client, uid, channelId, messageId, false);
+    if (!locInfo) {
+      res.status(404).json({ error: 'Vídeo não encontrado.' });
+      return;
+    }
+
+    const totalSize = locInfo.totalSize;
+    let start = 0;
+    let end = Math.min(totalSize - 1, DEFAULT_STREAM_WINDOW_BYTES - 1);
+    const range = req.headers.range;
+
+    if (range) {
+      const match = /bytes=(\d*)-(\d*)/.exec(range);
+      if (match) {
+        if (!match[1] && match[2]) {
+          const suffix = Number.parseInt(match[2], 10);
+          start = Math.max(0, totalSize - suffix);
+          end = totalSize - 1;
+        } else {
+          start = match[1] ? Number.parseInt(match[1], 10) : 0;
+          end = match[2]
+            ? Math.min(Number.parseInt(match[2], 10), start + DEFAULT_STREAM_WINDOW_BYTES - 1, totalSize - 1)
+            : Math.min(totalSize - 1, start + DEFAULT_STREAM_WINDOW_BYTES - 1);
+        }
+        if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= totalSize) {
+          res.status(416).setHeader('Content-Range', `bytes */${totalSize}`).end();
+          return;
+        }
+      }
+    }
+
+    const contentLength = end - start + 1;
+    let aborted = false;
+    const markAborted = () => {
+      if (!res.writableFinished) {
+        aborted = true;
+      }
+    };
+    res.on('close', markAborted);
+
+    let sentBytes = 0;
+    let headersCommitted = false;
+    let refreshedRef = false;
+    let reconnectedOnce = false;
+
+    const commitHeaders = () => {
+      if (headersCommitted) return;
+      headersCommitted = true;
+      res.status(206);
+      res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
+      res.setHeader('Content-Type', locInfo!.mimeType);
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Content-Length', String(contentLength));
+      res.setHeader('Cache-Control', 'private, max-age=1800');
+      res.setHeader('X-Accel-Buffering', 'no');
+    };
+
+    for (let attempt = 0; attempt < 3 && !aborted && sentBytes < contentLength; attempt++) {
+      const currentOffset = start + sentBytes;
+      const currentLimit = contentLength - sentBytes;
+      const iterable = entry.client.iterDownload({
+        file: locInfo.msgMedia,
+        offset: bigInt(currentOffset),
+        limit: currentLimit,
+        requestSize: 512 * 1024,
+        dcId: locInfo.dcId,
+      });
+      const iterator = iterable[Symbol.asyncIterator]();
+
+      try {
+        while (!aborted && sentBytes < contentLength) {
+          const step = await nextChunkWithTimeout(iterator, CHUNK_TIMEOUT_MS);
+          if (step.done || !step.value) break;
+
+          let chunk = Buffer.isBuffer(step.value) ? step.value : Buffer.from(step.value);
+          if (chunk.length === 0) break;
+
+          const remaining = contentLength - sentBytes;
+          if (chunk.length > remaining) {
+            chunk = chunk.subarray(0, remaining);
+          }
+
+          commitHeaders();
+          sentBytes += chunk.length;
+
+          if (!res.write(chunk)) {
+            await new Promise<void>((resolve) => {
+              const onDone = () => {
+                res.removeListener('drain', onDone);
+                res.removeListener('close', onDone);
+                resolve();
+              };
+              res.once('drain', onDone);
+              res.once('close', onDone);
+            });
+          }
+        }
+        break;
+      } catch (err: unknown) {
+        await iterator.return?.().catch(() => undefined);
+        const rpc = err as { errorMessage?: string; message?: string; newDc?: number };
+        const errMsg = rpc?.errorMessage || rpc?.message || '';
+
+        if (!refreshedRef && (errMsg.includes('FILE_REFERENCE') || errMsg.includes('FILEREF'))) {
+          refreshedRef = true;
+          const refreshed = await fetchTelegramVideoLocation(entry.client, uid, channelId, messageId, true);
+          if (refreshed) {
+            locInfo = refreshed;
+            continue;
+          }
+        }
+        if (
+          !reconnectedOnce &&
+          (errMsg.includes('CONNECTION_NOT_INITED') ||
+            errMsg.includes('disconnected') ||
+            errMsg.includes('Not connected') ||
+            errMsg === 'CHUNK_TIMEOUT')
+        ) {
+          reconnectedOnce = true;
+          await entry.client.connect().catch(() => undefined);
+          continue;
+        }
+        throw err;
+      } finally {
+        if (aborted) {
+          await iterator.return?.().catch(() => undefined);
+        }
+      }
+    }
+
+    if (!headersCommitted && !aborted) {
+      res.status(502).json({ error: 'Não foi possível carregar este trecho do vídeo.' });
+      return;
+    }
+
+    if (!res.writableEnded) {
+      res.end();
+    }
+  } catch (err) {
+    console.error('Telegram stream error:', err instanceof Error ? err.message : 'unknown');
+    if (!res.headersSent) {
+      res.status(502).json({ error: 'Não foi possível reproduzir este vídeo.' });
+    } else if (!res.writableEnded) {
+      res.end();
+    }
+  }
+}
+
+interface ProbeSummary {
+  vcodec: string;
+  pixFmt: string;
+  acodec: string;
+  hasAudio: boolean;
+  fetchedAt: number;
+}
+
+const probeCache = new Map<string, ProbeSummary>();
+
+async function probeInternalMedia(key: string, internalUrl: string): Promise<ProbeSummary> {
+  const cached = probeCache.get(key);
+  if (cached && Date.now() - cached.fetchedAt < VIDEO_LOC_TTL_MS) {
+    return cached;
+  }
+  try {
+    const { stdout } = await execFileAsync(
+      'ffprobe',
+      ['-v', 'quiet', '-analyzeduration', '2000000', '-probesize', '2000000', '-print_format', 'json', '-show_streams', internalUrl],
+      { timeout: 10000, maxBuffer: 512 * 1024 }
+    );
+    const parsed = JSON.parse(stdout) as {
+      streams?: Array<{ codec_type?: string; codec_name?: string; pix_fmt?: string }>;
+    };
+    const streams = parsed.streams || [];
+    const videoStream = streams.find((s) => s.codec_type === 'video');
+    const audioStream = streams.find((s) => s.codec_type === 'audio');
+    const summary: ProbeSummary = {
+      vcodec: (videoStream?.codec_name || '').toLowerCase(),
+      pixFmt: (videoStream?.pix_fmt || '').toLowerCase(),
+      acodec: (audioStream?.codec_name || '').toLowerCase(),
+      hasAudio: Boolean(audioStream),
+      fetchedAt: Date.now(),
+    };
+    probeCache.set(key, summary);
+    return summary;
+  } catch {
+    return { vcodec: '', pixFmt: '', acodec: '', hasAudio: true, fetchedAt: Date.now() };
+  }
+}
+
+export async function transcodeTelegramVideo(
+  req: Request,
+  res: Response,
+  uid: string,
+  channelId: string,
+  messageId: number,
+  port: number
+): Promise<void> {
+  const entry = await getActiveClient(uid);
+  if (!entry) {
+    res.status(401).json({ error: 'Telegram não conectado.' });
+    return;
+  }
+
+  const startSec = Math.max(0, Number.parseFloat(String(req.query.start || '0')) || 0);
+  const internalToken = issueInternalStreamToken(uid, channelId, messageId);
+  const internalUrl = `http://127.0.0.1:${port}/internal/tg-raw/${encodeURIComponent(channelId)}/${messageId}?it=${encodeURIComponent(internalToken)}`;
+  const probe = await probeInternalMedia(`${uid}:${channelId}:${messageId}`, internalUrl);
+
+  const canCopyVideo = probe.vcodec === 'h264' && (!probe.pixFmt || probe.pixFmt === 'yuv420p');
+  const canCopyAudio = probe.acodec === 'aac';
+
+  const args: string[] = [
+    '-hide_banner',
+    '-loglevel',
+    'error',
+    '-analyzeduration',
+    '2000000',
+    '-probesize',
+    '2000000',
+    '-seekable',
+    '1',
+    ...(startSec > 0 ? ['-ss', startSec.toFixed(2)] : []),
+    '-i',
+    internalUrl,
+    '-sn',
+    '-map',
+    '0:v:0',
+    ...(probe.hasAudio ? ['-map', '0:a:0?'] : []),
+    ...(canCopyVideo
+      ? ['-c:v', 'copy']
+      : [
+          '-c:v',
+          'libx264',
+          '-preset',
+          'ultrafast',
+          '-tune',
+          'zerolatency',
+          '-crf',
+          '23',
+          '-pix_fmt',
+          'yuv420p',
+          '-profile:v',
+          'main',
+          '-level',
+          '4.1',
+        ]),
+    ...(!probe.hasAudio
+      ? ['-an']
+      : canCopyAudio
+        ? ['-c:a', 'copy']
+        : ['-c:a', 'aac', '-ac', '2', '-b:a', '160k']),
+    '-avoid_negative_ts',
+    'make_zero',
+    '-movflags',
+    'frag_keyframe+empty_moov+default_base_moof',
+    '-f',
+    'mp4',
+    'pipe:1',
+  ];
+
+  const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  let headersSent = false;
+  let closed = false;
+
+  const cleanup = () => {
+    closed = true;
+    if (!proc.killed) {
+      proc.kill('SIGKILL');
+    }
+  };
+  res.on('close', () => {
+    if (!res.writableFinished) cleanup();
+  });
+
+  proc.stdout.on('data', (chunk: Buffer) => {
+    if (closed) return;
+    if (!headersSent) {
+      headersSent = true;
+      res.status(200);
+      res.setHeader('Content-Type', 'video/mp4');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Accel-Buffering', 'no');
+    }
+    if (!res.write(chunk)) {
+      proc.stdout.pause();
+      res.once('drain', () => {
+        if (!closed) proc.stdout.resume();
+      });
+    }
+  });
+
+  proc.on('close', () => {
+    if (!headersSent && !closed) {
+      res.status(502).json({ error: 'Não foi possível converter este vídeo.' });
+      return;
+    }
+    if (!res.writableEnded) {
+      res.end();
+    }
+  });
+
+  proc.on('error', () => {
+    if (!headersSent && !closed) {
+      res.status(502).json({ error: 'Conversor de vídeo indisponível.' });
+    } else if (!res.writableEnded) {
+      res.end();
+    }
+  });
+}

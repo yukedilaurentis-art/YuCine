@@ -1,0 +1,194 @@
+import type { AudioType } from './types.js';
+
+export interface ParsedTitleResult {
+  cleanTitle: string;
+  year: string;
+  displayTitle: string;
+  audioType?: AudioType;
+  canonicalKey: string;
+  seriesTitle?: string;
+  seriesKey?: string;
+  seasonNumber?: number;
+  episodeNumber?: number;
+}
+
+export function detectAudioType(text: string): AudioType | undefined {
+  if (!text) return undefined;
+  const normalized = text
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+
+  const hasDub =
+    /\b(dublado|dub|dual[\s._-]*audio|dual|audio[\s._-]*pt[\s._-]*br|nacional)\b/i.test(normalized);
+  const hasLeg = /\b(legendado|leg|subbed|subtitled|pt[\s._-]*sub)\b/i.test(normalized);
+
+  if (hasDub && !hasLeg) return 'Dublado';
+  if (hasLeg && !hasDub) return 'Legendado';
+  if (hasDub && hasLeg) return 'Dublado';
+  return undefined;
+}
+
+export function normalizeSeriesKey(rawSeries: string): string {
+  return (
+    rawSeries
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 80) || ''
+  );
+}
+
+export function parseEpisodeMetadata(rawText: string): {
+  seriesTitle?: string;
+  seriesKey?: string;
+  seasonNumber?: number;
+  episodeNumber?: number;
+} {
+  if (!rawText) return {};
+  const source = rawText
+    .replace(/\.(mp4|mkv|avi|mov|webm|m4v|srt|ass)$/i, ' ')
+    .replace(/_/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  let seasonNumber: number | undefined;
+  let episodeNumber: number | undefined;
+  let matchedToken = '';
+
+  // Patterns ordered from most explicit to general:
+  // S01E02, T01E02, S1 E2, 1x02
+  const seMatch = source.match(/\b(?:[st]\s*(\d{1,2})[\s._-]*[ex]\s*(\d{1,4})|(\d{1,2})x(\d{1,4}))\b/i);
+  if (seMatch) {
+    seasonNumber = Number.parseInt(seMatch[1] || seMatch[3] || '1', 10);
+    episodeNumber = Number.parseInt(seMatch[2] || seMatch[4], 10);
+    matchedToken = seMatch[0];
+  }
+
+  // Ep 01, EP.02, Episódio 03, Capítulo 04, Cap 5, Parte 6
+  if (!episodeNumber) {
+    const epMatch = source.match(
+      /(?:^|[\s[\]():|\-–—#])(?:ep(?:is[oó]dio)?|cap(?:[ií]tulo)?|parte?|part)\.?\s*[-:#]?\s*0*(\d{1,4})\b/i
+    );
+    if (epMatch) {
+      episodeNumber = Number.parseInt(epMatch[1], 10);
+      matchedToken = epMatch[0];
+    }
+  }
+
+  // Trailing " - 01" or "(1/20)" or "#01"
+  if (!episodeNumber) {
+    const slashMatch = source.match(/\(\s*0*(\d{1,3})\s*\/\s*\d{1,3}\s*\)/);
+    if (slashMatch) {
+      episodeNumber = Number.parseInt(slashMatch[1], 10);
+      matchedToken = slashMatch[0];
+    }
+  }
+
+  if (!episodeNumber) {
+    const trailMatch = source.match(/(?:[-–—|:]\s*|#)0*(\d{1,3})(?:\s*fim|\s*final)?$/i);
+    if (trailMatch) {
+      const candidate = Number.parseInt(trailMatch[1], 10);
+      // Avoid confusing years (1900..2099) with episode numbers
+      if (candidate > 0 && candidate <= 400) {
+        episodeNumber = candidate;
+        matchedToken = trailMatch[0];
+      }
+    }
+  }
+
+  if (!episodeNumber || !Number.isFinite(episodeNumber) || episodeNumber <= 0) {
+    return {};
+  }
+
+  // Strip the matched episode marker and trailing separators/year/quality noise to extract clean series name
+  let seriesPart = matchedToken ? source.replace(matchedToken, ' ') : source;
+  seriesPart = seriesPart
+    .replace(/\b(?:temp(?:orada)?|season)\s*0*\d{1,2}\b/gi, ' ')
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\((?:19|20)\d{2}\)/g, ' ')
+    .replace(/\b(2160p|1080p|720p|480p|360p|dublado|legendado|dual|hd|full\s*hd|completo|novelinha|dorama|mini\s*serie)\b/gi, ' ')
+    .replace(/[-–—:|#•]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (seriesPart.length < 2) return {};
+  const seriesKey = normalizeSeriesKey(seriesPart);
+  if (!seriesKey) return {};
+
+  return {
+    seriesTitle: seriesPart.slice(0, 90),
+    seriesKey,
+    seasonNumber: seasonNumber || 1,
+    episodeNumber,
+  };
+}
+
+export function parseCleanMediaTitle(rawTitle: string, rawContext = ''): ParsedTitleResult {
+  const combined = `${rawTitle || ''} ${rawContext || ''}`.trim();
+  const audioType = detectAudioType(combined);
+  const episodeInfo = parseEpisodeMetadata(rawTitle) || parseEpisodeMetadata(rawContext);
+
+  let text = (rawTitle || '')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/t\.me\/\S+/gi, ' ')
+    .replace(/@[a-zA-Z0-9_]+/g, ' ')
+    .replace(/\.(mp4|mkv|avi|mov|webm|m4v|srt|ass)$/i, ' ')
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, ' ')
+    .replace(/_/g, ' ');
+
+  if (!text.includes(' ') && text.includes('.')) {
+    text = text.replace(/\./g, ' ');
+  }
+
+  let year = '';
+  const yearParenMatch = text.match(/\(?\b((?:19|20)\d{2})\b\)?/);
+  if (yearParenMatch) {
+    const y = Number.parseInt(yearParenMatch[1], 10);
+    if (y >= 1900 && y <= 2029) {
+      year = String(y);
+    }
+  }
+
+  text = text
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\(\s*(?:19|20)\d{2}\s*\)/g, ' ')
+    .replace(/\((?:dub|leg|dublado|legendado|dual|hd|full\s*hd|4k|1080p|720p|480p|web-?dl|bluray|bdrip|mp4|mkv)[^)]*\)/gi, ' ');
+
+  text = text
+    .replace(/\b(2160p|1080p|720p|480p|360p|4k|uhd|fhd|hd|sd|hdr10?|dv)\b/gi, ' ')
+    .replace(/\b(web-?dl|webrip|bluray|blu-ray|bdrip|hdrip|dvdrip|camrip|hdcam|hdtv|x264|x265|h\.?264|h\.?265|hevc|avc|aac|ac3|eac3|dts|5\.1|7\.1|10bit|8bit)\b/gi, ' ')
+    .replace(/\b(dublado|legendado|dual[\s-]*audio|dual|dub|leg|nacional|pt-?br|portugues|ingles|english|subbed|completo|assistir|baixar|download|canal|sinopse|filme|series?)\b/gi, ' ')
+    .replace(/\b\d+(?:[.,]\d+)?\s*(?:gb|mb|kb)\b/gi, ' ')
+    .replace(/\b(?:19|20)\d{2}\b/g, (m) => (m === year ? ' ' : m))
+    .replace(/[|•★☆🎬🎥🍿📺🔥✨📥📲►▸—–]+/g, ' ')
+    .replace(/[-–—:]+\s*$/g, ' ')
+    .replace(/^\s*[-–—:]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (text.length < 2) {
+    text = (rawTitle || 'Vídeo').replace(/[@#]\S+/g, '').replace(/\s+/g, ' ').trim().slice(0, 120) || 'Vídeo';
+  }
+
+  const cleanTitle = text.slice(0, 120).trim();
+  const displayTitle = year ? `${cleanTitle} (${year})` : cleanTitle;
+
+  const canonicalKey = `${cleanTitle
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()}_${year}`;
+
+  return {
+    cleanTitle,
+    year,
+    displayTitle,
+    audioType,
+    canonicalKey,
+    ...(episodeInfo.seriesKey ? episodeInfo : {}),
+  };
+}

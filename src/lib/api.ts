@@ -1,0 +1,193 @@
+import { auth } from './firebase';
+import type { ChannelItem, TelegramStatus, VideoItem } from '../../shared/types';
+
+async function authHeaders(): Promise<Record<string, string>> {
+  const user = auth.currentUser;
+  if (!user) return { 'Content-Type': 'application/json' };
+  const token = await user.getIdToken();
+  return {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${token}`,
+  };
+}
+
+let cachedMediaToken: string | null = null;
+let cachedMediaTokenAt = 0;
+const MEDIA_TOKEN_CACHE_MS = 4 * 60 * 60 * 1000; // 4 hours (server validity is 6h)
+
+export function getCachedMediaToken(): string | null {
+  if (cachedMediaToken && Date.now() - cachedMediaTokenAt < MEDIA_TOKEN_CACHE_MS) {
+    return cachedMediaToken;
+  }
+  return null;
+}
+
+function captureTokenFromUrl(url?: string) {
+  if (!url || !url.startsWith('/api/telegram/')) return;
+  const idx = url.indexOf('mt=');
+  if (idx === -1) return;
+  const raw = url.slice(idx + 3).split('&')[0];
+  try {
+    const decoded = decodeURIComponent(raw);
+    if (decoded) {
+      cachedMediaToken = decoded;
+      cachedMediaTokenAt = Date.now();
+    }
+  } catch {
+    // ignore malformed token
+  }
+}
+
+export async function refreshMediaToken(): Promise<string | null> {
+  const user = auth.currentUser;
+  if (!user || user.isAnonymous) return null;
+  try {
+    const res = await fetch('/api/media-token', {
+      method: 'POST',
+      headers: await authHeaders(),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { token?: string };
+    if (data.token) {
+      cachedMediaToken = data.token;
+      cachedMediaTokenAt = Date.now();
+    }
+    return data.token || null;
+  } catch {
+    return null;
+  }
+}
+
+export function withFreshMediaToken(url: string, token: string | null): string {
+  if (!url || !token || !url.startsWith('/api/telegram/')) return url;
+  const base = url.split('?')[0];
+  return `${base}?mt=${encodeURIComponent(token)}`;
+}
+
+export async function fetchTelegramStatus(envelope?: {
+  encryptedSession?: string;
+  phoneMasked?: string;
+  accountName?: string;
+  username?: string;
+  connectedAt?: string;
+}): Promise<TelegramStatus> {
+  const res = await fetch('/api/telegram/status', {
+    method: 'POST',
+    headers: await authHeaders(),
+    body: JSON.stringify(envelope || {}),
+  });
+  if (!res.ok) return { configured: false, connected: false };
+  return (await res.json()) as TelegramStatus;
+}
+
+export async function requestTelegramCode(phone: string): Promise<{ ok: boolean; error?: string }> {
+  const res = await fetch('/api/telegram/send-code', {
+    method: 'POST',
+    headers: await authHeaders(),
+    body: JSON.stringify({ phone }),
+  });
+  return (await res.json()) as { ok: boolean; error?: string };
+}
+
+export async function submitTelegramSignIn(
+  code: string,
+  password?: string
+): Promise<{
+  ok: boolean;
+  needsPassword?: boolean;
+  error?: string;
+  encryptedSession?: string;
+  phoneMasked?: string;
+  accountName?: string;
+  username?: string;
+  connectedAt?: string;
+}> {
+  const res = await fetch('/api/telegram/sign-in', {
+    method: 'POST',
+    headers: await authHeaders(),
+    body: JSON.stringify({ code, password }),
+  });
+  return (await res.json()) as {
+    ok: boolean;
+    needsPassword?: boolean;
+    error?: string;
+    encryptedSession?: string;
+    phoneMasked?: string;
+    accountName?: string;
+    username?: string;
+    connectedAt?: string;
+  };
+}
+
+export async function requestTelegramDisconnect(): Promise<void> {
+  await fetch('/api/telegram/disconnect', {
+    method: 'POST',
+    headers: await authHeaders(),
+  });
+}
+
+export async function fetchTelegramChannels(): Promise<ChannelItem[]> {
+  const res = await fetch('/api/telegram/channels', {
+    headers: await authHeaders(),
+  });
+  if (!res.ok) return [];
+  const data = (await res.json()) as { channels?: ChannelItem[] };
+  const channels = data.channels || [];
+  const withPhoto = channels.find((c) => c.photoUrl);
+  if (withPhoto) captureTokenFromUrl(withPhoto.photoUrl);
+  return channels;
+}
+
+export async function fetchTelegramChannelVideos(
+  channelId: string,
+  offsetId = 0,
+  limit = 24
+): Promise<{ items: VideoItem[]; nextOffsetId: number; channel?: ChannelItem }> {
+  const params = new URLSearchParams({
+    offsetId: String(offsetId),
+    limit: String(limit),
+  });
+  const res = await fetch(`/api/telegram/channels/${encodeURIComponent(channelId)}/videos?${params.toString()}`, {
+    headers: await authHeaders(),
+  });
+  if (!res.ok) return { items: [], nextOffsetId: 0 };
+  const data = (await res.json()) as { items: VideoItem[]; nextOffsetId: number; channel?: ChannelItem };
+  if (data.items[0]?.streamUrl) captureTokenFromUrl(data.items[0].streamUrl);
+  return data;
+}
+
+export async function searchTelegramApi(query: string, channelId?: string): Promise<VideoItem[]> {
+  const params = new URLSearchParams({ q: query });
+  if (channelId) params.set('channelId', channelId);
+  const res = await fetch(`/api/telegram/search?${params.toString()}`, {
+    headers: await authHeaders(),
+  });
+  if (!res.ok) return [];
+  const data = (await res.json()) as { items?: VideoItem[] };
+  const items = data.items || [];
+  if (items[0]?.streamUrl) captureTokenFromUrl(items[0].streamUrl);
+  return items;
+}
+
+export async function fetchPublicSources(): Promise<ChannelItem[]> {
+  const res = await fetch('/api/public/sources');
+  if (!res.ok) return [];
+  const data = (await res.json()) as { sources?: ChannelItem[] };
+  return data.sources || [];
+}
+
+export async function fetchPublicCatalog(
+  query = '',
+  source = 'all',
+  limit = 16
+): Promise<VideoItem[]> {
+  const params = new URLSearchParams({
+    q: query,
+    source,
+    limit: String(limit),
+  });
+  const res = await fetch(`/api/public/catalog?${params.toString()}`);
+  if (!res.ok) return [];
+  const data = (await res.json()) as { items?: VideoItem[] };
+  return data.items || [];
+}

@@ -1,0 +1,6 @@
+{
+  "name": "YuCine",
+  "description": "Player de vídeos dos seus canais do Telegram e acervos em domínio público, com reprodução em segundo plano, Picture-in-Picture, downloads offline e sincronização entre aparelhos.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

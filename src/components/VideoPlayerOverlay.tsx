@@ -1,0 +1,993 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  ArrowLeftRight,
+  Check,
+  ChevronDown,
+  Heart,
+  ListPlus,
+  Maximize,
+  Minimize2,
+  Pause,
+  PictureInPicture2,
+  Play,
+  Plus,
+  RotateCcw,
+  RotateCw,
+  SlidersHorizontal,
+  Star,
+  Subtitles,
+  X,
+} from 'lucide-react';
+import type { UserWatchList, VideoItem, VideoSourceOption } from '../../shared/types';
+import { formatDuration } from '../lib/format';
+import { VideoPoster } from './VideoPoster';
+import { YuCineLogo } from './YuCineLogo';
+
+interface VideoPlayerOverlayProps {
+  video: VideoItem;
+  resolvedSrc: string;
+  queue: VideoItem[];
+  isFavorite: boolean;
+  lists: UserWatchList[];
+  userRating?: number;
+  autoNext: boolean;
+  defaultSpeed: number;
+  startAt?: number;
+  isExpanded: boolean;
+  onMinimize: () => void;
+  onClose: () => void;
+  onToggleFavorite: () => void;
+  onToggleListVideo: (listId: string, video: VideoItem) => Promise<void>;
+  onCreateListWithVideo: (name: string, video: VideoItem) => Promise<void>;
+  onRateVideo: (video: VideoItem, stars: number) => Promise<void>;
+  onSwitchSource: (option: VideoSourceOption, currentPosSec: number) => void;
+  onSelectVideo: (video: VideoItem) => void;
+  onProgress: (posSec: number, durSec: number) => void;
+  onPlayStateChange: (playing: boolean, progressPct: number) => void;
+  toggleSignal?: number;
+}
+
+const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2];
+
+export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
+  video,
+  resolvedSrc,
+  queue,
+  isFavorite,
+  lists,
+  userRating = 0,
+  autoNext,
+  defaultSpeed,
+  startAt = 0,
+  isExpanded,
+  onMinimize,
+  onClose,
+  onToggleFavorite,
+  onToggleListVideo,
+  onCreateListWithVideo,
+  onRateVideo,
+  onSwitchSource,
+  onSelectVideo,
+  onProgress,
+  onPlayStateChange,
+  toggleSignal,
+}) => {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const playerBoxRef = useRef<HTMLDivElement>(null);
+  const [playing, setPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(video.duration || 0);
+  const [controlsVisible, setControlsVisible] = useState(true);
+  const [speed, setSpeed] = useState(defaultSpeed);
+  const [showOptions, setShowOptions] = useState(false);
+  const [showListsModal, setShowListsModal] = useState(false);
+  const [showRatingModal, setShowRatingModal] = useState(false);
+  const [showChannelModal, setShowChannelModal] = useState(false);
+  const [newListName, setNewListName] = useState('');
+  const [creatingList, setCreatingList] = useState(false);
+  const [subtitlesOn, setSubtitlesOn] = useState(false);
+  const [selectedQualityUrl, setSelectedQualityUrl] = useState<string>('');
+  const [transcodeFallback, setTranscodeFallback] = useState(false);
+  const [transcodeOffsetSec, setTranscodeOffsetSec] = useState(0);
+  const [mediaError, setMediaError] = useState(false);
+  const [loadingMedia, setLoadingMedia] = useState(true);
+  const lastReportRef = useRef(0);
+  const appliedStartRef = useRef(false);
+  const prevToggleSignalRef = useRef(toggleSignal);
+  const scrubTimerRef = useRef<number | null>(null);
+
+  const rawBaseSrc = selectedQualityUrl || resolvedSrc;
+  const isNativeTranscode = rawBaseSrc.includes('/api/telegram/transcode/');
+  const useTranscodeMode = isNativeTranscode || transcodeFallback;
+  const activeSrc = React.useMemo(() => {
+    if (!rawBaseSrc) return '';
+    if (!useTranscodeMode) return rawBaseSrc;
+    const upgraded = rawBaseSrc.replace('/api/telegram/stream/', '/api/telegram/transcode/');
+    if (transcodeOffsetSec <= 0) return upgraded;
+    const sep = upgraded.includes('?') ? '&' : '?';
+    return `${upgraded}${sep}start=${Math.floor(transcodeOffsetSec)}`;
+  }, [rawBaseSrc, useTranscodeMode, transcodeOffsetSec]);
+
+  const currentQueueIdx = queue.findIndex((v) => v.videoKey === video.videoKey);
+  const related =
+    currentQueueIdx >= 0
+      ? [...queue.slice(currentQueueIdx + 1), ...queue.slice(0, currentQueueIdx)].slice(0, 20)
+      : queue.filter((v) => v.videoKey !== video.videoKey).slice(0, 20);
+  const alternatives = video.alternatives || [];
+  const otherSources = alternatives.filter((alt) => alt.videoKey !== video.videoKey);
+  const inAnyList = lists.some((l) => l.items.some((it) => it.videoKey === video.videoKey));
+
+  useEffect(() => {
+    appliedStartRef.current = false;
+    setMediaError(false);
+    setLoadingMedia(true);
+    setSelectedQualityUrl('');
+    const initialStartsTranscode = resolvedSrc.includes('/api/telegram/transcode/');
+    setTranscodeFallback(false);
+    setTranscodeOffsetSec(initialStartsTranscode && startAt > 2 ? Math.floor(startAt) : 0);
+    setCurrentTime(startAt || 0);
+    setDuration(video.duration || 0);
+  }, [video.videoKey, resolvedSrc, startAt, video.duration]);
+
+  // Fast fail watchdog so a stalled stream never hangs for minutes
+  useEffect(() => {
+    if (!loadingMedia || mediaError || !activeSrc) return;
+    const timer = window.setTimeout(() => {
+      if (!useTranscodeMode && rawBaseSrc.includes('/api/telegram/stream/')) {
+        setTranscodeFallback(true);
+        setTranscodeOffsetSec(Math.floor(currentTime));
+        return;
+      }
+      setLoadingMedia(false);
+      setMediaError(true);
+    }, 18000);
+    return () => window.clearTimeout(timer);
+  }, [loadingMedia, mediaError, activeSrc, useTranscodeMode, rawBaseSrc, currentTime]);
+
+  // Apply playback speed
+  useEffect(() => {
+    if (videoRef.current) {
+      videoRef.current.playbackRate = speed;
+    }
+  }, [speed, activeSrc]);
+
+  // Handle toggle play triggered from MiniPlayer
+  useEffect(() => {
+    if (toggleSignal !== prevToggleSignalRef.current) {
+      prevToggleSignalRef.current = toggleSignal;
+      const el = videoRef.current;
+      if (el) {
+        if (el.paused) {
+          void el.play().catch(() => undefined);
+        } else {
+          el.pause();
+        }
+      }
+    }
+  }, [toggleSignal]);
+
+  // Auto-hide controls while playing
+  useEffect(() => {
+    if (!playing || !controlsVisible || showOptions || showListsModal || showRatingModal || showChannelModal) return;
+    const t = setTimeout(() => setControlsVisible(false), 3200);
+    return () => clearTimeout(t);
+  }, [playing, controlsVisible, showOptions, showListsModal, showRatingModal, showChannelModal]);
+
+  // Media Session API for background playback & lock-screen controls
+  useEffect(() => {
+    if (!('mediaSession' in navigator)) return;
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: video.title,
+        artist: video.channelName || 'YuCine',
+        album: 'YuCine',
+        artwork: video.posterUrl
+          ? [{ src: video.posterUrl, sizes: '512x512', type: 'image/jpeg' }]
+          : [{ src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png' }],
+      });
+      navigator.mediaSession.setActionHandler('play', () => void videoRef.current?.play());
+      navigator.mediaSession.setActionHandler('pause', () => videoRef.current?.pause());
+      navigator.mediaSession.setActionHandler('seekbackward', () => seekBy(-10));
+      navigator.mediaSession.setActionHandler('seekforward', () => seekBy(10));
+    } catch {
+      // ignore unsupported MediaSession handlers
+    }
+  }, [video.title, video.channelName, video.posterUrl]);
+
+  // Attempt Picture-in-Picture when user leaves the app while playing
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.hidden && videoRef.current && !videoRef.current.paused) {
+        if (document.pictureInPictureEnabled && !document.pictureInPictureElement) {
+          void videoRef.current.requestPictureInPicture().catch(() => undefined);
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, []);
+
+  const togglePlay = () => {
+    const el = videoRef.current;
+    if (!el) return;
+    setMediaError(false);
+    if (el.paused) {
+      void el.play().catch(() => {
+        setPlaying(false);
+        setLoadingMedia(false);
+      });
+    } else {
+      el.pause();
+    }
+    setControlsVisible(true);
+  };
+
+  const seekBy = (delta: number) => {
+    const el = videoRef.current;
+    if (!el) return;
+    const totalDur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : duration || video.duration || 0;
+    const cur = useTranscodeMode ? transcodeOffsetSec + (el.currentTime || 0) : el.currentTime || 0;
+    const next = Math.max(0, totalDur > 0 ? Math.min(totalDur, cur + delta) : cur + delta);
+    if (useTranscodeMode) {
+      setLoadingMedia(true);
+      setTranscodeOffsetSec(Math.floor(next));
+    } else {
+      el.currentTime = next;
+    }
+    setCurrentTime(next);
+    setControlsVisible(true);
+  };
+
+  const handleScrub = (val: number) => {
+    const el = videoRef.current;
+    if (!el) return;
+    setCurrentTime(val);
+    if (useTranscodeMode) {
+      if (scrubTimerRef.current) {
+        window.clearTimeout(scrubTimerRef.current);
+      }
+      scrubTimerRef.current = window.setTimeout(() => {
+        setLoadingMedia(true);
+        setTranscodeOffsetSec(Math.floor(Math.max(0, val)));
+      }, 220);
+    } else {
+      el.currentTime = val;
+    }
+  };
+
+  const handlePiP = async () => {
+    const el = videoRef.current as (HTMLVideoElement & {
+      webkitSupportsPresentationMode?: (mode: string) => boolean;
+      webkitSetPresentationMode?: (mode: string) => void;
+      webkitPresentationMode?: string;
+    }) | null;
+    if (!el) return;
+    try {
+      if (document.pictureInPictureElement || el.webkitPresentationMode === 'picture-in-picture') {
+        if (document.pictureInPictureElement) {
+          await document.exitPictureInPicture();
+        } else if (el.webkitSetPresentationMode) {
+          el.webkitSetPresentationMode('inline');
+        }
+      } else {
+        if (el.paused) await el.play();
+        if (document.pictureInPictureEnabled && el.requestPictureInPicture) {
+          await el.requestPictureInPicture();
+        } else if (el.webkitSetPresentationMode && el.webkitSupportsPresentationMode?.('picture-in-picture')) {
+          el.webkitSetPresentationMode('picture-in-picture');
+        }
+      }
+    } catch {
+      // ignore PiP restrictions
+    }
+  };
+
+  const handleFullscreen = async () => {
+    const el = videoRef.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
+    const box = playerBoxRef.current;
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else if (box?.requestFullscreen) {
+        await box.requestFullscreen();
+      } else if (el?.webkitEnterFullscreen) {
+        el.webkitEnterFullscreen();
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleEnded = () => {
+    setPlaying(false);
+    onProgress(duration || video.duration, duration || video.duration);
+    if (autoNext && related.length > 0) {
+      onSelectVideo(related[0]);
+    }
+  };
+
+  const handleRetry = () => {
+    setMediaError(false);
+    setLoadingMedia(true);
+    const el = videoRef.current;
+    if (el) {
+      el.load();
+      void el.play().catch(() => {
+        setPlaying(false);
+        setLoadingMedia(false);
+      });
+    }
+  };
+
+  const handleSelectChannelOption = (option: VideoSourceOption) => {
+    const pos = useTranscodeMode
+      ? transcodeOffsetSec + (videoRef.current?.currentTime || 0)
+      : videoRef.current?.currentTime || currentTime || 0;
+    setShowChannelModal(false);
+    setMediaError(false);
+    onSwitchSource(option, pos);
+  };
+
+  const handleCreateListSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newListName.trim() || creatingList) return;
+    setCreatingList(true);
+    await onCreateListWithVideo(newListName.trim(), video);
+    setNewListName('');
+    setCreatingList(false);
+  };
+
+  const pct = duration > 0 ? (currentTime / duration) * 100 : 0;
+
+  return (
+    <div
+      className={`fixed inset-0 z-50 yc-bg overflow-y-auto transition-transform duration-200 ${
+        isExpanded ? 'translate-y-0 opacity-100 pointer-events-auto' : 'translate-y-full opacity-0 pointer-events-none'
+      }`}
+    >
+      {/* Top 16:9 Video Player */}
+      <div
+        ref={playerBoxRef}
+        className="sticky top-0 z-20 w-full bg-black pt-safe"
+        onClick={() => setControlsVisible((v) => !v)}
+      >
+        <div className="relative mx-auto aspect-video w-full max-w-5xl bg-black overflow-hidden">
+          {activeSrc && (
+            <video
+              key={activeSrc}
+              ref={videoRef}
+              src={activeSrc}
+              playsInline
+              preload="metadata"
+              autoPlay
+              className="h-full w-full object-contain bg-black"
+              onLoadedMetadata={(e) => {
+                const el = e.currentTarget;
+                const metaDur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
+                const effectiveDur = video.duration > 0 ? Math.max(video.duration, metaDur) : metaDur;
+                setDuration(effectiveDur);
+                setLoadingMedia(false);
+                if (!useTranscodeMode && !appliedStartRef.current && startAt > 2 && effectiveDur > startAt + 2) {
+                  el.currentTime = startAt;
+                  appliedStartRef.current = true;
+                }
+                el.playbackRate = speed;
+                if (el.paused) {
+                  void el.play().catch(() => undefined);
+                }
+              }}
+              onLoadedData={() => setLoadingMedia(false)}
+              onCanPlay={() => setLoadingMedia(false)}
+              onCanPlayThrough={() => setLoadingMedia(false)}
+              onWaiting={() => setLoadingMedia(true)}
+              onPlaying={() => {
+                setLoadingMedia(false);
+                setMediaError(false);
+              }}
+              onPlay={() => {
+                setLoadingMedia(false);
+                setMediaError(false);
+                setPlaying(true);
+                onPlayStateChange(true, pct);
+              }}
+              onPause={(e) => {
+                const el = e.currentTarget;
+                const ct = useTranscodeMode ? transcodeOffsetSec + (el.currentTime || 0) : el.currentTime || 0;
+                const elDur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
+                const dur = video.duration > 0 ? Math.max(video.duration, elDur) : duration || elDur;
+                setLoadingMedia(false);
+                setPlaying(false);
+                onPlayStateChange(false, dur > 0 ? (ct / dur) * 100 : 0);
+                if (ct > 2 && dur > 0) {
+                  onProgress(ct, dur);
+                }
+              }}
+              onTimeUpdate={(e) => {
+                const el = e.currentTarget;
+                const ct = useTranscodeMode ? transcodeOffsetSec + (el.currentTime || 0) : el.currentTime || 0;
+                const elDur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
+                const dur = video.duration > 0 ? Math.max(video.duration, elDur) : duration || elDur;
+                setLoadingMedia(false);
+                setCurrentTime(ct);
+                if (dur > 0) setDuration(dur);
+                onPlayStateChange(!el.paused, dur > 0 ? (ct / dur) * 100 : 0);
+                const now = Date.now();
+                if (now - lastReportRef.current > 4000) {
+                  lastReportRef.current = now;
+                  onProgress(ct, dur);
+                }
+              }}
+              onEnded={handleEnded}
+              onError={(e) => {
+                if (e.currentTarget.error) {
+                  // Auto-upgrade incompatible Telegram stream (.mp4 w/ AC3/HEVC etc.) to live FFmpeg MP4 transcode once
+                  if (!useTranscodeMode && rawBaseSrc.includes('/api/telegram/stream/')) {
+                    setTranscodeFallback(true);
+                    setTranscodeOffsetSec(Math.floor(currentTime));
+                    setMediaError(false);
+                    setLoadingMedia(true);
+                    return;
+                  }
+                  setLoadingMedia(false);
+                  setMediaError(true);
+                }
+              }}
+            >
+              {video.subtitleUrl && subtitlesOn && (
+                <track kind="subtitles" src={video.subtitleUrl} srcLang="pt" label="Português" default />
+              )}
+            </video>
+          )}
+
+          {/* Error state with Retry + Alternative Channel Fallback */}
+          {mediaError && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-black/85 px-6 text-center"
+            >
+              <p className="font-display text-[17px] font-medium text-white">
+                Não foi possível reproduzir este vídeo
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleRetry}
+                  className="h-10 rounded-full bg-violet-600 px-5 text-[14px] font-semibold text-white hover:bg-violet-500 transition"
+                >
+                  Tentar de novo
+                </button>
+                {otherSources.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handleSelectChannelOption(otherSources[0])}
+                    className="h-10 rounded-full yc-surface px-5 text-[14px] font-semibold text-white hover:bg-white/15 transition"
+                  >
+                    Reproduzir por {otherSources[0].channelName}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Subtle buffering spinner when active playback stalls */}
+          {loadingMedia && playing && !mediaError && (
+            <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
+              <span className="h-10 w-10 animate-spin rounded-full border-[3px] border-white/25 border-t-white" />
+            </div>
+          )}
+
+          {/* Controls Overlay */}
+          <div
+            className={`absolute inset-0 z-20 flex flex-col justify-between transition-opacity duration-200 ${
+              controlsVisible || !playing ? 'opacity-100' : 'opacity-0 pointer-events-none'
+            }`}
+            style={{
+              background:
+                'linear-gradient(180deg, rgba(0,0,0,0.62) 0%, rgba(0,0,0,0.12) 45%, rgba(0,0,0,0.78) 100%)',
+            }}
+          >
+            {/* Top Bar */}
+            <div className="flex items-center justify-between px-3 py-2.5" onClick={(e) => e.stopPropagation()}>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  aria-label="Minimizar"
+                  onClick={onMinimize}
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-black/45 text-white hover:bg-black/70"
+                >
+                  <ChevronDown className="h-5 w-5" />
+                </button>
+              </div>
+              <YuCineLogo size="sm" wordmarkTone="light" />
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  aria-label="Opções de reprodução"
+                  onClick={() => setShowOptions(true)}
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-black/45 text-white hover:bg-black/70"
+                >
+                  <SlidersHorizontal className="h-4.5 w-4.5" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Fechar player"
+                  onClick={onClose}
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-black/45 text-white hover:bg-black/70"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Center Transport Controls */}
+            <div className="flex items-center justify-center gap-7" onClick={(e) => e.stopPropagation()}>
+              <button
+                type="button"
+                aria-label="Voltar 10 segundos"
+                onClick={() => seekBy(-10)}
+                className="flex h-12 w-12 items-center justify-center rounded-full bg-black/40 text-white hover:bg-black/65 transition"
+              >
+                <RotateCcw className="h-6 w-6" />
+              </button>
+              <button
+                type="button"
+                aria-label={playing ? 'Pausar' : 'Reproduzir'}
+                onClick={togglePlay}
+                className="flex h-16 w-16 items-center justify-center rounded-full bg-white/95 text-black shadow-xl active:scale-95 transition"
+              >
+                {loadingMedia && !playing ? (
+                  <span className="h-6 w-6 animate-spin rounded-full border-2 border-black/30 border-t-black" />
+                ) : playing ? (
+                  <Pause className="h-7 w-7 fill-current" />
+                ) : (
+                  <Play className="h-7 w-7 fill-current ml-1" />
+                )}
+              </button>
+              <button
+                type="button"
+                aria-label="Avançar 10 segundos"
+                onClick={() => seekBy(10)}
+                className="flex h-12 w-12 items-center justify-center rounded-full bg-black/40 text-white hover:bg-black/65 transition"
+              >
+                <RotateCw className="h-6 w-6" />
+              </button>
+            </div>
+
+            {/* Bottom Scrub Bar + PiP / Fullscreen */}
+            <div className="px-3 pb-2.5 space-y-1.5" onClick={(e) => e.stopPropagation()}>
+              <input
+                type="range"
+                min={0}
+                max={Math.max(duration, 1)}
+                step={0.5}
+                value={Math.min(currentTime, Math.max(duration, 1))}
+                onChange={(e) => handleScrub(Number(e.target.value))}
+                aria-label="Progresso do vídeo"
+                className="w-full h-1.5 accent-violet-500 cursor-pointer"
+              />
+              <div className="flex items-center justify-between text-[12px] text-white/90 font-mono-num">
+                <span>
+                  {formatDuration(currentTime) || '0:00'} / {formatDuration(duration) || '0:00'}
+                </span>
+                <div className="flex items-center gap-1">
+                  {video.subtitleUrl && (
+                    <button
+                      type="button"
+                      aria-label="Legendas"
+                      onClick={() => setSubtitlesOn((v) => !v)}
+                      className={`flex h-9 w-9 items-center justify-center rounded-full ${
+                        subtitlesOn ? 'text-violet-400 bg-white/15' : 'text-white/80 hover:bg-white/10'
+                      }`}
+                    >
+                      <Subtitles className="h-4.5 w-4.5" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    aria-label="Picture-in-Picture"
+                    onClick={handlePiP}
+                    className="flex h-9 w-9 items-center justify-center rounded-full text-white/90 hover:bg-white/10"
+                  >
+                    <PictureInPicture2 className="h-4.5 w-4.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Minimizar player"
+                    onClick={onMinimize}
+                    className="flex h-9 w-9 items-center justify-center rounded-full text-white/90 hover:bg-white/10"
+                  >
+                    <Minimize2 className="h-4.5 w-4.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Tela cheia"
+                    onClick={handleFullscreen}
+                    className="flex h-9 w-9 items-center justify-center rounded-full text-white/90 hover:bg-white/10"
+                  >
+                    <Maximize className="h-4.5 w-4.5" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Details & Related Episodes */}
+      <div className="mx-auto max-w-4xl px-5 sm:px-7 py-5 pb-24 space-y-5">
+        <div>
+          <h1 className="font-display text-[24px] sm:text-[28px] font-bold leading-tight text-[var(--yc-text)] text-balance">
+            {video.title}
+          </h1>
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] yc-muted">
+            {video.audioType && (
+              <span className="font-semibold text-[var(--yc-text)]/80">{video.audioType}</span>
+            )}
+            {video.audioType && (video.duration > 0 || userRating > 0) && <span>·</span>}
+            {video.duration > 0 && <span className="font-mono-num">{formatDuration(video.duration)}</span>}
+            {userRating > 0 && (
+              <>
+                {video.duration > 0 && <span>·</span>}
+                <span className="inline-flex items-center gap-1 text-amber-400 font-medium font-mono-num">
+                  <Star className="h-3.5 w-3.5 fill-current" />
+                  {userRating}/5
+                </span>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Channel Row + Switch Channel Action (when same movie is available in multiple channels) */}
+        <div className="flex items-center gap-3 py-3 border-y yc-divider">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-full yc-icon-ring">
+            {video.channelPhotoUrl ? (
+              <img
+                src={video.channelPhotoUrl}
+                alt={video.channelName}
+                referrerPolicy="no-referrer"
+                className="h-full w-full object-cover"
+              />
+            ) : (
+              <span className="font-display text-sm font-bold text-violet-400">
+                {(video.channelName || 'YC').slice(0, 2).toUpperCase()}
+              </span>
+            )}
+          </div>
+          <div className="min-w-0 flex-1">
+            <p className="truncate font-display text-[16px] font-semibold text-[var(--yc-text)]">
+              {video.channelName}
+            </p>
+            {video.audioType && <p className="text-[12px] yc-muted">{video.audioType}</p>}
+          </div>
+
+          {alternatives.length > 1 && (
+            <button
+              type="button"
+              onClick={() => setShowChannelModal(true)}
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full yc-surface px-3.5 text-[12.5px] font-medium text-[var(--yc-text)] hover:border-white/25 transition whitespace-nowrap"
+            >
+              <ArrowLeftRight className="h-3.5 w-3.5 text-violet-400" />
+              <span>Trocar canal</span>
+            </button>
+          )}
+        </div>
+
+        {/* Action Buttons: Favoritar · Adicionar à lista · Avaliar */}
+        <div className="grid grid-cols-3 gap-2.5">
+          <button
+            type="button"
+            onClick={onToggleFavorite}
+            className={`flex h-11 items-center justify-center gap-2 rounded-full text-[13px] font-medium transition whitespace-nowrap ${
+              isFavorite
+                ? 'bg-gradient-to-r from-blue-600 to-violet-600 text-white'
+                : 'yc-surface text-[var(--yc-text)] hover:border-white/20'
+            }`}
+          >
+            <Heart className={`h-4 w-4 ${isFavorite ? 'fill-current' : ''}`} />
+            <span>Favoritar</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowListsModal(true)}
+            className={`flex h-11 items-center justify-center gap-1.5 rounded-full text-[13px] font-medium transition whitespace-nowrap ${
+              inAnyList
+                ? 'bg-gradient-to-r from-blue-600 to-violet-600 text-white'
+                : 'yc-surface text-[var(--yc-text)] hover:border-white/20'
+            }`}
+          >
+            <ListPlus className="h-4 w-4 shrink-0" />
+            <span>Lista</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowRatingModal(true)}
+            className={`flex h-11 items-center justify-center gap-1.5 rounded-full text-[13px] font-medium transition whitespace-nowrap ${
+              userRating > 0
+                ? 'bg-amber-500/20 border border-amber-400/40 text-amber-300'
+                : 'yc-surface text-[var(--yc-text)] hover:border-white/20'
+            }`}
+          >
+            <Star className={`h-4 w-4 ${userRating > 0 ? 'fill-current' : ''}`} />
+            <span>{userRating > 0 ? `Nota ${userRating}` : 'Avaliar'}</span>
+          </button>
+        </div>
+
+        {/* Related / Episodes */}
+        {related.length > 0 && (
+          <div className="space-y-3 pt-2">
+            <h2 className="font-display text-[18px] font-semibold text-[var(--yc-text)]">Episódios e relacionados</h2>
+            <div className="yc-divide-y">
+              {related.map((item) => (
+                <button
+                  key={item.videoKey}
+                  type="button"
+                  onClick={() => onSelectVideo(item)}
+                  className="flex w-full items-center gap-3 py-3 text-left hover:opacity-85 transition"
+                >
+                  <div className="h-[62px] w-[108px] shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
+                    <VideoPoster src={item.posterUrl} title={item.title} aspect="video" className="h-full w-full" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[14px] font-semibold text-[var(--yc-text)]">{item.title}</p>
+                    <p className="truncate text-[12px] yc-muted font-mono-num">
+                      {[item.audioType, item.channelName, item.duration > 0 ? formatDuration(item.duration) : '']
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </p>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Centered Frosted-Glass Speed / Quality Options Panel */}
+      {showOptions && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center px-6"
+          onClick={() => setShowOptions(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="yc-glass-panel w-full max-w-[300px] rounded-[24px] p-4 space-y-4 yc-fade-up"
+          >
+            <div className="flex items-center justify-between border-b yc-divider pb-2">
+              <span className="font-display text-[15px] font-semibold text-[var(--yc-text)]">Velocidade</span>
+              <button
+                type="button"
+                aria-label="Fechar"
+                onClick={() => setShowOptions(false)}
+                className="flex h-8 w-8 items-center justify-center rounded-full yc-muted"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              {SPEEDS.map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => {
+                    setSpeed(s);
+                    setShowOptions(false);
+                  }}
+                  className={`h-10 rounded-xl text-[13.5px] font-medium font-mono-num transition ${
+                    speed === s ? 'bg-violet-600 text-white' : 'yc-surface text-[var(--yc-text)]'
+                  }`}
+                >
+                  {s}x
+                </button>
+              ))}
+            </div>
+
+            {video.qualities && video.qualities.length > 1 && (
+              <div className="space-y-2 border-t yc-divider pt-3">
+                <span className="block font-display text-[14px] font-semibold text-[var(--yc-text)]">Qualidade</span>
+                <div className="flex flex-wrap gap-2">
+                  {video.qualities.map((q) => (
+                    <button
+                      key={q.label}
+                      type="button"
+                      onClick={() => {
+                        setSelectedQualityUrl(q.url);
+                        setShowOptions(false);
+                      }}
+                      className={`h-9 rounded-xl px-3 text-[13px] font-medium ${
+                        activeSrc === q.url ? 'bg-violet-600 text-white' : 'yc-surface text-[var(--yc-text)]'
+                      }`}
+                    >
+                      {q.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Centered Frosted-Glass Add to List Modal */}
+      {showListsModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center px-6"
+          onClick={() => setShowListsModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="yc-glass-panel w-full max-w-[330px] max-h-[65vh] overflow-y-auto rounded-[24px] p-4 space-y-3 yc-fade-up"
+          >
+            <div className="flex items-center justify-between border-b yc-divider pb-2">
+              <span className="font-display text-[15px] font-semibold text-[var(--yc-text)]">Adicionar à lista</span>
+              <button
+                type="button"
+                aria-label="Fechar"
+                onClick={() => setShowListsModal(false)}
+                className="flex h-8 w-8 items-center justify-center rounded-full yc-muted"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {lists.length > 0 && (
+              <div className="space-y-1.5">
+                {lists.map((l) => {
+                  const hasItem = l.items.some((it) => it.videoKey === video.videoKey);
+                  return (
+                    <button
+                      key={l.listId}
+                      type="button"
+                      onClick={() => void onToggleListVideo(l.listId, video)}
+                      className="flex h-11 w-full items-center justify-between rounded-xl px-3 text-left text-[14px] font-medium text-[var(--yc-text)] hover:bg-white/10 transition"
+                    >
+                      <span className="truncate">{l.name}</span>
+                      {hasItem && <Check className="h-4 w-4 text-violet-400 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <form onSubmit={handleCreateListSubmit} className="flex gap-2 pt-1 border-t yc-divider">
+              <input
+                type="text"
+                value={newListName}
+                onChange={(e) => setNewListName(e.target.value)}
+                placeholder="Nova lista"
+                className="h-10 flex-1 rounded-full yc-surface px-3.5 text-[13.5px] text-[var(--yc-text)] placeholder:text-[var(--yc-text-muted)] focus:outline-none focus:border-violet-500"
+              />
+              <button
+                type="submit"
+                disabled={!newListName.trim() || creatingList}
+                aria-label="Criar lista"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-r from-blue-600 to-violet-600 text-white disabled:opacity-50"
+              >
+                <Plus className="h-4 w-4" />
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Centered Frosted-Glass Star Rating Modal */}
+      {showRatingModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center px-6"
+          onClick={() => setShowRatingModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="yc-glass-panel w-full max-w-[300px] rounded-[24px] p-5 space-y-4 yc-fade-up text-center"
+          >
+            <div className="flex items-center justify-between border-b yc-divider pb-2">
+              <span className="font-display text-[15px] font-semibold text-[var(--yc-text)]">Avaliar</span>
+              <button
+                type="button"
+                aria-label="Fechar"
+                onClick={() => setShowRatingModal(false)}
+                className="flex h-8 w-8 items-center justify-center rounded-full yc-muted"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-center gap-2 py-2">
+              {[1, 2, 3, 4, 5].map((star) => (
+                <button
+                  key={star}
+                  type="button"
+                  aria-label={`${star} estrelas`}
+                  onClick={() => {
+                    void onRateVideo(video, star);
+                    setShowRatingModal(false);
+                  }}
+                  className="p-1.5 transition-transform active:scale-90"
+                >
+                  <Star
+                    className={`h-8 w-8 ${
+                      star <= userRating ? 'fill-amber-400 text-amber-400' : 'text-[var(--yc-text-muted)]'
+                    }`}
+                  />
+                </button>
+              ))}
+            </div>
+
+            {userRating > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  void onRateVideo(video, 0);
+                  setShowRatingModal(false);
+                }}
+                className="text-[13px] yc-muted hover:text-[var(--yc-text)]"
+              >
+                Remover avaliação
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Centered Frosted-Glass Channel Switcher Modal */}
+      {showChannelModal && alternatives.length > 1 && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center px-6"
+          onClick={() => setShowChannelModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="yc-glass-panel w-full max-w-[330px] max-h-[60vh] overflow-y-auto rounded-[24px] p-3 space-y-1 yc-fade-up"
+          >
+            <div className="flex items-center justify-between px-3 py-2 border-b yc-divider">
+              <span className="font-display text-[15px] font-semibold text-[var(--yc-text)]">Escolher canal</span>
+              <button
+                type="button"
+                aria-label="Fechar"
+                onClick={() => setShowChannelModal(false)}
+                className="flex h-8 w-8 items-center justify-center rounded-full yc-muted"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-1 pt-1">
+              {alternatives.map((opt) => {
+                const isActive = opt.videoKey === video.videoKey;
+                return (
+                  <button
+                    key={opt.videoKey}
+                    type="button"
+                    onClick={() => handleSelectChannelOption(opt)}
+                    className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left hover:bg-white/10 transition"
+                  >
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[var(--yc-accent-soft)]">
+                      {opt.channelPhotoUrl ? (
+                        <img
+                          src={opt.channelPhotoUrl}
+                          alt={opt.channelName}
+                          referrerPolicy="no-referrer"
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        <span className="text-xs font-bold text-violet-400">
+                          {opt.channelName.slice(0, 2).toUpperCase()}
+                        </span>
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[14px] font-medium text-[var(--yc-text)]">{opt.channelName}</p>
+                      {opt.audioType && <p className="text-[11.5px] yc-muted">{opt.audioType}</p>}
+                    </div>
+                    {isActive && <Check className="h-4 w-4 text-violet-400 shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

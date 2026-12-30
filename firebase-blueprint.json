@@ -1,0 +1,363 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User preferences and display profile synchronized across devices.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "photoUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["oled-blue", "black", "light"]
+        },
+        "autoNextEpisode": {
+          "type": "boolean"
+        },
+        "defaultSpeed": {
+          "type": "number"
+        },
+        "defaultQuality": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "wifiOnlyDownloads": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "displayName", "theme", "autoNextEpisode", "defaultSpeed", "defaultQuality", "wifiOnlyDownloads", "createdAt", "updatedAt"]
+    },
+    "TelegramConnection": {
+      "title": "TelegramConnection",
+      "description": "Opaque AES-256-GCM encrypted Telegram session envelope stored exclusively for authenticated non-anonymous users.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "encryptedSession": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 8192,
+          "pattern": "^v1:[A-Za-z0-9_\\-+/=]+:[A-Za-z0-9_\\-+/=]+:[A-Za-z0-9_\\-+/=]+$"
+        },
+        "phoneMasked": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "accountName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "username": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "connectedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "encryptedSession", "phoneMasked", "accountName", "username", "connectedAt", "updatedAt"]
+    },
+    "FavoriteItem": {
+      "title": "FavoriteItem",
+      "description": "Saved favorite video item belonging to the user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "videoKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "source": {
+          "type": "string",
+          "enum": ["telegram", "archive", "wikimedia", "mec", "nasa", "pexels", "pixabay"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "channelId": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "channelName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "posterUrl": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "streamUrl": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "duration": {
+          "type": "number"
+        },
+        "sizeBytes": {
+          "type": "number"
+        },
+        "year": {
+          "type": "string",
+          "maxLength": 12
+        },
+        "addedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "videoKey", "source", "title", "channelId", "channelName", "posterUrl", "streamUrl", "duration", "sizeBytes", "year", "addedAt"]
+    },
+    "WatchProgressItem": {
+      "title": "WatchProgressItem",
+      "description": "Playback position and completion history for a video watched by the user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "videoKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "source": {
+          "type": "string",
+          "enum": ["telegram", "archive", "wikimedia", "mec", "nasa", "pexels", "pixabay"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "channelId": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "channelName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "posterUrl": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "streamUrl": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "positionSec": {
+          "type": "number"
+        },
+        "durationSec": {
+          "type": "number"
+        },
+        "completed": {
+          "type": "boolean"
+        },
+        "year": {
+          "type": "string",
+          "maxLength": 12
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "videoKey", "source", "title", "channelId", "channelName", "posterUrl", "streamUrl", "positionSec", "durationSec", "completed", "year", "updatedAt"]
+    },
+    "UserList": {
+      "title": "UserList",
+      "description": "Custom watchlists created by the user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "listId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "listId", "name", "createdAt", "updatedAt"]
+    },
+    "UserListItem": {
+      "title": "UserListItem",
+      "description": "Video item belonging to a user's custom list.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "listId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "videoKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "source": {
+          "type": "string",
+          "enum": ["telegram", "archive", "wikimedia", "mec", "nasa", "pexels", "pixabay"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "channelId": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "channelName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "posterUrl": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "streamUrl": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "duration": {
+          "type": "number"
+        },
+        "year": {
+          "type": "string",
+          "maxLength": 12
+        },
+        "addedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "listId", "videoKey", "source", "title", "channelId", "channelName", "posterUrl", "streamUrl", "duration", "year", "addedAt"]
+    },
+    "UserRating": {
+      "title": "UserRating",
+      "description": "Star rating (1 to 5) given by the user to a movie or video.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ratingKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "stars": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "ratingKey", "title", "stars", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profile and playback preferences owned strictly by userId."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/TelegramConnection" },
+      "description": "Private encrypted Telegram session envelope (docId == 'telegram'). Non-anonymous owners only."
+    },
+    "/users/{userId}/favorites/{videoKey}": {
+      "schema": { "$ref": "#/entities/FavoriteItem" },
+      "description": "Favorite videos saved by the user."
+    },
+    "/users/{userId}/progress/{videoKey}": {
+      "schema": { "$ref": "#/entities/WatchProgressItem" },
+      "description": "Watch history and resume timestamps per video."
+    },
+    "/users/{userId}/lists/{listId}": {
+      "schema": { "$ref": "#/entities/UserList" },
+      "description": "Custom watchlists created by the user."
+    },
+    "/users/{userId}/lists/{listId}/items/{videoKey}": {
+      "schema": { "$ref": "#/entities/UserListItem" },
+      "description": "Videos inside a user's custom watchlist."
+    },
+    "/users/{userId}/ratings/{ratingKey}": {
+      "schema": { "$ref": "#/entities/UserRating" },
+      "description": "Star ratings given by the user."
+    }
+  }
+}

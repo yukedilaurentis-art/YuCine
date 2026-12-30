@@ -1,0 +1,249 @@
+import React, { useEffect, useState } from 'react';
+import { ChevronLeft, Loader2, Tv } from 'lucide-react';
+import type { ChannelItem, VideoItem } from '../../shared/types';
+import { fetchPublicCatalog, fetchTelegramChannelVideos } from '../lib/api';
+import { formatDuration } from '../lib/format';
+import { VideoPoster } from './VideoPoster';
+import { YuCineLogo } from './YuCineLogo';
+
+interface ChannelsScreenProps {
+  channels: ChannelItem[];
+  publicSources: ChannelItem[];
+  telegramConnected: boolean;
+  isGuest: boolean;
+  selectedChannel: ChannelItem | null;
+  onSelectChannel: (channel: ChannelItem | null) => void;
+  onPlay: (video: VideoItem, queue?: VideoItem[]) => void;
+  onOpenTelegramSettings: () => void;
+}
+
+export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
+  channels,
+  publicSources,
+  telegramConnected,
+  isGuest,
+  selectedChannel,
+  onSelectChannel,
+  onPlay,
+  onOpenTelegramSettings,
+}) => {
+  const [videos, setVideos] = useState<VideoItem[]>([]);
+  const [nextOffsetId, setNextOffsetId] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+
+  useEffect(() => {
+    if (!selectedChannel) return;
+    let active = true;
+    setLoading(true);
+    setVideos([]);
+    setNextOffsetId(0);
+
+    const load = async () => {
+      if (selectedChannel.source === 'telegram') {
+        const res = await fetchTelegramChannelVideos(selectedChannel.id, 0, 24);
+        if (!active) return;
+        setVideos(res.items);
+        setNextOffsetId(res.nextOffsetId);
+      } else {
+        const items = await fetchPublicCatalog('', selectedChannel.id, 24);
+        if (!active) return;
+        setVideos(items);
+        setNextOffsetId(0);
+      }
+      setLoading(false);
+    };
+    void load();
+
+    return () => {
+      active = false;
+    };
+  }, [selectedChannel]);
+
+  const handleLoadMore = async () => {
+    if (!selectedChannel || selectedChannel.source !== 'telegram' || !nextOffsetId || loadingMore) return;
+    setLoadingMore(true);
+    const res = await fetchTelegramChannelVideos(selectedChannel.id, nextOffsetId, 24);
+    setVideos((prev) => [...prev, ...res.items]);
+    setNextOffsetId(res.nextOffsetId);
+    setLoadingMore(false);
+  };
+
+  // Dedicated Channel Detail View
+  if (selectedChannel) {
+    return (
+      <div className="min-h-screen pb-36 pt-safe yc-slide-in">
+        <header className="sticky top-0 z-20 flex items-center gap-3 px-5 sm:px-7 py-3 bg-[var(--yc-bg)]/90 backdrop-blur-xl border-b yc-divider">
+          <button
+            type="button"
+            aria-label="Voltar"
+            onClick={() => onSelectChannel(null)}
+            className="flex h-10 w-10 items-center justify-center rounded-full yc-surface text-[var(--yc-text)]"
+          >
+            <ChevronLeft className="h-5 w-5" />
+          </button>
+          <div className="flex min-w-0 items-center gap-2.5 flex-1">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[var(--yc-accent-soft)]">
+              {selectedChannel.photoUrl ? (
+                <img
+                  src={selectedChannel.photoUrl}
+                  alt={selectedChannel.title}
+                  referrerPolicy="no-referrer"
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <span className="font-display text-xs font-bold text-violet-400">
+                  {selectedChannel.title.slice(0, 2).toUpperCase()}
+                </span>
+              )}
+            </div>
+            <h1 className="font-display text-[19px] font-semibold truncate text-[var(--yc-text)]">
+              {selectedChannel.title}
+            </h1>
+          </div>
+        </header>
+
+        <div className="mx-auto max-w-6xl px-5 sm:px-7 pt-4 space-y-5">
+          {loading ? (
+            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+              {Array.from({ length: 8 }).map((_, i) => (
+                <div key={i} className="yc-skeleton aspect-video rounded-2xl" />
+              ))}
+            </div>
+          ) : videos.length === 0 ? (
+            <div className="flex flex-col items-center justify-center py-20 text-center">
+              <Tv className="h-9 w-9 yc-muted opacity-50 mb-3" />
+              <p className="font-display text-[16px] font-medium text-[var(--yc-text)]">Sem vídeos disponíveis</p>
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+                {videos.map((item) => (
+                  <button
+                    key={item.videoKey}
+                    type="button"
+                    onClick={() => onPlay(item, videos)}
+                    className="text-left group"
+                  >
+                    <div className="relative overflow-hidden rounded-2xl border border-[var(--yc-border)]">
+                      <VideoPoster
+                        src={item.posterUrl}
+                        title={item.title}
+                        year={item.year}
+                        aspect="video"
+                        className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
+                      />
+                      {item.duration > 0 && (
+                        <span className="absolute bottom-2 right-2 rounded-lg bg-black/75 px-2 py-0.5 text-[11px] font-medium text-white font-mono-num">
+                          {formatDuration(item.duration)}
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-2 truncate text-[13.5px] font-semibold text-[var(--yc-text)]">{item.title}</p>
+                    {item.audioType && <p className="text-[11.5px] yc-muted">{item.audioType}</p>}
+                  </button>
+                ))}
+              </div>
+
+              {nextOffsetId > 0 && (
+                <div className="flex justify-center pt-2">
+                  <button
+                    type="button"
+                    onClick={handleLoadMore}
+                    disabled={loadingMore}
+                    className="inline-flex h-11 items-center gap-2 rounded-full yc-surface px-6 text-[14px] font-medium text-[var(--yc-text)] hover:border-white/25 transition disabled:opacity-60"
+                  >
+                    {loadingMore && <Loader2 className="h-4 w-4 animate-spin" />}
+                    <span>Carregar mais</span>
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen pb-36 pt-safe">
+      <header className="flex items-center justify-between px-5 sm:px-7 pt-4 pb-2">
+        <YuCineLogo size="md" />
+      </header>
+
+      <div className="mx-auto max-w-6xl space-y-7 px-5 sm:px-7 pt-3">
+        <div className="flex items-center justify-between">
+          <h1 className="font-display text-[26px] font-bold tracking-tight text-[var(--yc-text)]">Canais</h1>
+          {!isGuest && !telegramConnected && (
+            <button
+              type="button"
+              onClick={onOpenTelegramSettings}
+              className="h-9 rounded-full bg-gradient-to-r from-blue-600 to-violet-600 px-4 text-[13px] font-semibold text-white transition whitespace-nowrap"
+            >
+              Conectar Telegram
+            </button>
+          )}
+        </div>
+
+        {/* User's Followed Telegram Channels */}
+        {channels.length > 0 && (
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
+            {channels.map((ch) => (
+              <button
+                key={ch.id}
+                type="button"
+                onClick={() => onSelectChannel(ch)}
+                className="flex flex-col items-center gap-3 rounded-[22px] yc-surface p-5 text-center hover:border-white/20 transition group"
+              >
+                <div className="flex h-[74px] w-[74px] items-center justify-center overflow-hidden rounded-full ring-1 ring-white/20 bg-[var(--yc-surface-solid)] transition-transform duration-200 group-hover:scale-105">
+                  {ch.photoUrl ? (
+                    <img
+                      src={ch.photoUrl}
+                      alt={ch.title}
+                      referrerPolicy="no-referrer"
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <span className="font-display text-xl font-bold text-violet-400">
+                      {ch.title.slice(0, 2).toUpperCase()}
+                    </span>
+                  )}
+                </div>
+                <div className="min-w-0 w-full">
+                  <p className="truncate font-display text-[15px] font-semibold text-[var(--yc-text)]">{ch.title}</p>
+                  {ch.videoCount ? (
+                    <p className="mt-0.5 text-[12px] yc-muted font-mono-num">{ch.videoCount} vídeos</p>
+                  ) : ch.username ? (
+                    <p className="mt-0.5 truncate text-[12px] yc-muted">@{ch.username}</p>
+                  ) : null}
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Public Domain Collections */}
+        {publicSources.length > 0 && (
+          <div className="space-y-3">
+            <h2 className="font-display text-[18px] font-semibold text-[var(--yc-text)]">Acervos públicos</h2>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+              {publicSources.map((src) => (
+                <button
+                  key={src.id}
+                  type="button"
+                  onClick={() => onSelectChannel(src)}
+                  className="flex items-center gap-3.5 rounded-[20px] yc-surface p-4 text-left hover:border-white/20 transition"
+                >
+                  <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[var(--yc-accent-soft)] text-violet-400">
+                    <Tv className="h-5 w-5" />
+                  </div>
+                  <p className="truncate font-display text-[15px] font-semibold text-[var(--yc-text)]">{src.title}</p>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
