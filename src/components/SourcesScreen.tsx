@@ -220,7 +220,7 @@ interface SourceEntry {
   state: string;
   kind: SourceKind;
   categories: Array<'internal' | 'external' | 'mine'>;
-  actionLabel: 'Abrir' | 'Abrir site';
+  actionLabel: 'Abrir';
   open: () => void;
   webSource?: WebSource;
   externalSource?: ExternalSourceShortcut;
@@ -399,7 +399,7 @@ export const SourcesScreen: React.FC<SourcesScreenProps> = ({
         state: externalIntent ? 'Fonte de fora' : 'Fonte interna',
         kind: externalIntent ? 'external' as const : isPdfSource(source) ? 'file' as const : 'internal' as const,
         categories: externalIntent ? ['external' as const, 'mine' as const] : ['internal' as const, 'mine' as const],
-        actionLabel: externalIntent ? 'Abrir site' as const : 'Abrir' as const,
+        actionLabel: 'Abrir' as const,
         open: () => externalIntent ? openExternal(source.title, source.url) : onOpenWebSource(source),
         webSource: source,
       };
@@ -414,7 +414,7 @@ export const SourcesScreen: React.FC<SourcesScreenProps> = ({
       state: 'Fonte de fora',
       kind: 'external' as const,
       categories: ['external' as const, 'mine' as const],
-      actionLabel: 'Abrir site' as const,
+      actionLabel: 'Abrir' as const,
       open: () => openExternal(source.title, source.url),
       externalSource: source,
     })),
@@ -428,7 +428,7 @@ export const SourcesScreen: React.FC<SourcesScreenProps> = ({
       state: 'Fonte de fora',
       kind: 'external' as const,
       categories: ['external' as const],
-      actionLabel: 'Abrir site' as const,
+      actionLabel: 'Abrir' as const,
       open: () => openExternal(official.title, official.url, official.mode),
     })),
     // openExternal só monta o alvo a partir das props atuais.
@@ -599,7 +599,7 @@ export const SourcesScreen: React.FC<SourcesScreenProps> = ({
           </span>
         ) : entry.kind === 'external' ? (
           <span className="flex h-8 shrink-0 items-center gap-1 rounded-full yc-surface px-3 text-[12.5px] font-semibold text-[var(--yc-text)]">
-            Abrir site
+            Abrir
           </span>
         ) : (
           <ChevronRight className="h-4 w-4 shrink-0 yc-muted" />
@@ -907,7 +907,7 @@ export const SourcesScreen: React.FC<SourcesScreenProps> = ({
                     className="flex h-11 shrink-0 items-center gap-1.5 rounded-full bg-gradient-to-r from-blue-600 to-violet-600 px-4 text-[13.5px] font-semibold text-white disabled:opacity-60 active:scale-95 transition"
                   >
                     {addBusy && <Loader2 className="h-4 w-4 animate-spin" />}
-                    {addPanel === 'external' ? 'Abrir site' : addPanel === 'internal' ? 'Adicionar' : 'Importar'}
+                    {addPanel === 'external' ? 'Abrir' : addPanel === 'internal' ? 'Adicionar' : 'Importar'}
                   </button>
                 </div>
               </form>

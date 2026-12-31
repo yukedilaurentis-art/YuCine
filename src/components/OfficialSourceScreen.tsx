@@ -1,12 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ExternalLink, Loader2, Play, RotateCw, Search, X } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronUp, ExternalLink, Loader2, Play, RotateCw, Search, X } from 'lucide-react';
 import type { SeriesOverride, VideoItem } from '../../shared/types';
 import { workDisplayTitle } from '../../shared/displayTitle';
 import { isRealSourceWork } from '../../shared/workFilter';
 import { groupDuplicateVideos, withoutTooShortVideos } from '../lib/dedupe';
 import { linkSourceItems } from '../lib/catalogLink';
 import { formatDuration } from '../lib/format';
-import { fetchOfficialSourceBrowse, fetchSiteFrameProbe } from '../lib/api';
+import { fetchBrowserProxyUrl, fetchOfficialSourceBrowse, fetchSiteFrameProbe } from '../lib/api';
 import { VideoPoster } from './VideoPoster';
 import { YuCineLogo } from './YuCineLogo';
 
@@ -265,22 +265,22 @@ export const OfficialSourceScreen: React.FC<OfficialSourceScreenProps> = ({
 };
 
 // Navegador interno: só entra quando a pessoa escolhe uma fonte de
-// fora. O site roda inteiro aqui dentro (vídeo e conta no próprio
-// site), sem a navegação do app e sem sandbox, para a sessão e o
-// cache ficarem guardados pelo navegador o quanto ele permitir.
+// fora. Literalmente qualquer site público abre aqui dentro:
+// - site que aceita iframe abre direto (sessão/cache do navegador);
+// - site que bloqueia iframe (X-Frame-Options/CSP, ex. Mercado Play,
+//   WeTV, Tubi, YouTube) abre pelo proxy do servidor, em iframe
+//   sandbox de origem opaca, com cookies/storage guardados no
+//   servidor por usuário. Sem tela nem mensagem de bloqueio.
+// - vídeo do YouTube abre pelo embed oficial dentro da tela.
+// "Abrir site" é só um botãozinho no cabeçalho, último recurso para
+// DRM/captcha/login que o próprio site impõe.
 //
-// Cabeçalho: deslizar a mão para cima esconde, deslizar para baixo
-// traz de volta. Site de outra origem não entrega o toque de dentro
-// do iframe para o app, então o gesto vale nas laterais da tela, no
-// centro do topo (puxar para baixo) e no próprio cabeçalho (empurrar
-// para cima), sem precisar tocar no topo para voltar. Tocar no site
-// (play do vídeo) também esconde o cabeçalho: tela limpa para
-// assistir. Sair é fácil: botão de voltar grande no cabeçalho e
-// puxar/deslizar para baixo sempre traz o cabeçalho de volta.
-//
-// "Abrir site" só aparece com bloqueio real de frame confirmado
-// (modo external testado ou probe do servidor com X-Frame-Options/
-// CSP restritivo). Site que abre aqui dentro nunca mostra esse botão.
+// Cabeçalho: botãozinho lateral sempre visível oculta/mostra (tela
+// cheia limpa), deslizar a mão para cima esconde e para baixo traz de
+// volta, play no vídeo esconde sozinho. Cabeçalho e conteúdo do site
+// respeitam a barra de notificação (safe-area): o site começa abaixo
+// dela e abaixo do cabeçalho visível, sem corte no topo nem
+// deslocamento para baixo; logo no mesmo tamanho da aba Buscar.
 export type OfficialSiteMode = 'iframe' | 'external';
 
 export interface OfficialSiteScreenProps {
@@ -291,21 +291,42 @@ export interface OfficialSiteScreenProps {
   onBack: () => void;
 }
 
+function youtubeEmbedUrl(raw: string): string | null {
+  try {
+    const parsed = new URL(raw);
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '').replace(/^m\./, '');
+    let videoId = '';
+    if (host === 'youtu.be') videoId = parsed.pathname.split('/').filter(Boolean)[0] || '';
+    else if (host === 'youtube.com' || host === 'youtube-nocookie.com') {
+      if (parsed.pathname === '/watch') videoId = parsed.searchParams.get('v') || '';
+      else {
+        const match = /^\/(?:shorts|live|embed|v)\/([A-Za-z0-9_-]{6,})/.exec(parsed.pathname);
+        videoId = match?.[1] || '';
+      }
+    }
+    if (!/^[A-Za-z0-9_-]{6,}$/.test(videoId)) return null;
+    return `https://www.youtube-nocookie.com/embed/${videoId}?rel=0&playsinline=1`;
+  } catch {
+    return null;
+  }
+}
+
+type BrowserEngine = 'direct' | 'proxy' | 'embed';
+
 export const OfficialSiteScreen: React.FC<OfficialSiteScreenProps> = ({ title, url, mode = 'iframe', onBack }) => {
+  const embedUrl = useMemo(() => youtubeEmbedUrl(url), [url]);
+  const [engine, setEngine] = useState<BrowserEngine>(embedUrl ? 'embed' : mode === 'external' ? 'proxy' : 'direct');
+  const [proxyUrl, setProxyUrl] = useState('');
   const [loaded, setLoaded] = useState(false);
   const [slow, setSlow] = useState(false);
   const [headerVisible, setHeaderVisible] = useState(true);
-  const [reloadKey, setReloadKey] = useState(0);
-  // Bloqueio real já conhecido (Mercado Play e afins): nem tenta
-  // iframe branco. Desconhecido começa tentando dentro e só vira
-  // bloqueado se o probe confirmar.
-  const [frameBlocked, setFrameBlocked] = useState(mode === 'external');
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const hideTimerRef = useRef(0);
   const loadCountRef = useRef(0);
   const ignoreNextLoadRef = useRef(false);
   const touchYRef = useRef<number | null>(null);
   const lastScrollYRef = useRef(0);
+  const currentSrcRef = useRef('');
 
   const host = useMemo(() => {
     try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return url; }
@@ -329,6 +350,11 @@ export const OfficialSiteScreen: React.FC<OfficialSiteScreenProps> = ({ title, u
     scheduleHide();
   }, [scheduleHide]);
 
+  const toggleHeader = useCallback(() => {
+    if (headerVisible) hideHeader();
+    else showHeader();
+  }, [headerVisible, hideHeader, showHeader]);
+
   // Sem a barra de navegação do app enquanto o navegador está aberto.
   useEffect(() => {
     document.body.classList.add('yc-internal-browser-open');
@@ -338,25 +364,39 @@ export const OfficialSiteScreen: React.FC<OfficialSiteScreenProps> = ({ title, u
   useEffect(() => {
     setLoaded(false);
     setSlow(false);
-    setFrameBlocked(mode === 'external');
+    setEngine(embedUrl ? 'embed' : mode === 'external' ? 'proxy' : 'direct');
+    setProxyUrl('');
     loadCountRef.current = 0;
     lastScrollYRef.current = 0;
     showHeader();
-    const timer = window.setTimeout(() => setSlow(true), 8000);
+    const timer = window.setTimeout(() => setSlow(true), 10000);
     return () => {
       window.clearTimeout(timer);
       window.clearTimeout(hideTimerRef.current);
     };
-  }, [mode, reloadKey, showHeader, url]);
+  }, [embedUrl, mode, showHeader, url]);
 
-  // Probe de bloqueio real para site ainda não testado. Roda em
-  // paralelo com o iframe: se confirmar bloqueio, troca a tela
-  // branca pelo botão Abrir site; se não confirmar, nada muda.
+  // Motor proxy: monta a URL do servidor com media token. Se o token
+  // não vier (sem conta), volta ao iframe direto em vez de travar.
   useEffect(() => {
-    if (mode === 'external') return;
-    // Site já testado como iframe (Pluto, iQIYI, Viki...):
-    // não sonda de novo. Sondar/remontar no meio do login derruba a
-    // sessão que o site acabou de criar dentro do iframe.
+    if (engine !== 'proxy' || proxyUrl) return;
+    let cancelled = false;
+    void fetchBrowserProxyUrl(url).then((built) => {
+      if (cancelled) return;
+      if (built) {
+        currentSrcRef.current = built;
+        setProxyUrl(built);
+      } else {
+        setEngine('direct');
+      }
+    });
+    return () => { cancelled = true; };
+  }, [engine, proxyUrl, url]);
+
+  // Site desconhecido abrindo direto: se o probe confirmar bloqueio
+  // de frame, troca para o proxy na hora, sem mensagem nenhuma.
+  useEffect(() => {
+    if (engine !== 'direct' || mode === 'external') return;
     const knownIframeHosts = [
       'pluto.tv', 'viki.com', 'iq.com', 'kocowa.com', 'libreflix.org',
       'bandplay.com.br', 'sesc.digital', 'culturaplay.com.br',
@@ -365,49 +405,58 @@ export const OfficialSiteScreen: React.FC<OfficialSiteScreenProps> = ({ title, u
     const controller = new AbortController();
     void fetchSiteFrameProbe(url, controller.signal).then((probe) => {
       if (probe?.frameBlocked) {
-        setFrameBlocked(true);
         setLoaded(false);
-        showHeader();
+        setSlow(false);
+        setEngine('proxy');
       }
     });
     return () => controller.abort();
-  }, [host, mode, showHeader, url]);
+  }, [engine, host, mode, url]);
 
-  // Tocar no site (inclusive no play do vídeo) tira o foco da janela
-  // para o iframe: é o sinal de que a pessoa começou a assistir, e o
-  // cabeçalho some sozinho para a tela ficar limpa.
+  // Tocar no site (inclusive no play) tira o foco para o iframe: o
+  // cabeçalho some sozinho e a tela fica limpa para assistir.
   useEffect(() => {
-    if (frameBlocked) return;
     const onWindowBlur = () => {
       if (document.activeElement === iframeRef.current) scheduleHide(700);
     };
     window.addEventListener('blur', onWindowBlur);
     return () => window.removeEventListener('blur', onWindowBlur);
-  }, [frameBlocked, scheduleHide]);
+  }, [scheduleHide]);
+
+  // Página proxied avisa play/rolagem pelo shim (postMessage).
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      if (event.source !== iframeRef.current?.contentWindow) return;
+      const type = (event.data as { type?: unknown } | null)?.type;
+      if (type === 'yucine-browser-play' || type === 'yucine-browser-scroll-down') hideHeader();
+      else if (type === 'yucine-browser-scroll-up') showHeader();
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [hideHeader, showHeader]);
 
   const openOutside = () => {
     window.open(url, '_blank', 'noopener,noreferrer');
   };
 
+  const frameSrc = engine === 'embed' ? (embedUrl || url) : engine === 'proxy' ? proxyUrl : url;
+
   // Recarrega sem remontar o iframe: remontar troca o contexto de
-  // armazenamento e pode derrubar login/sessão do site (loop de
-  // entrar, cair na home e sair, como no iQIYI).
+  // armazenamento e pode derrubar login/sessão do site.
   const reloadSite = () => {
     setLoaded(false);
     setSlow(false);
     loadCountRef.current = 0;
     try {
-      if (iframeRef.current) iframeRef.current.src = url;
-      else setReloadKey((key) => key + 1);
-    } catch {
-      setReloadKey((key) => key + 1);
-    }
+      if (iframeRef.current && frameSrc) iframeRef.current.src = frameSrc;
+    } catch { /* mantém como está */ }
     showHeader();
   };
 
   const handleBack = () => {
     // Volta dentro do site quando ele já navegou; senão sai da tela.
-    if (!frameBlocked && loadCountRef.current > 1) {
+    // No proxy (origem opaca) history.back do iframe continua válido.
+    if (loadCountRef.current > 1) {
       try {
         ignoreNextLoadRef.current = true;
         iframeRef.current?.contentWindow?.history.back();
@@ -427,9 +476,8 @@ export const OfficialSiteScreen: React.FC<OfficialSiteScreenProps> = ({ title, u
     }
     setLoaded(true);
     setSlow(false);
-    // Site da mesma origem deixa ouvir rolagem e play: deslizar para
-    // cima (rolar para baixo) esconde, deslizar para baixo (rolar
-    // para cima) traz de volta, e vídeo tocando esconde na hora.
+    // Site da mesma origem (proxy sem sandbox não acontece; direto
+    // pode): rolagem e play escondem/trazem o cabeçalho.
     try {
       const frameWindow = iframeRef.current?.contentWindow;
       const frameDocument = iframeRef.current?.contentDocument;
@@ -442,7 +490,7 @@ export const OfficialSiteScreen: React.FC<OfficialSiteScreenProps> = ({ title, u
         lastScrollYRef.current = y;
       }, { passive: true });
       frameDocument.addEventListener('play', hideHeader, true);
-    } catch { /* outra origem: valem os gestos das laterais/topo */ }
+    } catch { /* outra origem: valem gestos, botão lateral e shim */ }
   };
 
   // Gesto vertical: mão para cima esconde, mão para baixo volta.
@@ -476,26 +524,38 @@ export const OfficialSiteScreen: React.FC<OfficialSiteScreenProps> = ({ title, u
         if (event.clientY <= 18) showHeader();
       }}
     >
-      {origin && (
+      {origin && engine === 'direct' && (
         <>
           <link rel="preconnect" href={origin} crossOrigin="anonymous" />
           <link rel="dns-prefetch" href={origin} />
         </>
       )}
 
-      {!frameBlocked && (
+      {frameSrc ? (
         <iframe
-          key={url}
+          key={`${engine}:${url}`}
           ref={iframeRef}
-          src={url}
+          src={frameSrc}
           title={title}
           name="yucine-internal-browser"
           loading="eager"
-          className="absolute inset-0 h-full w-full border-0 bg-black"
+          data-yc-browser-frame="1"
+          className="absolute inset-x-0 bottom-0 w-full border-0 bg-black transition-[top,height] duration-300"
+          style={{
+            top: headerVisible
+              ? 'calc(var(--yc-safe-top) + 65px)'
+              : 'var(--yc-safe-top)',
+            height: headerVisible
+              ? 'calc(100dvh - var(--yc-safe-top) - 65px)'
+              : 'calc(100dvh - var(--yc-safe-top))',
+          }}
           // Vídeo de verdade dentro do site: autoplay, tela cheia,
-          // DRM (encrypted-media), PiP, sensores de orientação,
-          // área de transferência e compartilhamento liberados, sem
-          // sandbox segurando script, cookie ou sessão do site.
+          // DRM (encrypted-media), PiP e sensores liberados. No proxy,
+          // sandbox SEM allow-same-origin isola o site do YuCine
+          // (origem opaca); cookies/storage dele ficam no servidor.
+          {...(engine === 'proxy'
+            ? { sandbox: 'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads allow-presentation' }
+            : {})}
           allow="autoplay; fullscreen; encrypted-media; picture-in-picture; accelerometer; gyroscope; clipboard-write; web-share; payment; storage-access; identity-credentials-get; publickey-credentials-get; publickey-credentials-create; local-network-access"
           allowFullScreen
           // @ts-expect-error atributos antigos de tela cheia do Safari
@@ -505,33 +565,18 @@ export const OfficialSiteScreen: React.FC<OfficialSiteScreenProps> = ({ title, u
           onLoad={handleLoad}
           onFocus={() => scheduleHide(700)}
         />
+      ) : (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black px-6 text-center">
+          <Loader2 className="h-7 w-7 animate-spin text-white/70" />
+          <p className="text-[14px] font-semibold text-white">{title}</p>
+        </div>
       )}
 
-      {frameBlocked ? (
-        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-4 bg-black px-6 text-center">
-          <p className="font-display text-[22px] font-bold text-white">{title}</p>
-          <p className="max-w-[320px] text-[14px] leading-relaxed text-white/65">
-            Este site não deixa abrir dentro do YuCine.
-          </p>
-          <button
-            type="button"
-            onClick={openOutside}
-            className="flex h-12 items-center gap-2 rounded-full bg-white px-6 text-[15px] font-bold text-black active:scale-95 transition"
-          >
-            <ExternalLink className="h-4 w-4" />
-            Abrir site
-          </button>
-          <button
-            type="button"
-            onClick={onBack}
-            className="flex h-11 items-center gap-2 rounded-full bg-white/10 px-5 text-[14px] font-semibold text-white active:scale-95 transition"
-          >
-            <X className="h-4 w-4" />
-            Sair
-          </button>
-        </div>
-      ) : !loaded && (
-        <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-black/40 px-6 text-center">
+      {frameSrc && !loaded && (
+        <div
+          className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex flex-col items-center justify-center gap-3 bg-black/40 px-6 text-center transition-[top] duration-300"
+          style={{ top: headerVisible ? 'calc(var(--yc-safe-top) + 65px)' : 'var(--yc-safe-top)' }}
+        >
           <Loader2 className="h-7 w-7 animate-spin text-white/70" />
           <p className="text-[14px] font-semibold text-white">{title}</p>
           {slow && (
@@ -546,6 +591,14 @@ export const OfficialSiteScreen: React.FC<OfficialSiteScreenProps> = ({ title, u
               </button>
               <button
                 type="button"
+                onClick={openOutside}
+                className="flex h-11 items-center gap-2 rounded-full bg-white/10 px-5 text-[14px] font-semibold text-white active:scale-95 transition"
+              >
+                <ExternalLink className="h-4 w-4" />
+                Abrir site
+              </button>
+              <button
+                type="button"
                 onClick={onBack}
                 className="flex h-11 items-center gap-2 rounded-full bg-white/10 px-5 text-[14px] font-semibold text-white active:scale-95 transition"
               >
@@ -557,49 +610,43 @@ export const OfficialSiteScreen: React.FC<OfficialSiteScreenProps> = ({ title, u
         </div>
       )}
 
-      {!frameBlocked && (
-        <>
-          {/* Laterais de gesto: deslizar a mão para baixo em qualquer
-              altura traz o cabeçalho de volta, para cima esconde, sem
-              precisar tocar no topo. Ficam fora do centro do vídeo. */}
-          <div
-            aria-hidden="true"
-            data-yc-browser-gesture="left"
-            className="absolute bottom-0 left-0 top-0 z-30 w-3.5 touch-none"
-            {...gestureHandlers}
-          />
-          <div
-            aria-hidden="true"
-            data-yc-browser-gesture="right"
-            className="absolute bottom-0 right-0 top-0 z-30 w-3.5 touch-none"
-            {...gestureHandlers}
-          />
-          {/* Centro do topo: puxar para baixo volta o cabeçalho. */}
-          {!headerVisible && (
-            <div
-              aria-hidden="true"
-              data-yc-browser-gesture="top"
-              className="absolute left-1/2 top-0 z-30 w-44 -translate-x-1/2 touch-none"
-              style={{ height: 'calc(var(--yc-safe-top) + 36px)' }}
-              onClick={showHeader}
-              {...gestureHandlers}
-            />
-          )}
-          {/* Alcinha discreta na lateral: toque ou deslize para baixo
-              e o cabeçalho volta, para sair fácil a qualquer hora. */}
-          {!headerVisible && (
-            <button
-              type="button"
-              aria-label="Mostrar cabeçalho"
-              onClick={showHeader}
-              className="absolute right-1 top-1/2 z-30 flex h-16 w-6 -translate-y-1/2 touch-none items-center justify-center"
-              {...gestureHandlers}
-            >
-              <span className="block h-12 w-1.5 rounded-full bg-white/35 shadow-[0_2px_10px_rgba(0,0,0,0.8)]" />
-            </button>
-          )}
-        </>
+      {/* Laterais de gesto: deslizar a mão para baixo em qualquer
+          altura traz o cabeçalho de volta, para cima esconde. */}
+      <div
+        aria-hidden="true"
+        data-yc-browser-gesture="left"
+        className="absolute bottom-0 left-0 top-0 z-30 w-3.5 touch-none"
+        {...gestureHandlers}
+      />
+      <div
+        aria-hidden="true"
+        data-yc-browser-gesture="right"
+        className="absolute bottom-0 right-0 top-0 z-30 w-3.5 touch-none"
+        {...gestureHandlers}
+      />
+      {!headerVisible && (
+        <div
+          aria-hidden="true"
+          data-yc-browser-gesture="top"
+          className="absolute left-1/2 top-0 z-30 w-44 -translate-x-1/2 touch-none"
+          style={{ height: 'calc(var(--yc-safe-top) + 36px)' }}
+          onClick={showHeader}
+          {...gestureHandlers}
+        />
       )}
+
+      {/* Botãozinho lateral sempre visível: oculta/mostra o cabeçalho
+          para assistir em tela cheia limpa e voltar quando quiser. */}
+      <button
+        type="button"
+        aria-label={headerVisible ? 'Ocultar cabeçalho' : 'Mostrar cabeçalho'}
+        data-yc-browser-header-toggle="1"
+        onClick={toggleHeader}
+        className="absolute right-1.5 top-1/2 z-40 flex h-14 w-9 -translate-y-1/2 touch-none items-center justify-center rounded-full border border-white/15 bg-black/45 text-white/85 shadow-[0_2px_14px_rgba(0,0,0,0.7)] backdrop-blur-md active:scale-95 transition"
+        {...gestureHandlers}
+      >
+        {headerVisible ? <ChevronUp className="h-5 w-5" /> : <ChevronDown className="h-5 w-5" />}
+      </button>
 
       <header
         className={`absolute inset-x-0 top-0 z-40 border-b border-white/10 bg-black/75 px-3 pb-2.5 backdrop-blur-xl transition-all duration-300 sm:px-5 ${
@@ -618,20 +665,35 @@ export const OfficialSiteScreen: React.FC<OfficialSiteScreenProps> = ({ title, u
           >
             <ChevronLeft className="h-5 w-5" />
           </button>
+          <YuCineLogo size="md" wordmarkTone="light" />
           <div className="min-w-0 flex-1">
             <h1 className="truncate font-display text-[15px] font-semibold leading-tight text-white">{title}</h1>
             <p className="truncate text-[11.5px] leading-tight text-white/55">{host}</p>
           </div>
-          {!frameBlocked && (
-            <button
-              type="button"
-              aria-label="Recarregar"
-              onClick={reloadSite}
-              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white/10 text-white active:scale-95 transition"
-            >
-              <RotateCw className="h-4 w-4" />
-            </button>
-          )}
+          <button
+            type="button"
+            aria-label="Recarregar"
+            onClick={reloadSite}
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white/10 text-white active:scale-95 transition"
+          >
+            <RotateCw className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            aria-label="Abrir site"
+            onClick={openOutside}
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white/10 text-white active:scale-95 transition"
+          >
+            <ExternalLink className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            aria-label="Ocultar cabeçalho"
+            onClick={hideHeader}
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-white/10 text-white active:scale-95 transition"
+          >
+            <ChevronUp className="h-5 w-5" />
+          </button>
           <button
             type="button"
             aria-label="Sair"
