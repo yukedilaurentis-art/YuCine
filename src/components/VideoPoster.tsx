@@ -16,6 +16,9 @@ interface VideoPosterProps {
   preferWebPoster?: boolean;
   webPosterTitle?: string;
   customPoster?: boolean;
+  // Episodio: nada de capa automatica propria. Mostra a capa normal que
+  // veio no item (a mesma capa da serie em todos os episodios).
+  disableWebPoster?: boolean;
 }
 
 // Capa NUNCA vazia: embaixo sempre existe fundo bonito com o titulo.
@@ -92,10 +95,14 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
   preferWebPoster = false,
   webPosterTitle,
   customPoster = false,
+  disableWebPoster = false,
 }) => {
   const srcKey = normalizeKey(src);
   const searchTitle = webPosterTitle || title;
-  const cachedWeb = customPoster || src?.startsWith('data:image/') || src?.startsWith('blob:') ? '' : getCachedWebPoster(searchTitle, year, preferWebPoster);
+  // Capa que ja veio pronta por link (catalogo/manual): nao pesquisa
+  // outra por cima. Era isso que trocava a capa do Merlin ao entrar.
+  const hasDirectCover = /^https?:\/\//i.test(src || '');
+  const cachedWeb = disableWebPoster || hasDirectCover || customPoster || src?.startsWith('data:image/') || src?.startsWith('blob:') ? '' : getCachedWebPoster(searchTitle, year, preferWebPoster);
 
   const directSrc = src && (src.startsWith('data:image/') || src.startsWith('blob:')) ? src : '';
   const [tgSrc, setTgSrc] = useState<string>(() => directSrc || blobCache.get(srcKey) || '');
@@ -139,7 +146,7 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
   useEffect(() => {
     if (lastWebTitleRef.current === webTitleKey) return;
     lastWebTitleRef.current = webTitleKey;
-    const cached = customPoster || src?.startsWith('data:image/') || src?.startsWith('blob:') ? '' : getCachedWebPoster(searchTitle, year, preferWebPoster);
+    const cached = disableWebPoster || hasDirectCover || customPoster || src?.startsWith('data:image/') || src?.startsWith('blob:') ? '' : getCachedWebPoster(searchTitle, year, preferWebPoster);
     setWebPoster(cached);
     setWebSrc(cached ? blobCache.get(cached) || '' : '');
     setWebLoaded(Boolean(cached && blobCache.get(cached)));
@@ -183,6 +190,7 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
   // Capa da internet: serie busca ja na abertura; filme so sem capa da
   // fonte ou depois de falha dela.
   useEffect(() => {
+    if (disableWebPoster || hasDirectCover) { setWebPoster(''); setWebSrc(''); setWebLoaded(false); setWebResolved(true); return; }
     if (webPoster) { setWebResolved(true); return; }
     if (directSrc || customPoster) { setWebResolved(true); return; }
     const cleanTitle = cleanPosterSearchTitle(searchTitle || '');

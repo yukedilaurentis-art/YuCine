@@ -191,7 +191,7 @@ export const SeriesScreen: React.FC<SeriesScreenProps> = ({ series, history, onB
             </label>
             <div className="flex items-center gap-3">
               <div className="w-[54px] shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
-                <VideoPoster src={posterLink.trim() || editPoster || series.posterUrl} title={editTitle || series.title} aspect="poster" className="w-full" />
+                <VideoPoster src={posterLink.trim() || editPoster || series.posterUrl} title={editTitle || series.title} disableWebPoster aspect="poster" className="w-full" />
               </div>
               <div className="flex flex-wrap gap-2">
                 <button type="button" onClick={() => fileRef.current?.click()} className="inline-flex h-9 items-center gap-1.5 rounded-full yc-surface px-3.5 text-[12.5px] font-medium text-[var(--yc-text)]">
@@ -266,7 +266,7 @@ export const SeriesScreen: React.FC<SeriesScreenProps> = ({ series, history, onB
                   className="flex min-w-0 flex-1 items-center gap-3.5 py-3 pr-8 text-left hover:opacity-85 transition"
                 >
                   <span className="relative h-[72px] w-[54px] shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
-                    <VideoPoster src={series.posterIsCustom ? series.posterUrl : episode.posterUrl || series.posterUrl} title={episode.title} year={series.year} customPoster={Boolean(series.posterIsCustom || episode.posterIsCustom)} webPosterTitle={series.posterSearchTitle || series.seriesTitle || series.title} aspect="video" className="h-full w-full" />
+                    <VideoPoster src={series.posterUrl || episode.posterUrl} title={series.title} year={series.year} customPoster={Boolean(series.posterIsCustom)} disableWebPoster aspect="video" className="h-full w-full" />
                     {progress?.completed && (
                       <span className="absolute inset-0 flex items-center justify-center bg-black/45 text-white">
                         <Check className="h-5 w-5" />

@@ -34,6 +34,7 @@ interface VideoPlayerOverlayProps {
   isFavorite: boolean;
   lists: UserWatchList[];
   userRating?: number;
+  userRatingComment?: string;
   autoNext: boolean;
   defaultSpeed: number;
   startAt?: number;
@@ -44,7 +45,7 @@ interface VideoPlayerOverlayProps {
   onToggleFavorite: () => void;
   onToggleListVideo: (listId: string, video: VideoItem) => Promise<void>;
   onCreateListWithVideo: (name: string, video: VideoItem) => Promise<void>;
-  onRateVideo: (video: VideoItem, stars: number) => Promise<void>;
+  onRateVideo: (video: VideoItem, stars: number, comment?: string) => Promise<void>;
   onSwitchSource: (option: VideoSourceOption, currentPosSec: number) => void;
   onSelectVideo: (video: VideoItem) => void;
   onProgress: (posSec: number, durSec: number) => void;
@@ -77,6 +78,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   isFavorite,
   lists,
   userRating = 0,
+  userRatingComment = '',
   autoNext,
   defaultSpeed,
   startAt = 0,
@@ -104,6 +106,8 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   const [showOptions, setShowOptions] = useState(false);
   const [showListsModal, setShowListsModal] = useState(false);
   const [showRatingModal, setShowRatingModal] = useState(false);
+  const [draftStars, setDraftStars] = useState(0);
+  const [draftComment, setDraftComment] = useState('');
   const [showChannelModal, setShowChannelModal] = useState(false);
   const [newListName, setNewListName] = useState('');
   const [creatingList, setCreatingList] = useState(false);
@@ -960,7 +964,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
 
           <button
             type="button"
-            onClick={() => setShowRatingModal(true)}
+            onClick={() => { setDraftStars(userRating); setDraftComment(userRatingComment); setShowRatingModal(true); }}
             className={`flex h-11 items-center justify-center gap-1.5 rounded-full text-[13px] font-medium transition whitespace-nowrap ${
               userRating > 0
                 ? 'bg-amber-500/20 border border-amber-400/40 text-amber-300'
@@ -985,7 +989,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
                   className="flex min-w-0 flex-1 items-center gap-3 py-3 pr-8 text-left hover:opacity-85 transition"
                 >
                   <div className="h-[72px] w-[54px] shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
-                    <VideoPoster src={item.posterUrl} title={item.title} year={item.year} customPoster={item.posterIsCustom} webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title} aspect="video" className="h-full w-full" />
+                    <VideoPoster src={item.posterUrl} title={item.seriesTitle || item.title} year={item.year} customPoster={item.posterIsCustom} disableWebPoster={Boolean(item.episodeNumber)} webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title} aspect="video" className="h-full w-full" />
                   </div>
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-[14px] font-semibold text-[var(--yc-text)]">{isSeriesQueue ? episodeLabel(item) : item.title}</p>
@@ -1159,26 +1163,41 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
                   key={star}
                   type="button"
                   aria-label={`${star} estrelas`}
-                  onClick={() => {
-                    void onRateVideo(video, star);
-                    setShowRatingModal(false);
-                  }}
+                  onClick={() => setDraftStars(draftStars === star ? 0 : star)}
                   className="p-1.5 transition-transform active:scale-90"
                 >
                   <Star
                     className={`h-8 w-8 ${
-                      star <= userRating ? 'fill-amber-400 text-amber-400' : 'text-[var(--yc-text-muted)]'
+                      star <= draftStars ? 'fill-amber-400 text-amber-400' : 'text-[var(--yc-text-muted)]'
                     }`}
                   />
                 </button>
               ))}
             </div>
 
+            <textarea
+              value={draftComment}
+              onChange={(e) => setDraftComment(e.target.value.slice(0, 1000))}
+              placeholder="Comentário"
+              rows={3}
+              className="w-full resize-none rounded-2xl bg-black/25 border border-[var(--yc-border)] px-3.5 py-2.5 text-left text-[14px] text-[var(--yc-text)] outline-none focus:border-violet-400"
+            />
+            <button
+              type="button"
+              disabled={draftStars <= 0}
+              onClick={() => {
+                void onRateVideo(video, draftStars, draftComment);
+                setShowRatingModal(false);
+              }}
+              className="h-10 w-full rounded-full bg-white text-[13.5px] font-semibold text-black disabled:opacity-50"
+            >
+              Salvar
+            </button>
             {userRating > 0 && (
               <button
                 type="button"
                 onClick={() => {
-                  void onRateVideo(video, 0);
+                  void onRateVideo(video, 0, '');
                   setShowRatingModal(false);
                 }}
                 className="text-[13px] yc-muted hover:text-[var(--yc-text)]"

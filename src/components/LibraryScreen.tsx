@@ -299,7 +299,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                         className="flex min-w-0 flex-1 items-center gap-3 text-left"
                       >
                         <div className="relative h-[72px] w-[54px] shrink-0 overflow-hidden rounded-xl">
-                          <VideoPoster src={h.posterUrl} title={h.title} aspect="video" className="h-full w-full" />
+                          <VideoPoster src={h.posterUrl} title={h.title} disableWebPoster aspect="video" className="h-full w-full" />
                           <div className="absolute inset-x-0 bottom-0 h-1 bg-white/25">
                             <div
                               className="h-full bg-gradient-to-r from-blue-400 to-violet-500"

@@ -180,7 +180,7 @@ export const EpisodeEditModal: React.FC<{
         </div>
         <div className="flex items-center gap-3">
           <div className="w-[54px] shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
-            <VideoPoster src={posterLink.trim() || poster || item.posterUrl} title={title || item.title} aspect="poster" customPoster={Boolean(posterLink.trim() || poster)} className="w-full" />
+            <VideoPoster src={posterLink.trim() || poster || item.posterUrl} title={title || item.title} aspect="poster" disableWebPoster customPoster={Boolean(posterLink.trim() || poster)} className="w-full" />
           </div>
           <div className="flex flex-wrap gap-2">
             <button type="button" onClick={() => fileRef.current?.click()} className="inline-flex h-9 items-center gap-1.5 rounded-full yc-surface px-3.5 text-[12.5px] font-medium text-[var(--yc-text)]">

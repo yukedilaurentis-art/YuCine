@@ -17,13 +17,14 @@ interface CatalogScreenProps {
   searchingSource?: boolean;
   isFavorite?: boolean;
   userRating?: number;
+  userRatingComment?: string;
   lists?: UserWatchList[];
   onBack: () => void;
   onWatch: (video: VideoItem, queue?: VideoItem[]) => void;
   onToggleFavorite?: (item: VideoItem) => void;
   onToggleListVideo?: (listId: string, item: VideoItem) => void;
   onCreateListWithVideo?: (name: string, item: VideoItem) => void;
-  onRate?: (item: VideoItem, stars: number) => void;
+  onRate?: (item: VideoItem, stars: number, comment?: string) => void;
   onEdit?: (item: VideoItem) => void;
 }
 
@@ -33,6 +34,7 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
   searchingSource,
   isFavorite,
   userRating = 0,
+  userRatingComment = '',
   lists,
   onBack,
   onWatch,
@@ -48,12 +50,19 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
   const [seasonFilter, setSeasonFilter] = useState<number | null>(null);
   const [trailerOpen, setTrailerOpen] = useState(false);
   const [listOpen, setListOpen] = useState(false);
+  const [rateOpen, setRateOpen] = useState(false);
+  const [draftStars, setDraftStars] = useState(0);
+  const [draftComment, setDraftComment] = useState('');
   const [newListName, setNewListName] = useState('');
   const trailerRef = useRef<HTMLVideoElement>(null);
 
   const isSeries = (item.catalogKind || item.kindOverride) === 'series';
 
   useEffect(() => { setItem(initialItem); }, [initialItem]);
+  useEffect(() => {
+    setDraftStars(userRating);
+    setDraftComment(userRatingComment);
+  }, [userRating, userRatingComment, initialItem.videoKey]);
 
   useEffect(() => {
     let alive = true;
@@ -154,6 +163,12 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
                   <Heart className={`h-4 w-4 ${isFavorite ? 'fill-red-500 text-red-500' : ''}`} />
                 </button>
               )}
+              {onRate && (
+                <button type="button" onClick={() => setRateOpen((v) => !v)} className={`inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full px-4 text-[13.5px] font-semibold transition active:scale-95 ${userRating > 0 ? 'bg-amber-500/20 border border-amber-400/40 text-amber-300' : 'yc-surface text-[var(--yc-text)]'}`}>
+                  <Star className={`h-4 w-4 ${userRating > 0 ? 'fill-current' : ''}`} />
+                  <span>{userRating > 0 ? `Nota ${userRating}` : 'Avaliar'}</span>
+                </button>
+              )}
             </div>
             {searchingSource && !sourceItem && (
               <p className="text-[12px] yc-muted">Procurando na sua fonte</p>
@@ -176,21 +191,48 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
           <p className="text-[14px] leading-relaxed text-[var(--yc-text)]">{item.overview}</p>
         )}
 
-        {onRate && (
-          <div className="flex items-center gap-1.5">
-            {[1, 2, 3, 4, 5].map((star) => (
-              <button
-                key={star}
-                type="button"
-                aria-label={`${star} ${star === 1 ? 'estrela' : 'estrelas'}`}
-                onClick={() => onRate(item, userRating === star ? 0 : star)}
-                className="flex h-9 w-9 items-center justify-center rounded-full yc-surface transition active:scale-95"
-              >
-                <Star className={`h-4.5 w-4.5 ${star <= userRating ? 'fill-amber-400 text-amber-400' : 'text-[var(--yc-text-muted)]'}`} />
+        {onRate && rateOpen && (
+          <section className="yc-surface rounded-3xl p-4 space-y-3">
+            <div className="flex items-center gap-1.5">
+              {[1, 2, 3, 4, 5].map((star) => (
+                <button
+                  key={star}
+                  type="button"
+                  aria-label={`${star} ${star === 1 ? 'estrela' : 'estrelas'}`}
+                  onClick={() => setDraftStars(draftStars === star ? 0 : star)}
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-black/25 transition active:scale-95"
+                >
+                  <Star className={`h-5 w-5 ${star <= draftStars ? 'fill-amber-400 text-amber-400' : 'text-[var(--yc-text-muted)]'}`} />
+                </button>
+              ))}
+              {draftStars > 0 && <span className="ml-1 text-[12.5px] yc-muted">Sua avaliação</span>}
+            </div>
+            <textarea
+              value={draftComment}
+              onChange={(e) => setDraftComment(e.target.value.slice(0, 1000))}
+              placeholder="Comentário"
+              rows={3}
+              className="w-full resize-none rounded-2xl bg-black/25 border border-[var(--yc-border)] px-3.5 py-2.5 text-[14px] text-[var(--yc-text)] outline-none focus:border-violet-400"
+            />
+            <div className="flex gap-2">
+              {userRating > 0 && (
+                <button type="button" onClick={() => { onRate(item, 0, ''); setDraftStars(0); setDraftComment(''); setRateOpen(false); }} className="h-10 rounded-full yc-surface px-4 text-[13px] font-medium text-[var(--yc-text)]">
+                  Remover
+                </button>
+              )}
+              <button type="button" onClick={() => setRateOpen(false)} className="h-10 flex-1 rounded-full yc-surface text-[13.5px] font-medium text-[var(--yc-text)]">
+                Cancelar
               </button>
-            ))}
-            {userRating > 0 && <span className="ml-1 text-[12.5px] yc-muted">Sua avaliação</span>}
-          </div>
+              <button
+                type="button"
+                disabled={draftStars <= 0}
+                onClick={() => { onRate(item, draftStars, draftComment); setRateOpen(false); }}
+                className="h-10 flex-1 rounded-full bg-white text-[13.5px] font-semibold text-black disabled:opacity-50"
+              >
+                Salvar
+              </button>
+            </div>
+          </section>
         )}
 
         {listOpen && (
@@ -243,7 +285,7 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
                   const row = (
                     <>
                       <span className="relative h-[72px] w-[54px] shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
-                        <VideoPoster src={episode.image || item.posterUrl} title={episode.name} year={item.year} aspect="video" className="h-full w-full" />
+                        <VideoPoster src={item.posterUrl} title={item.title} year={item.year} customPoster={item.posterIsCustom} disableWebPoster aspect="video" className="h-full w-full" />
                       </span>
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-[14.5px] font-semibold text-[var(--yc-text)]">

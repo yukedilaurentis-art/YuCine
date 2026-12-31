@@ -474,6 +474,9 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
                   <div key={record.ratingKey} className="flex items-center justify-between gap-3 px-4 py-3.5">
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-[15px] font-medium text-[var(--yc-text)]">{record.title}</p>
+                      {record.comment && (
+                        <p className="mt-1 text-[13px] leading-snug yc-muted">{record.comment}</p>
+                      )}
                       <div className="mt-1.5 flex items-center gap-1">
                         {[1, 2, 3, 4, 5].map((star) => (
                           <button
@@ -534,7 +537,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
                         className="flex min-w-0 flex-1 items-center gap-3 text-left"
                       >
                         <div className="relative h-16 w-12 shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
-                          <VideoPoster src={entry.posterUrl} title={entry.title} aspect="video" className="h-full w-full" />
+                          <VideoPoster src={entry.posterUrl} title={entry.title} disableWebPoster aspect="video" className="h-full w-full" />
                         </div>
                         <div className="min-w-0 flex-1">
                           <p className="truncate text-[14.5px] font-semibold text-[var(--yc-text)]">{entry.title}</p>

@@ -4,6 +4,7 @@ import type { ChannelItem, UserRatingRecord, VideoItem, WatchProgress } from '..
 import { canonicalSeriesKey, normalizeMediaKey } from '../lib/dedupe';
 import { formatDuration, formatRemaining } from '../lib/format';
 import { VideoPoster } from './VideoPoster';
+import { CATALOG_GENRE_DEFS, genreMatches, type CatalogGenreRow } from '../lib/catalog';
 import { EpisodeEditButton } from './EpisodeEdit';
 import { YuCineLogo } from './YuCineLogo';
 
@@ -33,6 +34,8 @@ interface HomeScreenProps {
   catalogReleases?: VideoItem[];
   catalogMovies?: VideoItem[];
   catalogSeries?: VideoItem[];
+  // Fileiras de genero do catalogo: terror, suspense, romance, LGBT...
+  catalogGenres?: CatalogGenreRow[];
   loading: boolean;
   onPlay: (video: VideoItem, queue?: VideoItem[], startAt?: number) => void;
   onToggleFavorite: (video: VideoItem) => void;
@@ -57,32 +60,20 @@ function isSeriesItem(item: VideoItem): boolean {
   );
 }
 
-type HomeFilter = 'all' | 'movies' | 'series' | 'anime' | 'action' | 'comedy';
+type HomeFilter = string;
 
 const HOME_FILTERS: Array<{ id: HomeFilter; label: string }> = [
   { id: 'all', label: 'Todos' },
   { id: 'movies', label: 'Filmes' },
   { id: 'series', label: 'Séries' },
-  { id: 'anime', label: 'Anime' },
-  { id: 'action', label: 'Ação' },
-  { id: 'comedy', label: 'Comédia' },
+  ...CATALOG_GENRE_DEFS.map((def) => ({ id: def.id, label: def.title })),
 ];
-
-function normalizedGenre(item: VideoItem): string {
-  return (item.genre || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase();
-}
 
 function matchesHomeFilter(item: VideoItem, filter: HomeFilter): boolean {
   if (filter === 'all') return true;
   if (filter === 'movies') return !isSeriesItem(item);
   if (filter === 'series') return isSeriesItem(item);
-  const genre = normalizedGenre(item);
-  if (filter === 'anime') return genre.includes('anime') || genre.includes('animacao') || genre.includes('animation');
-  if (filter === 'action') return genre.includes('acao') || genre.includes('action');
-  return genre.includes('comedia') || genre.includes('comedy');
+  return genreMatches(item, filter);
 }
 
 // Identidade usada para uma recomendacao nao aparecer em duas fileiras.
@@ -95,9 +86,11 @@ function itemKeys(item: VideoItem): string[] {
   if (isSeriesItem(item)) {
     const seriesKey = item.seriesKey || canonicalSeriesKey(item);
     if (seriesKey) keys.add(`series:${seriesKey}`);
-  } else {
-    keys.add(`media:${normalizeMediaKey(item.rawTitle || item.title, item.year)}`);
   }
+  // Mesmo titulo/ano nunca aparece em duas fileiras, nem catalogo de um
+  // lado e fonte do outro: e um card so para a obra.
+  keys.add(`media:${normalizeMediaKey(item.seriesTitle || item.rawTitle || item.title, item.year)}`);
+  keys.add(`media:${normalizeMediaKey(item.seriesTitle || item.rawTitle || item.title, '')}`);
   for (const episode of item.episodes || []) {
     if (episode.videoKey) keys.add(`video:${episode.videoKey}`);
   }
@@ -227,6 +220,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   catalogReleases = [],
   catalogMovies = [],
   catalogSeries = [],
+  catalogGenres = [],
   loading,
   onPlay,
   onToggleFavorite,
@@ -243,6 +237,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   useEffect(() => {
     setHeroIndex(0);
   }, [activeFilter]);
+
+  // Destaque passa sozinho e tambem com o dedo (arrastar para o lado).
+  const heroTouchX = useRef<number | null>(null);
+  const heroSwipedAt = useRef(0);
 
   const filterList = useMemo(() => {
     return (items: VideoItem[]) => items.filter((item) => matchesHomeFilter(item, activeFilter));
@@ -287,7 +285,16 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         normalizeMediaKey(favorite.title, favorite.year) === normalizeMediaKey(heroItem.title, heroItem.year))
     : false;
 
-  // Ordem da Home: Continuar assistindo, Para voce, Novidades, Series, Filmes.
+  useEffect(() => {
+    if (heroItems.length <= 1) return;
+    const timer = window.setTimeout(() => {
+      setHeroIndex((index) => (index + 1) % heroItems.length);
+    }, 5500);
+    return () => window.clearTimeout(timer);
+  }, [heroIndex, heroItems.length]);
+
+  // Ordem da Home: Continuar assistindo, Para voce, Novidades,
+  // Lancamentos, Series, Filmes e os generos rolando para baixo.
   // Cada titulo entra em uma fileira so: o que ja apareceu (inclusive em
   // Continuar assistindo) nao volta nas recomendacoes seguintes.
   const homeRows = useMemo(() => {
@@ -351,9 +358,24 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       ...filteredCatalog.filter((item) => !isSeriesItem(item)),
       ...catalogOnly(catalogMovies),
     ]);
+    // Generos rolando para baixo: terror, suspense, romance, LGBT e
+    // bastante coisa. Titulo da fonte que casa com o genero entra na
+    // fileira dele; o catalogo completa. Sem repetir titulo ja usado.
+    const genreRows = catalogGenres
+      .filter((row) => activeFilter === 'all' || activeFilter === 'movies'
+        || activeFilter === 'series' || row.id === activeFilter)
+      .map((row) => ({
+        id: row.id,
+        title: row.title,
+        items: take([
+          ...catalogItems.filter((item) => genreMatches(item, row.id) && matchesHomeFilter(item, activeFilter)),
+          ...catalogOnly(row.items),
+        ]),
+      }))
+      .filter((row) => row.items.length > 0);
 
-    return { paraVoce, novidades, lancamentos, series, filmes };
-  }, [catalogMovies, catalogReleases, catalogSeries, filterList, filteredCatalog, filteredContinue, filteredForYou, filteredRecent, heroItems, novelinhaGroups]);
+    return { paraVoce, novidades, lancamentos, series, filmes, genreRows };
+  }, [activeFilter, catalogGenres, catalogItems, catalogMovies, catalogReleases, catalogSeries, filterList, filteredCatalog, filteredContinue, filteredForYou, filteredRecent, heroItems, novelinhaGroups]);
 
   const renderRow = (title: string, items: VideoItem[], priorityCount = 0) => (
     items.length > 0 && (
@@ -430,7 +452,27 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         {/* Destaque de lançamentos */}
         {heroItem ? (
           <section className="px-4 sm:px-7" aria-label="Destaque de lançamentos">
-            <div className="relative aspect-[16/10] overflow-hidden rounded-[28px] border border-[var(--yc-border)] bg-black shadow-[0_24px_70px_rgba(0,0,0,0.45)] sm:aspect-[21/9]">
+            <div
+              className="relative aspect-[16/10] touch-pan-y overflow-hidden rounded-[28px] border border-[var(--yc-border)] bg-black shadow-[0_24px_70px_rgba(0,0,0,0.45)] sm:aspect-[21/9]"
+              onTouchStart={(event) => { heroTouchX.current = event.touches[0]?.clientX ?? null; }}
+              onTouchEnd={(event) => {
+                const startX = heroTouchX.current;
+                heroTouchX.current = null;
+                if (startX === null || heroItems.length <= 1) return;
+                const delta = (event.changedTouches[0]?.clientX ?? startX) - startX;
+                if (Math.abs(delta) < 42) return;
+                heroSwipedAt.current = Date.now();
+                setHeroIndex((index) =>
+                  (index + (delta < 0 ? 1 : -1) + heroItems.length) % heroItems.length);
+              }}
+              onClickCapture={(event) => {
+                // Arrastou com o dedo: o toque que sobra nao abre nada.
+                if (Date.now() - heroSwipedAt.current < 350) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                }
+              }}
+            >
               <VideoPoster
                 src={heroItem.posterUrl}
                 title={heroItem.title}
@@ -444,7 +486,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               />
               <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/90 via-black/25 to-black/5" />
               <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-black/55 via-transparent to-transparent" />
-              <EpisodeEditButton item={heroItem} onEditEpisode={onEditEpisode} className="right-3 top-3" />
               <div className="absolute inset-x-0 bottom-0 p-5 pr-16 sm:p-7 sm:pr-20">
                 <p className="text-[11px] font-bold uppercase tracking-[0.22em] text-violet-300">
                   Lançamentos
@@ -530,7 +571,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                       title={entry.title}
                       year={entry.year}
                       customPoster={entry.video.posterIsCustom}
-                      preferWebPoster={Boolean(!entry.video.posterIsCustom && (entry.video.posterSearchTitle || isSeriesItem(entry.video)))}
+                      disableWebPoster
                       webPosterTitle={entry.video.posterSearchTitle || entry.video.seriesTitle || entry.title}
                       aspect="video"
                       priority={idx < 2}
@@ -580,6 +621,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
         {/* 6. Filmes (fonte e catálogo) */}
         {renderRow('Filmes', homeRows.filmes)}
+
+        {/* 7. Generos rolando para baixo: terror, suspense, romance,
+            LGBT, acao, drama e bastante coisa */}
+        {homeRows.genreRows.map((row) => (
+          <React.Fragment key={row.id}>
+            {renderRow(row.title, row.items)}
+          </React.Fragment>
+        ))}
 
         {/* Seus canais do Telegram */}
         {activeFilter === 'all' && channels.length > 0 && (
