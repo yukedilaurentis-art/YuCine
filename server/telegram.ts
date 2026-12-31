@@ -616,9 +616,10 @@ function extractVideoMeta(
     // Legenda so "13x1"/"Temporada 13 Ep 1": vincula a serie do canal.
     // O nome inicial e o do canal; a pessoa renomeia/troca a capa no app.
     seriesTitle: parsed.seriesTitle || (parsed.episodeNumber ? channelName : undefined),
-    seriesKey: parsed.seriesKey || (parsed.episodeNumber ? `canal_${channelId.replace(/[^a-zA-Z0-9_-]/g, '_')}_t${parsed.seasonNumber || 1}` : undefined),
+    seriesKey: parsed.seriesKey || (parsed.episodeNumber ? `canal_${channelId.replace(/[^a-zA-Z0-9_-]/g, '_')}` : undefined),
     seasonNumber: parsed.seasonNumber,
     episodeNumber: parsed.episodeNumber,
+    episodeTitle: parsed.episodeTitle,
     isNovelinha,
   };
 }
@@ -980,7 +981,7 @@ export async function getChannelVideos(
       : entity?.title || (telegramKind === 'group' ? 'Grupo' : 'Canal');
     // Fetch recent mixed messages so adjacent cover photos can pair with videos
     const messages = await entry.client.getMessages(entity, {
-      limit: Math.min(Math.max(limit * 2, 24), 60),
+      limit: Math.min(Math.max(limit * 2, 100), 300),
       offsetId: offsetId || undefined,
     });
 
@@ -1056,7 +1057,7 @@ export async function searchTelegramVideos(
           // mensagem com link do Drive tambem entra.
           const msgList: Api.Message[] = [];
           let searchOffset: number | undefined;
-          for (let page = 0; page < (queryText ? 3 : 1); page++) {
+          for (let page = 0; page < (channelId ? 5 : queryText ? 3 : 1); page++) {
             const messages = await entry.client.getMessages(entity, {
               search: queryText || undefined,
               limit: 100,
@@ -1080,7 +1081,7 @@ export async function searchTelegramVideos(
           const allDrive = await scanChannelDriveItems(uid, entry.client, entity, ch.id, ch.title, mediaToken, ch.kind || 'channel');
           const driveItems = filterDriveByQuery(allDrive, queryText || undefined);
           const seenKeys = new Set<string>();
-          return [...local.slice(0, Math.max(limitPerChannel, 24)), ...driveItems]
+          return [...local.slice(0, limitPerChannel), ...driveItems]
             .sort((a, b) => (b.date || 0) - (a.date || 0))
             .filter((it) => !seenKeys.has(it.videoKey) && seenKeys.add(it.videoKey));
         } catch {
