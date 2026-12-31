@@ -149,10 +149,10 @@ function driveVideoItem(args: {
     messageId: args.messageId,
     telegramKind: args.telegramKind || 'channel',
     audioType: parsed.audioType || folder?.audioType,
-    seriesTitle: folderTitle || parsed.seriesTitle,
+    seriesTitle: folderTitle || parsed.seriesTitle || (episodeNumber ? args.channelName : undefined),
     // Identidade pelo nome limpo: pastas de temporadas diferentes (e
     // copias em canais diferentes) sao a mesma serie, um card so.
-    seriesKey: folderTitle ? normalizeSeriesKey(folderTitle) : parsed.seriesKey,
+    seriesKey: folderTitle ? normalizeSeriesKey(folderTitle) : parsed.seriesKey || (episodeNumber ? `canal_${args.channelId.replace(/[^a-zA-Z0-9_-]/g, '_')}` : undefined),
     seasonNumber: args.folderSeason || folder?.season || parsed.seasonNumber,
     episodeNumber,
     folderName: folderTitle || undefined,

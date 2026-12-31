@@ -613,8 +613,10 @@ function extractVideoMeta(
     messageId: msg.id,
     telegramKind,
     audioType: parsed.audioType,
-    seriesTitle: parsed.seriesTitle,
-    seriesKey: parsed.seriesKey,
+    // Legenda so "13x1"/"Temporada 13 Ep 1": vincula a serie do canal.
+    // O nome inicial e o do canal; a pessoa renomeia/troca a capa no app.
+    seriesTitle: parsed.seriesTitle || (parsed.episodeNumber ? channelName : undefined),
+    seriesKey: parsed.seriesKey || (parsed.episodeNumber ? `canal_${channelId.replace(/[^a-zA-Z0-9_-]/g, '_')}` : undefined),
     seasonNumber: parsed.seasonNumber,
     episodeNumber: parsed.episodeNumber,
     isNovelinha,
