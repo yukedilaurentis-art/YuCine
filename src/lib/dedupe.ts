@@ -2,6 +2,7 @@ import { cleanSeriesName, normalizeSeriesKey, parseCleanMediaTitle, parseEpisode
 import type { SeriesOverride, VideoItem, VideoSourceOption } from '../../shared/types';
 import { cleanEpisodeLabel, episodeDisplayTitle } from '../../shared/displayTitle';
 export { episodeDisplayTitle };
+import { officialPtTitle } from '../../shared/ptTitles';
 import { getCachedSeriesPoster, getCachedWebName, getCachedWebPoster, prefetchSeriesPoster, prefetchWebPoster, prettyMediaTitle } from './webPoster';
 
 // Videos conhecidos com menos de 2 minutos ficam ocultos em todo o app.
@@ -668,6 +669,7 @@ export function groupSeriesVideos(items: VideoItem[], preserveTooShort = false):
     const override = groupOverride(group);
     // Nome exibido nunca carrega "temporada N": isso e posicao, nao nome.
     let title = seriesBaseTitle(group.mergedTitle || effectiveTitle(group)) || canonicalSeriesTitle(first);
+    if (!group.mergedTitle && !override?.title) title = officialPtTitle(title);
     const key = group.merged ? (seriesBaseKey(title) || group.key) : group.key;
     // Editar a serie ja fundida salva pelo nome fundido: vale nas proximas.
     const mergedOverride = key !== group.key ? overrideForSeriesKey(key, [...channelsOf(group)]) : undefined;
@@ -742,11 +744,12 @@ export function applyAutoArt(item: VideoItem): VideoItem {
   const pretty = item.titleIsCustom
     ? { title: item.title, year: item.year }
     : prettyNameFor(searchTitle, item.title, item.year, webName);
+  const displayTitle = item.titleIsCustom ? pretty.title : officialPtTitle(pretty.title);
   return {
     ...item,
-    title: pretty.title,
+    title: displayTitle,
     year: pretty.year,
-    ...(isSeries ? { seriesTitle: pretty.title } : {}),
+    ...(isSeries ? { seriesTitle: displayTitle } : {}),
     posterSearchTitle: searchTitle,
     posterUrl: cached || item.posterUrl,
     // Mesmo nome bonito e a mesma capa normal da serie em todos os
@@ -754,7 +757,7 @@ export function applyAutoArt(item: VideoItem): VideoItem {
     episodes: item.episodes?.length
       ? item.episodes.map((e) => ({
           ...e,
-          ...(item.titleIsCustom ? {} : { seriesTitle: pretty.title }),
+          ...(item.titleIsCustom ? {} : { seriesTitle: displayTitle }),
           posterUrl: cached || item.posterUrl || e.posterUrl,
           posterIsCustom: Boolean(item.posterIsCustom),
           posterSearchTitle: searchTitle,

@@ -12,6 +12,7 @@
 // nome original continua guardado para casar com a fonte.
 import { cleanSeriesName, parseCleanMediaTitle, parseEpisodeMetadata } from '../../shared/titleParser';
 import type { MediaKind, SeriesOverride, VideoItem } from '../../shared/types';
+import { cleanPtOverview, officialPtTitle, titleAliases } from '../../shared/ptTitles';
 import { getAllSeriesOverrides, normalizeMediaKey, parseManualEpisodeTitle, seriesBaseTitle } from './dedupe';
 
 export function mediaKindOf(item: VideoItem): MediaKind {
@@ -137,10 +138,12 @@ function prepare(item: VideoItem, overrides: SeriesOverride[]): Prepared {
     if (!raw) return;
     const year = parseCleanMediaTitle(raw).year || cleanSeriesName(raw).year;
     if (year) years.add(year);
-    for (const key of aliasVariants(raw)) {
-      aliases.add(key);
-      if (custom) customAliases.add(key);
-      if (channel) channelAliases.add(key);
+    for (const alias of titleAliases(raw)) {
+      for (const key of aliasVariants(alias)) {
+        aliases.add(key);
+        if (custom) customAliases.add(key);
+        if (channel) channelAliases.add(key);
+      }
     }
   };
   const addPoster = (url?: string, custom = false) => {
@@ -498,7 +501,7 @@ export function linkCatalogCard(catalog: VideoItem, sources: VideoItem[], overri
     ? withOverrides.title
     : merged.titleIsCustom
       ? merged.title
-      : withOverrides.title;
+      : officialPtTitle(withOverrides.title);
   const posterUrl = withOverrides.posterIsCustom
     ? withOverrides.posterUrl
     : merged.posterIsCustom
@@ -535,7 +538,7 @@ export function linkCatalogCard(catalog: VideoItem, sources: VideoItem[], overri
     posterSearchTitle: withOverrides.posterSearchTitle || withOverrides.title,
     year: withOverrides.year || merged.year,
     genre: withOverrides.genre || merged.genre,
-    overview: withOverrides.overview || merged.description,
+    overview: cleanPtOverview(withOverrides.overview || merged.description || '', title, withOverrides.rawTitle || withOverrides.posterSearchTitle || '') || undefined,
     audioType: withOverrides.audioType || merged.audioType,
     duration: kind === 'movie' ? (withOverrides.duration || merged.duration) : withOverrides.duration,
     streamUrl: kind === 'movie' ? merged.streamUrl : '',
@@ -550,9 +553,10 @@ export function linkCatalogCard(catalog: VideoItem, sources: VideoItem[], overri
 // formato, com a fonte dentro para assistir. Nada fica solto no Telegram.
 export function wrapSourceAsCatalog(source: VideoItem, overrides: SeriesOverride[] = getAllSeriesOverrides()): VideoItem {
   const kind = mediaKindOf(source);
-  const title = source.seriesTitle && source.seriesTitle !== source.channelName
+  const rawDisplayTitle = source.seriesTitle && source.seriesTitle !== source.channelName
     ? source.seriesTitle
     : source.title;
+  const title = source.titleIsCustom ? rawDisplayTitle : officialPtTitle(rawDisplayTitle);
   const catalogKey = canonicalCatalogKey({ ...source, title });
   const wrapped: VideoItem = {
     ...source,
@@ -568,7 +572,7 @@ export function wrapSourceAsCatalog(source: VideoItem, overrides: SeriesOverride
     hasSource: true,
     linkedSource: source,
     posterSearchTitle: source.posterSearchTitle || title,
-    overview: source.description,
+    overview: cleanPtOverview(source.description || '', title, source.rawTitle || source.posterSearchTitle || '') || undefined,
     streamUrl: kind === 'movie' ? source.streamUrl : '',
     episodes: kind === 'series' ? (source.episodes?.length ? source.episodes : [source]) : undefined,
   };
@@ -662,14 +666,14 @@ export function catalogSearchTerms(item: VideoItem, overrides: SeriesOverride[] 
   const terms = new Set<string>();
   const add = (raw?: string) => {
     const title = raw ? seriesBaseTitle(raw) || raw.trim() : '';
-    if (title.length >= 2) terms.add(title);
+    if (title.length >= 2) titleAliases(title).forEach((alias) => terms.add(alias));
   };
   add(item.title);
   add(item.posterSearchTitle);
   add(item.rawTitle);
   add(item.seriesTitle);
   for (const override of overridesFor(item, overrides)) add(override.title);
-  return [...terms].slice(0, 10);
+  return [...terms].slice(0, 16);
 }
 
 // Edicao feita num canal (nome/capa) aponta o canal onde a fonte mora,

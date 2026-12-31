@@ -362,11 +362,24 @@ export async function scanWebSource(url: string): Promise<
 }
 
 
+export interface WebSourceIndexUpdate {
+  url: string;
+  entries: DriveIndexEntry[];
+  complete: boolean;
+  updatedAt?: number;
+  items: VideoItem[];
+  hasVideos: boolean;
+  linkCount: number;
+  materializedComplete: boolean;
+  indexing: boolean;
+  driveLinkCount: number;
+}
+
 // Busca individual da obra aberta nas fontes de site ja adicionadas.
 export async function findWebSourceItems(
   sources: Array<string | { url: string; driveIndex?: DriveIndexEntry[] }>,
   terms: string[]
-): Promise<{ items: VideoItem[]; driveIndexes: Array<{ url: string; entries: DriveIndexEntry[]; complete: boolean; driveLinkCount: number }> }> {
+): Promise<{ items: VideoItem[]; driveIndexes: WebSourceIndexUpdate[] }> {
   try {
     const res = await fetch('/api/web-source/find', {
       method: 'POST',
@@ -375,7 +388,7 @@ export async function findWebSourceItems(
     });
     const data = await res.json().catch(() => null) as {
       ok?: boolean; items?: VideoItem[];
-      driveIndexes?: Array<{ url: string; entries: DriveIndexEntry[]; complete: boolean; driveLinkCount: number }>;
+      driveIndexes?: WebSourceIndexUpdate[];
     } | null;
     return {
       items: res.ok && data?.ok && Array.isArray(data.items) ? data.items : [],
@@ -386,10 +399,19 @@ export async function findWebSourceItems(
   }
 }
 
-export async function indexWebSources(sources: Array<{url:string;driveIndex?:DriveIndexEntry[]}>, waitMs=8000, force=false) {
+export async function indexWebSources(
+  sources: Array<{ url: string; driveIndex?: DriveIndexEntry[] }>,
+  waitMs = 8000,
+  force = false
+): Promise<WebSourceIndexUpdate[]> {
   try {
-    const res = await fetch('/api/web-source/index', { method:'POST', headers: await authHeaders(), body: JSON.stringify({sources, waitMs, force}) });
-    const data = await res.json().catch(()=>null) as any;
+    const res = await fetch('/api/web-source/index', {
+      method: 'POST',
+      headers: await authHeaders(),
+      body: JSON.stringify({ sources, waitMs, force }),
+    });
+    const data = await res.json().catch(() => null) as
+      { ok?: boolean; driveIndexes?: WebSourceIndexUpdate[] } | null;
     return res.ok && data?.ok && Array.isArray(data.driveIndexes) ? data.driveIndexes : [];
   } catch { return []; }
 }

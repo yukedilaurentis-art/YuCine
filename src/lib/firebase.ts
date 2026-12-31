@@ -36,6 +36,7 @@ import {
 import firebaseConfig from '../../firebase-applet-config.json';
 import { DEFAULT_TELEGRAM_SOURCES } from '../../shared/types';
 import { episodeDisplayTitle } from '../../shared/displayTitle';
+import { cleanPtOverview, officialPtTitle } from '../../shared/ptTitles';
 import type {
   TelegramSourcePrefs,
   ThemeMode,
@@ -350,10 +351,13 @@ export function normalizeWebSources(raw: unknown): WebSource[] {
         const itemTitle = String(item.title || '').trim().slice(0, 200);
         if (!videoKey || videoKey === 'item' || !streamUrl || !itemTitle || seenItems.has(videoKey)) continue;
         seenItems.add(videoKey);
+        const titleIsCustom = item.titleIsCustom === true;
         items.push({
           videoKey,
           source: item.source === 'drive' ? 'drive' : 'website',
-          title: itemTitle,
+          title: titleIsCustom ? itemTitle : officialPtTitle(itemTitle),
+          titleIsCustom: titleIsCustom || undefined,
+          posterIsCustom: item.posterIsCustom === true || undefined,
           rawTitle: String(item.rawTitle || itemTitle).slice(0, 300),
           description: String(item.description || '').slice(0, 600) || undefined,
           channelId: id,
@@ -365,7 +369,7 @@ export function normalizeWebSources(raw: unknown): WebSource[] {
           year: String(item.year || '').slice(0, 12),
           date: clamp(Math.round(Number(item.date || 0)), 0, 4102444800) || undefined,
           mimeType: String(item.mimeType || '').slice(0, 80) || undefined,
-          seriesTitle: String(item.seriesTitle || '').slice(0, 200) || undefined,
+          seriesTitle: String(item.seriesTitle || '').trim() ? (titleIsCustom ? String(item.seriesTitle).slice(0, 200) : officialPtTitle(String(item.seriesTitle).slice(0, 200))) : undefined,
           seriesKey: String(item.seriesKey || '').slice(0, 140) || undefined,
           seasonNumber: clamp(Math.round(Number(item.seasonNumber || 0)), 0, 1000) || undefined,
           episodeNumber: clamp(Math.round(Number(item.episodeNumber || 0)), 0, 100000) || undefined,
@@ -407,6 +411,7 @@ export function normalizeWebSources(raw: unknown): WebSource[] {
       items,
       driveIndex,
       driveLinkCount: driveIndex.length,
+      linkCount: Math.max(driveIndex.length + items.filter((item) => item.source === 'website').length, clamp(Math.round(Number(e.linkCount || 0)), 0, 100000000)),
       driveIndexUpdatedAt: clamp(Math.round(Number(e.driveIndexUpdatedAt || now)), 0, 4102444800000),
       driveIndexComplete: e.driveIndexComplete === true,
       addedAt: clamp(Math.round(Number(e.addedAt || now)), 0, 4102444800000),
@@ -862,7 +867,7 @@ function deserializeSavedEpisode(raw: unknown, parent?: Record<string, unknown>)
   return {
     videoKey,
     source: normalizeVideoSource(data.source),
-    title: cleanText(data.title, 200) || 'Vídeo',
+    title: data.titleIsCustom === true ? (cleanText(data.title, 200) || 'Vídeo') : officialPtTitle(cleanText(data.title, 200) || 'Vídeo'),
     rawTitle: cleanText(data.rawTitle, 300) || undefined,
     channelId: cleanText(data.channelId, 80),
     channelName: cleanText(data.channelName, 120),
@@ -877,7 +882,7 @@ function deserializeSavedEpisode(raw: unknown, parent?: Record<string, unknown>)
     messageId: cleanOptionalNumber(data.messageId, 0, 1000000000),
     telegramKind: telegramKind === 'channel' || telegramKind === 'group' || telegramKind === 'saved' ? telegramKind : undefined,
     audioType: audioType === 'Dublado' || audioType === 'Legendado' ? audioType : undefined,
-    seriesTitle: cleanText(data.seriesTitle, 200) || undefined,
+    seriesTitle: cleanText(data.seriesTitle, 200) ? (data.titleIsCustom === true ? cleanText(data.seriesTitle, 200) : officialPtTitle(cleanText(data.seriesTitle, 200))) : undefined,
     seriesKey: cleanText(data.seriesKey, 140) || undefined,
     seasonNumber: cleanOptionalNumber(data.seasonNumber, 1, 1000),
     episodeNumber: cleanOptionalNumber(data.episodeNumber, 1, 100000),
@@ -888,7 +893,7 @@ function deserializeSavedEpisode(raw: unknown, parent?: Record<string, unknown>)
     catalogKind: data.catalogKind === 'movie' || data.catalogKind === 'series' ? data.catalogKind : undefined,
     catalogOnly: data.catalogOnly === true || undefined,
     trailerUrl: safeUrl(cleanText(data.trailerUrl, 1000)) || undefined,
-    overview: cleanText(data.overview, 600) || undefined,
+    overview: cleanPtOverview(cleanText(data.overview, 600), cleanText(data.title, 200), cleanText(data.rawTitle, 300) || cleanText(data.posterSearchTitle, 200)) || undefined,
     genre: cleanText(data.genre, 80) || undefined,
     kindOverride: data.kindOverride === 'movie' || data.kindOverride === 'series' ? data.kindOverride : undefined,
     catalogKey: cleanText(data.catalogKey, 160) || undefined,
