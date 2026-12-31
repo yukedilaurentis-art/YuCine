@@ -461,6 +461,8 @@ export function normalizeTitleKey(title: string): string {
   return String(title || '')
     .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
+    .replace(/['’]s\b/g, 's')
+    .replace(/['’]/g, '')
     .replace(/&/g, ' ')
     .replace(/[^a-z0-9]+/g, ' ')
     .trim()

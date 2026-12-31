@@ -5,6 +5,12 @@
 
 import { officialPtTitle } from './ptTitles.js';
 
+export function workDisplayTitle(item: { title?: string; seriesTitle?: string; channelName?: string; titleIsCustom?: boolean }): string {
+  const raw = (item.seriesTitle && item.seriesTitle !== item.channelName && item.title === item.seriesTitle
+    ? item.seriesTitle : item.title || item.seriesTitle || '').trim();
+  return item.titleIsCustom ? raw : officialPtTitle(raw);
+}
+
 export interface EpisodeTitleParts {
   title?: string;
   seriesTitle?: string;

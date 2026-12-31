@@ -99,6 +99,9 @@ export interface VideoItem {
   linkedSource?: VideoItem;
   // Nome que a pessoa editou na mao: nome automatico nunca troca.
   titleIsCustom?: boolean;
+  // Título de exibição já é o oficial brasileiro (metadado PT-BR),
+  // ou ainda é o original interno aguardando metadado PT-BR.
+  titleLanguage?: 'pt' | 'original';
   // Nome limpo da serie para pesquisar a capa real na internet ao agrupar.
   posterSearchTitle?: string;
   // Card de serie: episodios ordenados dentro de um card so.
