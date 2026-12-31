@@ -1055,7 +1055,7 @@ function YuCineApp() {
             ]);
             if (webFound.length) {
               const nextSources = webSourcesRef.current.map((source) => {
-                const fresh = webFound.filter((item) => item.channelId === source.id);
+                const fresh = webFound.filter((item) => item.channelId === source.id || item.channelName === source.title || item.channelName === source.host || webSourcesRef.current.length === 1);
                 if (!fresh.length) return source;
                 const byKey = new Map(source.items.map((item) => [item.videoKey, item]));
                 for (const item of fresh) byKey.set(item.videoKey, item);
@@ -1075,7 +1075,7 @@ function YuCineApp() {
                 .filter((v) => (v.source !== 'telegram' && v.source !== 'drive')
                   || sourceKindEnabled(kindOfItem(v), telegramSourcesRef.current))
             );
-            const source = findSourceForCatalog(linked, found, overrides) || local;
+            const source = findSourceForCatalog(linked, found, overrides) || found.find((item) => item.source === 'website') || local;
             setCatalogSource(source);
             if (source) {
               catalogSourceByKeyRef.current.set(linked.videoKey, source);
