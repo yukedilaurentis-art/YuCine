@@ -2,16 +2,21 @@
 // Rodar: npx tsx scripts/test-web-source.mjs
 import assert from 'node:assert/strict';
 import {
+  collectWebCandidates,
+  driveMaterializedSnapshot,
   extractDeepResources,
   extractDriveContexts,
   extractInternalLinks,
   extractPlayerLinks,
   extractVideoCandidates,
   isPrivateIp,
+  mergeDriveIndexEntries,
   parsePublicUrl,
+  rewriteDashManifest,
   rewriteHlsManifest,
   validatePublicUrl,
 } from '../server/webSource.ts';
+import { cleanPtOverview, franchiseSearchTerms, officialPtTitle, titleAliases } from '../shared/ptTitles.ts';
 
 let passed = 0;
 const ok = (name) => { passed += 1; console.log(`ok - ${name}`); };
@@ -152,5 +157,81 @@ assert.equal(driveIndex[0].title, 'Filme Numero 0', 'titulo antes do link');
 assert.equal(driveIndex[250].kind, 'folder');
 assert.ok(driveIndex[250].context.includes('Serie Exemplo Temporada 2'));
 ok('indice Drive: todos os links, titulo antes, arquivo e pasta');
+
+
+// --- Vídeo independente: título antes do link, DASH, endpoint sem
+// extensão, JSON de player e video sitemap ---
+const independentHtml = `
+  <h2>Uma Noite de Crime (2013)</h2>
+  <a href="https://cdn.exemplo.com/purge/manifest.mpd">Assistir</a>
+  <h2>Esqueceram de Mim (1990)</h2>
+  <div data-video-src="/player/stream?id=42&format=hls"></div>
+  <script>
+    window.player = {"title":"Filme do Player","manifestUri":"https://cdn.exemplo.com/player/filme.mpd?sig=abc"};
+    window.backup = {"title":"Filme HLS","file":"https://cdn.exemplo.com/hls/filme.m3u8"};
+  </script>`;
+const independent = extractVideoCandidates(independentHtml, 'https://fonte.exemplo/catalogo');
+assert.ok(independent.some((c) => c.url.endsWith('/purge/manifest.mpd') && c.title.includes('Uma Noite de Crime')), 'DASH com título antes do link');
+assert.ok(independent.some((c) => c.url.includes('/player/stream?id=42') && c.title.includes('Esqueceram de Mim')), 'endpoint HLS sem extensão com título antes');
+assert.ok(independent.some((c) => c.url.includes('/player/filme.mpd') && c.title === 'Filme do Player'), 'manifestUri JSON');
+assert.ok(independent.some((c) => c.url.endsWith('/hls/filme.m3u8') && c.title === 'Filme HLS'), 'file JSON HLS');
+const sitemap = `<?xml version="1.0"?><urlset xmlns:video="http://www.google.com/schemas/sitemap-video/1.1">
+  <url><loc>https://fonte.exemplo/filme/x</loc><video:video>
+  <video:title>Filme do Sitemap</video:title>
+  <video:content_loc>https://cdn.exemplo.com/sitemap/filme.mp4</video:content_loc>
+  <video:player_loc>https://fonte.exemplo/embed/x</video:player_loc>
+  </video:video></url></urlset>`;
+assert.ok(extractVideoCandidates(sitemap, 'https://fonte.exemplo/sitemap.xml')
+  .some((c) => c.url.endsWith('/sitemap/filme.mp4') && c.title === 'Filme do Sitemap'), 'video sitemap content_loc');
+ok('independentes: DASH/HLS sem extensão/JSON/sitemap com título e contexto');
+
+// --- Materialização: Tem vídeos só com mídia real; link Drive sozinho
+// conta link, mas não finge que já tem vídeo ---
+const sourceUrl = 'https://fonte-materializada.exemplo/catalogo';
+mergeDriveIndexEntries(sourceUrl, [{
+  url: 'https://drive.google.com/file/d/ABCDEFGHIJKLMNOP/view',
+  id: 'ABCDEFGHIJKLMNOP', kind: 'file', title: 'Filme Drive',
+  context: 'Filme Drive', pageUrl: sourceUrl, foundAt: Date.now(),
+}]);
+let snapshot = driveMaterializedSnapshot(sourceUrl);
+assert.equal(snapshot.hasVideos, false, 'Drive não resolvido não é Tem vídeos');
+assert.equal(snapshot.linkCount, 1, 'link Drive conta');
+collectWebCandidates(sourceUrl, independent);
+snapshot = driveMaterializedSnapshot(sourceUrl);
+assert.equal(snapshot.hasVideos, true, 'vídeo independente materializado');
+assert.ok(snapshot.items.some((item) => item.title.includes('Uma Noite de Crime')), 'mídia na fonte');
+assert.ok(snapshot.linkCount >= 5, 'links Drive + independentes');
+ok('materialização: snapshot, hasVideos real e linkCount total');
+
+// --- DASH rewrite preserva template e manda segmento pelo proxy ---
+const dash = `<?xml version="1.0"?><MPD><Period><AdaptationSet>
+  <SegmentTemplate initialization="init-$RepresentationID$.m4s" media="seg-$Number%04d$.m4s"/>
+  <Representation id="v1"><BaseURL>https://cdn.exemplo.com/dash/</BaseURL></Representation>
+  </AdaptationSet></Period></MPD>`;
+const rewrittenDash = rewriteDashManifest(dash, 'https://cdn.exemplo.com/filme/manifest.mpd', 'TOKEN');
+assert.ok(rewrittenDash.includes('$RepresentationID$'), 'template RepresentationID preservado');
+assert.ok(rewrittenDash.includes('$Number%04d$'), 'template Number preservado');
+assert.ok(rewrittenDash.includes('/api/web-source/stream?url='), 'segmento pelo proxy');
+assert.ok(rewrittenDash.includes('mt=TOKEN'), 'token no segmento DASH');
+ok('rewriteDashManifest: BaseURL/template/proxy');
+
+// --- Título oficial PT-BR e franquia ---
+assert.equal(officialPtTitle('Home Alone'), 'Esqueceram de Mim');
+assert.equal(officialPtTitle('The Purge'), 'Uma Noite de Crime');
+assert.equal(officialPtTitle('The Purge: Election Year'), '12 Horas para Sobreviver: O Ano da Eleição');
+assert.ok(titleAliases('Uma Noite de Crime').includes('The Purge'), 'busca fonte PT+EN');
+assert.ok(titleAliases('Esqueceram de Mim').includes('Home Alone'), 'busca fonte Esqueceram/Home Alone');
+const purgeTerms = franchiseSearchTerms('Uma Noite de Crime');
+for (const title of [
+  'Uma Noite de Crime', 'Uma Noite de Crime: Anarquia',
+  '12 Horas para Sobreviver: O Ano da Eleição',
+  'A Primeira Noite de Crime', 'Uma Noite de Crime: A Fronteira',
+  'The Purge', 'The First Purge', 'The Forever Purge',
+]) assert.ok(purgeTerms.includes(title), `franquia inclui ${title}`);
+assert.equal(
+  cleanPtOverview('Esqueceram de Mim (Home Alone) é um filme de comédia.', 'Esqueceram de Mim', 'Home Alone'),
+  'Esqueceram de Mim é um filme de comédia.'
+);
+ok('PT-BR oficial: Esqueceram de Mim, Uma Noite de Crime e sinopse limpa');
 
 console.log(`\n${passed} grupos de teste passaram.`);

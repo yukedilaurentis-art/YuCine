@@ -72,4 +72,35 @@ assert.equal(shown.length, 2);
 assert.equal(shown[0].title, 'arquivo estranho 01');
 assert.equal(shown[1].title, 'Vídeo 2');
 
-console.log('test-fontes-url: 5 grupos passaram');
+
+// Franquia inteira com título brasileiro que muda por completo:
+// buscar Uma Noite de Crime traz os 5, em PT-BR e sem duplicar PT/EN.
+const purgeRanked = rankCatalogSearchResults([
+  item({ videoKey: 'purge-en-2013', title: 'The Purge', rawTitle: 'The Purge', year: '2013', popularity: 80 }),
+  item({ videoKey: 'purge-pt-2013', title: 'Uma Noite de Crime', rawTitle: 'The Purge', year: '2013', popularity: 70 }),
+  item({ videoKey: 'purge-2014', title: 'The Purge: Anarchy', rawTitle: 'The Purge: Anarchy', year: '2014', popularity: 75 }),
+  item({ videoKey: 'purge-2016', title: '12 Horas para Sobreviver: O Ano da Eleição', rawTitle: 'The Purge: Election Year', year: '2016', popularity: 72 }),
+  item({ videoKey: 'purge-2018', title: 'The First Purge', rawTitle: 'The First Purge', year: '2018', popularity: 68 }),
+  item({ videoKey: 'purge-2021', title: 'The Forever Purge', rawTitle: 'The Forever Purge', year: '2021', popularity: 66 }),
+  item({ videoKey: 'outro', title: 'Outro Filme de Crime', year: '2020', popularity: 99 }),
+], 'Uma Noite de Crime');
+assert.deepEqual(purgeRanked.slice(0, 5).map((entry) => entry.title), [
+  'Uma Noite de Crime',
+  'Uma Noite de Crime: Anarquia',
+  '12 Horas para Sobreviver: O Ano da Eleição',
+  'A Primeira Noite de Crime',
+  'Uma Noite de Crime: A Fronteira',
+]);
+assert.equal(purgeRanked.filter((entry) => entry.year === '2013').length, 1, 'PT/EN mesmo filme não duplica');
+assert.ok(purgeRanked[0].posterUrl && purgeRanked[0].year === '2013');
+
+// Home Alone aparece Esqueceram de Mim e continua achável pelo original.
+const homeRanked = rankCatalogSearchResults([
+  item({ title: 'Home Alone', rawTitle: 'Home Alone', year: '1990', popularity: 90 }),
+  item({ title: 'Home Alone 2: Lost in New York', rawTitle: 'Home Alone 2: Lost in New York', year: '1992', popularity: 85 }),
+], 'Esqueceram de Mim');
+assert.equal(homeRanked[0].title, 'Esqueceram de Mim');
+assert.equal(homeRanked[1].title, 'Esqueceram de Mim 2: Perdido em Nova York');
+assert.equal(homeRanked[0].rawTitle, 'Home Alone');
+
+console.log('test-fontes-url: 7 grupos passaram');
