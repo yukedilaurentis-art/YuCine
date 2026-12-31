@@ -89,12 +89,12 @@ export default defineConfig(() => {
             },
             {
               urlPattern: /\/api\/(public\/poster|telegram\/poster|telegram\/channel-photo)\//i,
-              handler: 'StaleWhileRevalidate',
+              handler: 'CacheFirst',
               options: {
-                cacheName: 'yucine-posters-cache',
+                cacheName: 'yucine-posters-cache-v2',
                 expiration: {
-                  maxEntries: 200,
-                  maxAgeSeconds: 60 * 60 * 24 * 14,
+                  maxEntries: 600,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
                 },
                 cacheableResponse: {
                   statuses: [0, 200],

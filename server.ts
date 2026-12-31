@@ -174,7 +174,7 @@ async function bootstrap() {
       return;
     }
     res.setHeader('Content-Type', buf.contentType);
-    res.setHeader('Cache-Control', 'private, max-age=86400');
+    res.setHeader('Cache-Control', 'private, max-age=2592000, immutable');
     res.send(buf.data);
   });
 
@@ -192,7 +192,7 @@ async function bootstrap() {
       return;
     }
     res.setHeader('Content-Type', buf.contentType);
-    res.setHeader('Cache-Control', 'private, max-age=86400');
+    res.setHeader('Cache-Control', 'private, max-age=2592000, immutable');
     res.send(buf.data);
   });
 
