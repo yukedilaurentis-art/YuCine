@@ -13,6 +13,7 @@ import type {
   UserPreferences,
   UserRatingRecord,
   MediaKind,
+  SourceOpenMode,
   UserWatchList,
   VideoItem,
   VideoSourceOption,
@@ -36,7 +37,7 @@ import { episodeDisplayTitle, progressDisplayTitle, workDisplayTitle } from '../
 import { cleanWorkTitle } from '../shared/titleParser';
 import { isCodeJunkTitle, isWorkTitle } from '../shared/workFilter';
 import { franchiseSearchTerms, titleAliases } from '../shared/ptTitles';
-import { canonicalCatalogKey, catalogCardsFromLibraryItems, catalogSearchTerms, findSourceForCatalog, linkCatalogCard, linkCatalogItems, linkSourceItems, mergeSourceCards, overrideChannelsForCatalog, sameWork, sourceCardsFromLibraryItems, wrapSourceAsCatalog } from './lib/catalogLink';
+import { canonicalCatalogKey, catalogCardsFromLibraryItems, catalogSearchTerms, findSourceForCatalog, isYouTubeSourceItem, linkCatalogCard, linkCatalogItems, linkSourceItems, mergeSourceCards, overrideChannelsForCatalog, sameWork, sourceCardsFromLibraryItems, withoutYouTubeSourceItems, wrapSourceAsCatalog } from './lib/catalogLink';
 import { EpisodeEditModal } from './components/EpisodeEdit';
 import { SettingsScreen, type SettingsPage } from './components/SettingsScreen';
 import { WebSourceScreen } from './components/WebSourceScreen';
@@ -51,10 +52,7 @@ import {
   refreshMediaToken,
   requestTelegramCode,
   requestTelegramDisconnect,
-  findNativeYouTubeItems,
-  fetchYouTubeHomeMovies,
   fetchOfficialSourceBrowse,
-  searchYouTubeWorks,
   findWebSourceItems,
   importPdfSource,
   indexWebSources,
@@ -199,9 +197,26 @@ function mergeDriveEntries(previous: DriveIndexEntry[], fresh: DriveIndexEntry[]
   return [...byKey.values()];
 }
 
+// Fonte de fora é intenção escolhida: openMode quando presente, ou o
+// prefixo web_ext_ no id (sobrevive à normalização/sincronização).
+// Sem marca nenhuma = Fonte interna, que nunca vira navegador sozinha.
+function isExternalWebSource(source: WebSource): boolean {
+  return source.openMode === 'external' || source.id.startsWith('web_ext_');
+}
+
+// normalizeWebSources não guarda openMode: recoloca a intenção pelo id
+// depois de normalizar, para Fonte de fora não virar interna na tela.
+function withOpenModes(list: WebSource[]): WebSource[] {
+  return list.map((source) => ({
+    ...source,
+    openMode: isExternalWebSource(source) ? 'external' as const : 'internal' as const,
+  }));
+}
+
 function webSourcesSignature(list: WebSource[]): string {
   return list.map((source) => [
     source.id,
+    isExternalWebSource(source) ? 'external' : 'internal',
     source.title,
     (source.items || []).map((item) => `${item.videoKey}:${item.title}:${item.posterUrl}:${item.streamUrl}:${item.year}:${item.youtubeVideoId || ''}:${item.episodes?.length || 0}`).join(','),
     (source.driveIndex || []).map((entry) => `${entry.kind}:${entry.id}:${entry.title}`).join(','),
@@ -212,8 +227,17 @@ function webSourcesSignature(list: WebSource[]): string {
 function mergeWebSourceLists(...lists: WebSource[][]): WebSource[] {
   const byId = new Map<string, WebSource>();
   for (const list of lists) {
-    for (const source of normalizeWebSources(list)) {
-      const mergeKey = (() => { try { const u=new URL(source.url); return source.sourceKind === 'youtube' ? `youtube:${u.hostname}${u.pathname}${u.search}` : source.sourceKind?.startsWith('pdf') || /\.pdf$/i.test(u.pathname) ? `pdf:${u.hostname}${u.pathname}${u.search}` : `${u.hostname}${u.pathname.replace(/\/$/,'')}`; } catch { return source.id; } })();
+    for (const rawSource of list) {
+      // normalizeWebSources não guarda openMode: recoloca a intenção
+      // antes de fundir, para interna e de fora do mesmo site não
+      // virarem uma fonte só.
+      const normalized = normalizeWebSources([rawSource])[0];
+      if (!normalized) continue;
+      const source: WebSource = {
+        ...normalized,
+        openMode: isExternalWebSource(rawSource) ? 'external' : 'internal',
+      };
+      const mergeKey = (() => { try { const u=new URL(source.url); const mode = isExternalWebSource(source) ? 'external:' : 'internal:'; return source.sourceKind?.startsWith('pdf') || /\.pdf$/i.test(u.pathname) ? `${mode}pdf:${u.hostname}${u.pathname}${u.search}` : `${mode}${u.hostname}${u.pathname.replace(/\/$/,'')}`; } catch { return source.id; } })();
       const previous = byId.get(mergeKey);
       if (!previous) { byId.set(mergeKey, source); continue; }
       const driveIndex = mergeDriveEntries(previous.driveIndex || [], source.driveIndex || []);
@@ -426,10 +450,9 @@ function YuCineApp() {
   // botão para abrir de novo se o navegador segurar a nova aba.
   // Iframe permitido abre a tela do site oficial dentro do YuCine.
   const openOfficialSite = (target: OfficialSiteTarget) => {
-    if (target.mode === 'external') {
-      window.open(target.url, '_blank', 'noopener,noreferrer');
-    }
-    setOfficialSite(target);
+    // Fonte de fora sempre tenta primeiro o navegador interno; se o
+    // site bloquear frame, a própria tela oferece Abrir site.
+    setOfficialSite({ ...target, mode: 'iframe' });
   };
   const playerFullscreenRef = useRef(false);
   const officialSourceRef = useRef<OfficialSourceId | null>(null);
@@ -481,17 +504,14 @@ function YuCineApp() {
   const [playerExpanded, setPlayerExpanded] = useState(false);
   const [editingItem, setEditingItem] = useState<VideoItem | null>(null);
   // Catálogo público (filmes e séries do mundo) e item aberto dele.
-  // YouTube nativo: fileira da Home vem pronta do servidor, sem link
-  // colado. Cache local mostra na hora e atualiza em segundo plano.
-  const [youtubeHomeItems, setYoutubeHomeItems] = useState<VideoItem[]>(() => {
+  // YouTube não entra na Home: só existe dentro de Fontes. Cache da
+  // antiga fileira é apagado para não voltar em nenhuma tela.
+  useEffect(() => {
     try {
-      // v2: estado antigo/vazio da v1 não decide se a fileira existe.
       localStorage.removeItem('yucine-youtube-home-v1');
-      const cached = JSON.parse(localStorage.getItem('yucine-youtube-home-v2') || 'null');
-      return Array.isArray(cached?.items) ? sanitizeSnapshotItems(cached.items).filter(isDisplayableSourceItem) : [];
-    } catch { return []; }
-  });
-  const [youtubeHomeLoading, setYoutubeHomeLoading] = useState(true);
+      localStorage.removeItem('yucine-youtube-home-v2');
+    } catch { /* ignore */ }
+  }, []);
   const [catalogHome, setCatalogHome] = useState<CatalogHome>(() => getCachedCatalogHome() || { releases: [], news: [], movies: [], series: [], genres: [] });
   const [openCatalog, setOpenCatalog] = useState<VideoItem | null>(null);
   const [catalogSource, setCatalogSource] = useState<VideoItem | null>(null);
@@ -811,7 +831,13 @@ function YuCineApp() {
   [hiddenIds, telegramSources]);
 
   const webSourceItems = useMemo(
-    () => (prefs.webSources || []).flatMap((source) => source.items).filter(isDisplayableSourceItem),
+    // Só Fonte interna alimenta catálogo/Home/busca/detalhe. Fonte de
+    // fora é navegador e não tem itens; YouTube antigo também não entra.
+    () => withoutYouTubeSourceItems(
+      (prefs.webSources || [])
+        .filter((source) => !isExternalWebSource(source))
+        .flatMap((source) => source.items),
+    ).filter(isDisplayableSourceItem),
     [prefs.webSources]
   );
   const selectedWebSource = useMemo(
@@ -821,7 +847,10 @@ function YuCineApp() {
   const homeCombined = useMemo(() => {
     // Fontes da pessoa (Telegram/Drive/site) só para vincular e
     // assistir dentro do card do catálogo; não focam a Home.
-    return groupDuplicateVideos(stripHidden([...homeTgVideos, ...webSourceItems, ...homePublicVideos]), true);
+    return groupDuplicateVideos(
+      stripHidden(withoutYouTubeSourceItems([...homeTgVideos, ...webSourceItems, ...homePublicVideos])),
+      true,
+    );
   }, [homeTgVideos, webSourceItems, homePublicVideos, stripHidden, effectiveSeriesOverrides, autoArtNonce]);
 
   // Biblioteca vinculada: tudo do Telegram/Drive e reconhecido e entra
@@ -915,7 +944,7 @@ function YuCineApp() {
     return withoutTooShortVideos(candidates, { hideShortCatalog: true });
   }, [openCatalog, searchResults, catalogPool]);
   const linkedHomeItems = useMemo(() => {
-    const linked = linkSourceItems(homeCombined, catalogPool, effectiveSeriesOverrides);
+    const linked = linkSourceItems(homeCombined, catalogPool, effectiveSeriesOverrides, { allowYouTubeSource: false });
     const byWork = new Map<string, VideoItem>();
     for (const item of linked) {
       const key = item.catalogKey || item.seriesKey || normalizeMediaKey(item.seriesTitle || item.title, item.year);
@@ -931,79 +960,6 @@ function YuCineApp() {
     () => withoutTooShortVideos(linkedHomeItems, { requireVisibleSource: true, hideShortCatalog: true }),
     [linkedHomeItems]
   );
-  const visibleYoutubeMovies = useMemo(() => {
-    const linked = linkSourceItems(
-      youtubeHomeItems.filter((item) => item.source === 'youtube' && !item.episodeNumber),
-      catalogPool,
-      effectiveSeriesOverrides,
-    );
-    return withoutTooShortVideos(linked, { requireVisibleSource: true, hideShortCatalog: true });
-  }, [youtubeHomeItems, catalogPool, effectiveSeriesOverrides]);
-  useEffect(() => {
-    if (!user && !localGuest) {
-      setYoutubeHomeLoading(false);
-      return;
-    }
-    let alive = true;
-    let timer = 0;
-    let attempt = 0;
-    let inFlight = false;
-    let controller: AbortController | null = null;
-    const scheduleRetry = () => {
-      if (!alive) return;
-      attempt += 1;
-      const delay = Math.min(60_000, 5_000 * (2 ** Math.min(attempt - 1, 4)));
-      timer = window.setTimeout(() => { void load(); }, delay);
-    };
-    const load = async () => {
-      if (!alive || inFlight) return;
-      if (isPlaybackActive()) {
-        timer = window.setTimeout(() => { void load(); }, 5_000);
-        return;
-      }
-      inFlight = true;
-      setYoutubeHomeLoading(true);
-      controller = new AbortController();
-      try {
-        if (!auth.currentUser) await loginAsGuest().catch(() => undefined);
-        if (!alive || !auth.currentUser) {
-          scheduleRetry();
-          return;
-        }
-        const items = await fetchYouTubeHomeMovies(controller.signal);
-        if (!alive) return;
-        if (items.length) {
-          attempt = 0;
-          startTransition(() => setYoutubeHomeItems(items));
-          try {
-            localStorage.setItem('yucine-youtube-home-v2', JSON.stringify({ at: Date.now(), items }));
-          } catch { /* cache é só aceleração */ }
-          setYoutubeHomeLoading(false);
-          return;
-        }
-        // Vazio/falha parcial: a fileira continua visível carregando
-        // e tenta de novo sozinha, sem depender de fechar o app.
-        scheduleRetry();
-      } finally {
-        inFlight = false;
-      }
-    };
-    const retryWhenVisible = () => {
-      if (document.visibilityState === 'visible') void load();
-    };
-    void load();
-    document.addEventListener('visibilitychange', retryWhenVisible);
-    window.addEventListener('focus', retryWhenVisible);
-    window.addEventListener('online', retryWhenVisible);
-    return () => {
-      alive = false;
-      window.clearTimeout(timer);
-      controller?.abort();
-      document.removeEventListener('visibilitychange', retryWhenVisible);
-      window.removeEventListener('focus', retryWhenVisible);
-      window.removeEventListener('online', retryWhenVisible);
-    };
-  }, [user, localGuest]);
   const visibleCatalogHome = useMemo<CatalogHome>(() => {
     const visible = (items: VideoItem[]) => withoutTooShortVideos(items, { hideShortCatalog: true });
     return {
@@ -1132,7 +1088,10 @@ function YuCineApp() {
   // Resultado da busca é só catálogo, sem fonte dentro do card. A fonte
   // é procurada ao abrir o título e só libera o Assistir lá dentro.
   const displayedSearchResults = useMemo(
-    () => withoutTooShortVideos(searchResults.filter(isFilmOrSeriesSearchResult), { hideShortCatalog: true }),
+    () => withoutTooShortVideos(
+      withoutYouTubeSourceItems(searchResults).filter(isFilmOrSeriesSearchResult),
+      { hideShortCatalog: true },
+    ),
     [searchResults]
   );
   const homeCombinedRef = useRef<VideoItem[]>([]);
@@ -1147,7 +1106,8 @@ function YuCineApp() {
 
   const refreshWebSources = useCallback(async (force = false): Promise<boolean> => {
     await waitForPlaybackIdle();
-    const sources = webSourcesRef.current;
+    // Fonte de fora nunca é relida/varrida: só Fonte interna atualiza.
+    const sources = webSourcesRef.current.filter((source) => !isExternalWebSource(source));
     if (!sources.length) return true;
     if (!auth.currentUser) await loginAsGuest().catch(() => undefined);
     if (!auth.currentUser) return false;
@@ -1155,9 +1115,11 @@ function YuCineApp() {
     let ok = false;
     try {
       // Site: reler rapido em paralelo, mesclando sem apagar o achado.
-      const scans = await Promise.allSettled(sources.map((source) => source.sourceKind === 'pdf-file' ? Promise.resolve({ ok: false as const, error: '' }) : scanWebSource(source.url)));
-      let next = webSourcesRef.current.map((source, i) => {
-        const res = scans[i];
+      const scans = await Promise.allSettled(sources.map((source) => source.sourceKind === 'pdf-file' ? Promise.resolve({ ok: false as const, error: '' }) : scanWebSource(source.url, 'internal')));
+      let next = webSourcesRef.current.map((source) => {
+        const i = sources.findIndex((entry) => entry.id === source.id);
+        const res = i >= 0 ? scans[i] : undefined;
+        if (!res) return source;
         if (res.status !== 'fulfilled' || !res.value.ok) return source;
         ok = true;
         const fresh = res.value.source;
@@ -1165,7 +1127,7 @@ function YuCineApp() {
         const driveIndex = mergeDriveEntries(source.driveIndex || [], fresh.driveIndex || []);
         return { ...source, title: fresh.title || source.title, items, driveIndex, driveLinkCount: driveIndex.length, linkCount: driveIndex.length, driveIndexComplete: Boolean(source.driveIndexComplete || fresh.driveIndexComplete), driveIndexUpdatedAt: Date.now(), updatedAt: Date.now() };
       });
-      next = normalizeWebSources(next);
+      next = withOpenModes(normalizeWebSources(next));
       if (webSourcesSignature(next) !== webSourcesSignature(webSourcesRef.current)) {
         webSourcesRef.current = next; saveWebSourcesLocal(next);
         startTransition(() => setPrefs((prev) => ({ ...prev, webSources: next })));
@@ -1177,7 +1139,9 @@ function YuCineApp() {
       for (;;) {
         await waitForPlaybackIdle();
         const indexes = await indexWebSources(
-          webSourcesRef.current.map((x) => ({ url: x.url, driveIndex: x.driveIndex || [] })),
+          webSourcesRef.current
+            .filter((x) => !isExternalWebSource(x))
+            .map((x) => ({ url: x.url, driveIndex: x.driveIndex || [] })),
           firstIndexCall ? 6000 : 3000,
           force && firstIndexCall
         );
@@ -1192,7 +1156,7 @@ function YuCineApp() {
           const items = mergeSourceItems(source.items, upd.items || []);
           return { ...source, items, driveIndex, driveLinkCount: driveIndex.length, linkCount: driveIndex.length, driveIndexComplete: Boolean(upd.complete && upd.materializedComplete), driveIndexUpdatedAt: Date.now(), updatedAt: Date.now() };
         });
-        next = normalizeWebSources(next);
+        next = withOpenModes(normalizeWebSources(next));
         if (webSourcesSignature(next) !== webSourcesSignature(webSourcesRef.current)) {
           webSourcesRef.current = next; saveWebSourcesLocal(next);
           startTransition(() => setPrefs((prev) => ({ ...prev, webSources: next })));
@@ -1367,7 +1331,8 @@ function YuCineApp() {
     const mergeResults = (...lists: VideoItem[][]) => {
       const seen = new Set<string>();
       const out: VideoItem[] = [];
-      for (const list of lists) for (const item of list.filter(isFilmOrSeriesSearchResult)) {
+      // Busca geral nunca mostra YouTube como fonte, nem item antigo.
+      for (const list of lists) for (const item of withoutYouTubeSourceItems(list).filter(isFilmOrSeriesSearchResult)) {
         const key = item.catalogKey || item.videoKey;
         if (seen.has(key)) continue;
         const itemWords = new Set(norm(`${item.title} ${item.rawTitle || ''} ${item.posterSearchTitle || ''}`)
@@ -1396,14 +1361,13 @@ function YuCineApp() {
       setSearchResults(mergeResults(linkResults(local), linkResults(cached), localSource));
     }
     setSearchLoading(true);
-    // Fontes oficiais em paralelo com o catálogo, sem travar a busca:
-    // YouTube pela busca de obras e Dailymotion/PeerTube pela tela da
-    // fonte. Vincula ao catálogo sem duplicar; se o catálogo não tem a
-    // obra, o card oficial aparece. Só obras, sem celebridade (o
+    // Dailymotion/PeerTube em paralelo com o catálogo, sem travar a
+    // busca. YouTube NÃO entra na busca geral: só dentro de Fontes.
+    // Vincula ao catálogo sem duplicar; se o catálogo não tem a obra,
+    // o card oficial aparece. Só obras, sem celebridade (o
     // mergeResults já filtra pessoa) e falha de uma não derruba as outras.
     void (async () => {
       const settled = await Promise.allSettled([
-        searchYouTubeWorks(clean, controller.signal),
         fetchOfficialSourceBrowse({ source: 'dailymotion', query: clean, signal: controller.signal })
           .then((page) => page.items || []),
         fetchOfficialSourceBrowse({ source: 'peertube', query: clean, signal: controller.signal })
@@ -1413,9 +1377,10 @@ function YuCineApp() {
       const found = settled.flatMap((result) => result.status === 'fulfilled' ? result.value : []);
       if (!found.length) return;
       const linked = linkSourceItems(
-        groupDuplicateVideos(found, true),
+        groupDuplicateVideos(withoutYouTubeSourceItems(found), true),
         catalogPoolRef.current,
         effectiveSeriesOverridesRef.current,
+        { allowYouTubeSource: false },
       );
       startTransition(() => setSearchResults((prev) => mergeResults(prev, linked)));
     })().catch(() => undefined);
@@ -1425,7 +1390,7 @@ function YuCineApp() {
       void searchTelegramApi(clean, undefined, telegramSourcesRef.current)
         .then((items) => {
           if (searchSeqRef.current !== seq || controller.signal.aborted || !items.length) return;
-          const linked = linkSourceItems(groupDuplicateVideos(items, true), catalogPoolRef.current, effectiveSeriesOverridesRef.current);
+          const linked = linkSourceItems(groupDuplicateVideos(withoutYouTubeSourceItems(items), true), catalogPoolRef.current, effectiveSeriesOverridesRef.current, { allowYouTubeSource: false });
           startTransition(() => setSearchResults((prev) => mergeResults(linked, prev)));
         })
         .catch(() => undefined);
@@ -1631,16 +1596,24 @@ function YuCineApp() {
         // na Home ou fonte guardada de busca/favorito. Nome editado e
         // capa editada contam como identidade da obra.
         const overrides = effectiveSeriesOverridesRef.current;
+        // Card aberto explicitamente dentro da fonte YouTube (Fontes)
+        // ou favorito dela mantém o vídeo; catálogo normal nunca
+        // descobre YouTube sozinho.
+        const explicitYouTube = isYouTubeSourceItem(rawVideo.linkedSource)
+          || isYouTubeSourceItem(rawVideo);
         const linked = rawVideo.linkedSource
-          ? linkCatalogCard(rawVideo, [rawVideo.linkedSource], overrides)
+          ? linkCatalogCard(rawVideo, [rawVideo.linkedSource], overrides, { allowYouTubeSource: explicitYouTube })
           : linkCatalogItems([rawVideo], homeCombinedRef.current, overrides)[0];
         setOpenCatalog(linked);
         const cachedSource = catalogSourceByKeyRef.current.get(rawVideo.videoKey)
           || (rawVideo.catalogKey ? catalogSourceByKeyRef.current.get(rawVideo.catalogKey) : undefined);
+        const usableCached = cachedSource && !isYouTubeSourceItem(cachedSource)
+          ? cachedSource
+          : undefined;
         const local = linked.linkedSource
           // Fonte guardada de busca antiga só vale se ainda casar de
           // verdade com a obra; senão era associação errada presa no cache.
-          || (cachedSource && sameWork(linked, cachedSource, overrides) ? cachedSource : undefined)
+          || (usableCached && sameWork(linked, usableCached, overrides) ? usableCached : undefined)
           || findSourceForCatalog(linked, homeCombinedRef.current, overrides);
         setCatalogSource(local || null);
         const isSeries = (linked.catalogKind || linked.kindOverride) === 'series';
@@ -1652,21 +1625,21 @@ function YuCineApp() {
             .sort((a, b) => (a.seasonNumber || 1) - (b.seasonNumber || 1) || (a.episodeNumber || 0) - (b.episodeNumber || 0));
           const target = isSeries ? episodes[0] : (local.episodes?.[0] || local);
           if (target) {
-            setOpenCatalog(linkCatalogCard(linked, [local], overrides));
+            setOpenCatalog(linkCatalogCard(linked, [local], overrides, { allowYouTubeSource: explicitYouTube }));
             await playDirect(target, isSeries ? episodes : queue, startAt, expand);
             return;
           }
         }
         if (local && !isSeries) {
-          setOpenCatalog(linkCatalogCard(linked, [local], overrides));
-          // Mesmo com fonte conhecida, o YouTube interno procura sozinho:
-          // achando o filme completo, a fonte mostrada vira YouTube.
+          setOpenCatalog(linkCatalogCard(linked, [local], overrides, { allowYouTubeSource: explicitYouTube }));
         }
-        const webSources = webSourcesRef.current;
+        // Só Fonte interna procura a obra; Fonte de fora é navegador e
+        // YouTube não é procurado no detalhe do catálogo normal.
+        const webSources = webSourcesRef.current.filter((source) => !isExternalWebSource(source));
         const canTelegram = telegramStatus.connected && user && !user.isAnonymous;
         {
-          // YouTube é fonte interna: procura sempre ao abrir, sem link
-          // colado e sem depender de Telegram/site adicionado.
+          // Abrir a obra procura nas fontes da pessoa (Telegram e
+          // Fonte interna de site/PDF/Drive), nunca no YouTube.
           catalogFindAbortRef.current?.abort();
           const findController = new AbortController();
           catalogFindAbortRef.current = findController;
@@ -1680,7 +1653,7 @@ function YuCineApp() {
             const terms = [...new Set([...baseTerms, ...translated.filter(Boolean)])];
             const overrideChannels = overrideChannelsForCatalog(linked, overrides)
               .filter((entry) => !hiddenIdsRef.current.has(entry.channelId));
-            const [searched, channelItems, webResult, youtubeFound] = await Promise.all([
+            const [searched, channelItems, webResult] = await Promise.all([
               canTelegram
                 ? Promise.all(terms.map((term) =>
                   searchTelegramApi(term, undefined, telegramSourcesRef.current, false, true).catch(() => [] as VideoItem[])))
@@ -1704,16 +1677,6 @@ function YuCineApp() {
                 if (!auth.currentUser) return { items: [] as VideoItem[], driveIndexes: [] };
                 return findWebSourceItems(webSources.map((source) => ({ url: source.url, driveIndex: source.driveIndex || [] })), terms, findController.signal);
               })(),
-              (async () => {
-                if (!auth.currentUser) await loginAsGuest().catch(() => undefined);
-                if (!auth.currentUser) return [] as VideoItem[];
-                return findNativeYouTubeItems(
-                  terms,
-                  linked.year || '',
-                  isSeries ? 'series' : 'movie',
-                  findController.signal,
-                );
-              })(),
             ]);
             const webFound = webResult.items;
             if (webFound.length || webResult.driveIndexes.length) {
@@ -1732,7 +1695,7 @@ function YuCineApp() {
                   driveIndexUpdatedAt: Date.now(), updatedAt: Date.now(),
                 };
               });
-              const cleanNextSources = normalizeWebSources(nextSources);
+              const cleanNextSources = withOpenModes(normalizeWebSources(nextSources));
               webSourcesRef.current = cleanNextSources;
               saveWebSourcesLocal(cleanNextSources);
               setPrefs((prev) => ({ ...prev, webSources: cleanNextSources }));
@@ -1741,7 +1704,7 @@ function YuCineApp() {
               }
             }
             const found = groupDuplicateVideos(
-              [...searched.flat(), ...channelItems.flat(), ...webFound]
+              withoutYouTubeSourceItems([...searched.flat(), ...channelItems.flat(), ...webFound])
                 .filter((v) => !hiddenIdsRef.current.has(v.channelId))
                 .filter((v) => (v.source !== 'telegram' && v.source !== 'drive')
                   || sourceKindEnabled(kindOfItem(v), telegramSourcesRef.current)),
@@ -1750,25 +1713,18 @@ function YuCineApp() {
             // Só entra fonte que realmente casa com a obra. Nada de pegar
             // o primeiro item de site/Drive: era isso que trazia um monte
             // de coisa aleatória para dentro do card.
-            const otherSource = findSourceForCatalog(linked, found, overrides) || local;
-            const youtubeSource = findSourceForCatalog(
-              linked,
-              groupDuplicateVideos(youtubeFound, true),
-              overrides,
-            );
-            const episodeCount = (source: VideoItem | null | undefined) =>
-              withoutTooShortVideos(source?.episodes?.length ? source.episodes : source ? [source] : []).length;
-            const source = youtubeSource && (
-              !isSeries
-              || !otherSource
-              || episodeCount(youtubeSource) > episodeCount(otherSource)
-            ) ? youtubeSource : otherSource;
+            const foundSource = findSourceForCatalog(linked, found, overrides);
+            // Card explícito do YouTube mantém o vídeo dele; nos
+            // outros casos vale a fonte achada ou a já conhecida.
+            const source = explicitYouTube && local
+              ? local
+              : foundSource || local;
             setCatalogSource(source);
             if (source) {
               catalogSourceByKeyRef.current.set(linked.videoKey, source);
               if (linked.catalogKey) catalogSourceByKeyRef.current.set(linked.catalogKey, source);
               setOpenCatalog((prev) => prev && prev.videoKey === linked.videoKey
-                ? linkCatalogCard(prev, [source], overrides)
+                ? linkCatalogCard(prev, [source], overrides, { allowYouTubeSource: explicitYouTube })
                 : prev);
               // Assistir sem fonte conhecida: achou na busca, toca logo
               // o primeiro episódio/filme da fonte, sem trailer.
@@ -2346,29 +2302,53 @@ function YuCineApp() {
     }
   };
 
-  const handleAddWebSource = async (url: string) => {
+  // Intenção escolhida ao adicionar: internal (padrão) lê o catálogo
+  // no servidor e, se não carregar, continua interna procurando de
+  // novo, nunca vira navegador. external (Fonte de fora) não é
+  // varrida e abre sempre no navegador.
+  const handleAddWebSource = async (url: string, intent: SourceOpenMode = 'internal') => {
     const cleanUrl = /^https?:\/\//i.test(url.trim()) ? url.trim() : `https://${url.trim()}`;
     await ensureSourceAuth();
-    const res = await scanWebSource(cleanUrl).catch(() => null);
+    const res = await scanWebSource(cleanUrl, intent).catch(() => null);
     let source = res?.ok ? normalizeWebSources([res.source])[0] : undefined;
+    if (source) source = { ...source, openMode: intent };
     if (!source) {
       let host = cleanUrl;
       try { host = new URL(cleanUrl).hostname; } catch { /* mantém o texto digitado */ }
+      const baseId = `web_${host.replace(/[^a-z0-9]+/gi, '_').toLowerCase()}`;
       source = normalizeWebSources([{
-        id: `web_${host.replace(/[^a-z0-9]+/gi, '_').toLowerCase()}`,
+        id: intent === 'external' ? baseId.replace(/^web_/, 'web_ext_') : baseId,
         url: cleanUrl,
         host,
         title: host,
         addedAt: Date.now(),
         items: [],
       }])[0];
+      if (source) source = { ...source, openMode: intent };
     }
     if (!source) return { ok: true };
     const next = mergeWebSourceLists(prefs.webSources || [], [source]);
     await handleUpdatePrefs({ webSources: next });
     webSourcesRef.current = next;
-    void refreshAllSources(true);
+    if (intent === 'internal') void refreshAllSources(true);
     return { ok: true };
+  };
+
+  // Abrir fonte da pessoa: interna abre o catálogo dela no YuCine;
+  // Fonte de fora abre sempre no navegador (navegador interno, com
+  // Abrir fora se o site bloquear frame). Navegador interno só existe
+  // para Fonte de fora escolhida e sites oficiais gratuitos.
+  const handleOpenWebSource = (source: WebSource) => {
+    if (isExternalWebSource(source)) {
+      setOfficialSite({
+        title: source.title || source.host,
+        url: source.url,
+        subtitle: 'Fonte de fora · navegador',
+        mode: 'iframe',
+      });
+      return;
+    }
+    setSelectedWebSourceId(source.id);
   };
 
   const handleImportPdf = async (
@@ -2426,12 +2406,14 @@ function YuCineApp() {
   };
 
   const handleRefreshWebSource = async (source: WebSource) => {
+    // Fonte de fora não atualiza catálogo: é só navegador.
+    if (isExternalWebSource(source)) return { ok: true };
     await ensureSourceAuth();
     if (source.sourceKind === 'pdf-file') {
       await refreshAllSources(true);
       return { ok: true };
     }
-    const res = await scanWebSource(source.url).catch(() => null);
+    const res = await scanWebSource(source.url, 'internal').catch(() => null);
     if (!res?.ok) return { ok: true };
     const fresh = normalizeWebSources([{
       ...res.source,
@@ -2443,7 +2425,8 @@ function YuCineApp() {
       driveIndexComplete: Boolean(source.driveIndexComplete || res.source.driveIndexComplete),
     }])[0];
     if (!fresh) return { ok: true };
-    const next = (prefs.webSources || []).map((item) => item.id === source.id ? fresh : item);
+    const next = (prefs.webSources || []).map((item) =>
+      item.id === source.id ? { ...fresh, openMode: 'internal' as const } : item);
     await handleUpdatePrefs({ webSources: next });
     webSourcesRef.current = next;
     // Atualizar = como acabou de colocar: revarre site e Drive inteiro.
@@ -2665,8 +2648,8 @@ function YuCineApp() {
           catalogPopularMovies={visibleCatalogHome.popularMovies || visibleCatalogHome.movies}
           catalogPopularSeries={visibleCatalogHome.popularSeries || visibleCatalogHome.series}
           catalogNewEpisodes={visibleCatalogHome.newEpisodes || []}
-          youtubeMovies={visibleYoutubeMovies}
-          youtubeLoading={youtubeHomeLoading}
+          youtubeMovies={[]}
+          youtubeLoading={false}
           loading={catalogLoading || telegramLoading}
           onPlay={(v, q, s) => void handlePlayVideo(v, q, s)}
           onToggleFavorite={(v) => void handleToggleFavorite(v)}
@@ -2707,7 +2690,7 @@ function YuCineApp() {
           telegramStatus={telegramStatus}
           isGuest={isGuestUser}
           channels={visibleChannels}
-          webSources={prefs.webSources || []}
+          webSources={withOpenModes(prefs.webSources || [])}
           catalogItems={catalogPool}
           driveIndexingIds={driveIndexingIds}
           sourcesRefreshing={sourcesRefreshing}
@@ -2716,7 +2699,7 @@ function YuCineApp() {
           onOpenOfficialSource={(source) => setOfficialSourceId(source)}
           onOpenOfficialSite={openOfficialSite}
           onOpenTelegram={() => { setSettingsPage('telegram'); setSettingsOpen('telegram'); }}
-          onOpenWebSource={(source) => setSelectedWebSourceId(source.id)}
+          onOpenWebSource={handleOpenWebSource}
           onOpenChannel={(channel) => {
             setSelectedChannel(channel);
             setActiveTab('channels');
@@ -2919,7 +2902,7 @@ function YuCineApp() {
             }
           }}
           channels={visibleChannels}
-          webSources={prefs.webSources || []}
+          webSources={withOpenModes(prefs.webSources || [])}
           driveIndexingIds={driveIndexingIds}
           sourcesRefreshing={sourcesRefreshing}
           sourcesUpdatedAt={sourcesUpdatedAt}
@@ -2933,7 +2916,7 @@ function YuCineApp() {
             setSelectedChannel(channel);
             setActiveTab('channels');
           }}
-          onOpenWebSource={(source) => setSelectedWebSourceId(source.id)}
+          onOpenWebSource={handleOpenWebSource}
           onOpenOfficialSource={(source) => setOfficialSourceId(source)}
           onOpenOfficialSite={openOfficialSite}
           onPlaySourceItem={(video, queue) => void handlePlayVideo(video, queue)}
@@ -2941,7 +2924,7 @@ function YuCineApp() {
         />
       )}
 
-      {selectedWebSource && (
+      {selectedWebSource && !isExternalWebSource(selectedWebSource) && (
         <WebSourceScreen
           source={selectedWebSource}
           indexing={driveIndexingIds.has(selectedWebSource.id) || sourcesRefreshing}
@@ -2949,7 +2932,6 @@ function YuCineApp() {
           seriesOverrides={effectiveSeriesOverrides}
           onBack={() => setSelectedWebSourceId('')}
           onPlay={(video, queue) => void handlePlayVideo(video, queue)}
-          onOpenSite={openOfficialSite}
         />
       )}
 

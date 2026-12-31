@@ -294,6 +294,14 @@
   .mb-nav-safe {
     bottom: max(12px, env(safe-area-inset-bottom, 12px));
   }
+
+  /* Navegador interno aberto: a navegação do app some por completo. */
+  body.yc-internal-browser-open .yc-bottom-nav {
+    display: none !important;
+  }
+  body.yc-internal-browser-open {
+    overscroll-behavior: none;
+  }
 }
 
 .no-scrollbar::-webkit-scrollbar {
