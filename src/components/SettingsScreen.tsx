@@ -28,7 +28,9 @@ import type {
   UserRatingRecord,
   UserWatchList,
   HiddenChannel,
+  TelegramSourcePrefs,
 } from '../../shared/types';
+import { DEFAULT_TELEGRAM_SOURCES } from '../../shared/types';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { ACCENT_COLORS } from '../../shared/types';
 
@@ -423,6 +425,45 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   </div>
                   <ChevronRight className="h-4.5 w-4.5 yc-muted shrink-0" />
                 </button>
+              )}
+              {!isGuest && telegramStatus.connected && (
+                <>
+                  {(
+                    [
+                      { key: 'channels', label: 'Canais' },
+                      { key: 'groups', label: 'Grupos' },
+                      { key: 'saved', label: 'Mensagens salvas' },
+                    ] as Array<{ key: keyof TelegramSourcePrefs; label: string }>
+                  ).map(({ key, label }) => {
+                    const sources = prefs.telegramSources || DEFAULT_TELEGRAM_SOURCES;
+                    const active = Boolean(sources[key]);
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        role="switch"
+                        aria-checked={active}
+                        aria-label={label}
+                        onClick={() =>
+                          onUpdatePrefs({ telegramSources: { ...sources, [key]: !active } })
+                        }
+                        className="flex w-full items-center justify-between px-4 py-4 text-left hover:bg-white/[0.04] transition"
+                      >
+                        <span className="text-[14.5px] font-medium text-[var(--yc-text)]">{label}</span>
+                        <span
+                          className="flex h-7 w-12 shrink-0 items-center rounded-full p-1 transition"
+                          style={
+                            active
+                              ? { background: 'rgb(var(--yc-accent-rgb))', justifyContent: 'flex-end' }
+                              : { background: 'rgba(255,255,255,0.15)', justifyContent: 'flex-start' }
+                          }
+                        >
+                          <span className="h-5 w-5 rounded-full bg-white shadow" />
+                        </span>
+                      </button>
+                    );
+                  })}
+                </>
               )}
             </div>
 

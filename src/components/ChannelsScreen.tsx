@@ -103,7 +103,7 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
               {selectedChannel.title}
             </h1>
           </div>
-          {onHideChannel && (
+          {onHideChannel && selectedChannel.kind !== 'saved' && (
             <button type="button" onClick={() => onHideChannel(selectedChannel)} className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full yc-surface px-3.5 text-[12.5px] font-medium text-[var(--yc-text)]">
               <EyeOff className="h-4 w-4" /> Ocultar canal
             </button>
@@ -197,7 +197,7 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
             {channels.map((ch) => (
               <div key={ch.id} className="relative">
-              {onHideChannel && <button type="button" aria-label={`Ocultar ${ch.title}`} title="Ocultar canal" onClick={() => onHideChannel(ch)} className="absolute right-2 top-2 z-10 flex h-8 w-8 items-center justify-center rounded-full yc-surface text-[var(--yc-text)]"><EyeOff className="h-4 w-4" /></button>}
+              {onHideChannel && ch.kind !== 'saved' && <button type="button" aria-label={`Ocultar ${ch.title}`} title="Ocultar canal" onClick={() => onHideChannel(ch)} className="absolute right-2 top-2 z-10 flex h-8 w-8 items-center justify-center rounded-full yc-surface text-[var(--yc-text)]"><EyeOff className="h-4 w-4" /></button>}
               <button
                 type="button"
                 onClick={() => onSelectChannel(ch)}
