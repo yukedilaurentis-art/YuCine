@@ -1114,19 +1114,41 @@ function YuCineApp() {
       ].join(' '));
       return normWords.every((w) => hay.includes(w));
     });
+    // Resultado do catálogo já entra vinculado com as fontes carregadas
+    // (Telegram/Drive/PDF/site) pelo nome PT/EN e ano: tocar reconhece
+    // a fonte, sem card novo duplicado da fonte ao lado do catálogo.
+    const linkResults = (items: VideoItem[]) => linkCatalogItems(
+      items, homeCombinedRef.current, effectiveSeriesOverridesRef.current);
     const mergeResults = (...lists: VideoItem[][]) => {
       const seen = new Set<string>();
       const out: VideoItem[] = [];
       for (const list of lists) for (const item of list) {
         const key = item.catalogKey || item.videoKey;
         if (seen.has(key)) continue;
+        const itemWords = new Set(norm(`${item.title} ${item.rawTitle || ''} ${item.posterSearchTitle || ''}`)
+          .split(/[^a-z0-9]+/).filter((w) => w.length >= 3));
+        const sameIndex = out.findIndex((existing) => {
+          const sharesWord = norm(`${existing.title} ${existing.rawTitle || ''} ${existing.posterSearchTitle || ''}`)
+            .split(/[^a-z0-9]+/).some((w) => w.length >= 3 && itemWords.has(w));
+          return sharesWord && sameWork(existing, item, effectiveSeriesOverridesRef.current);
+        });
+        if (sameIndex >= 0) {
+          const existing = out[sameIndex];
+          const existingSourceOnly = existing.videoKey.includes('_fonte_');
+          const itemSourceOnly = item.videoKey.includes('_fonte_');
+          // Catálogo com fonte dentro ganha do card só-da-fonte.
+          if (existingSourceOnly && !itemSourceOnly) out[sameIndex] = item;
+          else if (!existing.hasSource && item.hasSource && !itemSourceOnly) out[sameIndex] = item;
+          seen.add(key);
+          continue;
+        }
         seen.add(key);
         out.push(item);
       }
       return out;
     };
     if (cached.length || local.length || localSource.length) {
-      setSearchResults(mergeResults(localSource, local, cached));
+      setSearchResults(mergeResults(linkResults(local), linkResults(cached), localSource));
     }
     setSearchLoading(true);
     // Midia dos canais entra na busca tambem, sem esperar o catalogo.
@@ -1145,12 +1167,12 @@ function YuCineApp() {
         signal: controller.signal,
         onPartial: (items) => {
           if (searchSeqRef.current === seq && !controller.signal.aborted) {
-            setSearchResults((prev) => mergeResults(prev.filter((i) => i.source !== 'catalog'), items, prev));
+            setSearchResults((prev) => mergeResults(linkResults(items), prev));
           }
         },
       });
       if (searchSeqRef.current === seq && !controller.signal.aborted) {
-        setSearchResults((prev) => mergeResults(prev.filter((i) => i.source !== 'catalog'), results, prev));
+        setSearchResults((prev) => mergeResults(linkResults(results), prev));
       }
     } finally {
       if (searchSeqRef.current === seq) setSearchLoading(false);
