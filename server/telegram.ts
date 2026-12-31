@@ -1,12 +1,13 @@
 import bigInt from 'big-integer';
-import { spawn } from 'child_process';
+import { streamFfmpegWithRetry } from './ffmpegRetry.js';
 import type { Request, Response } from 'express';
 import { Api, TelegramClient } from 'telegram';
 import { StringSession } from 'telegram/sessions/index.js';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import { parseCleanMediaTitle } from '../shared/titleParser.js';
+import { cleanWorkTitle, parseCleanMediaTitle } from '../shared/titleParser.js';
+import { mimeForExtension, needsTranscodeForIphone, playbackExtension } from '../shared/playbackFormat.js';
 import type { ChannelItem, TelegramSourceKind, TelegramSourcePrefs, TelegramStatus, VideoItem } from '../shared/types.js';
 import { DEFAULT_TELEGRAM_SOURCES } from '../shared/types.js';
 import { issueInternalStreamToken } from './auth.js';
@@ -604,7 +605,13 @@ function extractVideoMeta(
 
   const rawCaption = (msg.message || '').trim();
   const firstLine = rawCaption.split(/\r?\n/)[0]?.trim() || '';
-  const rawBase = firstLine.length >= 2 ? firstLine : fileName;
+  // Legenda aleatória não vira nome se o arquivo tem nome real, e
+  // arquivo aleatório não vira nome se a legenda tem nome real.
+  const captionClean = cleanWorkTitle(firstLine);
+  const fileClean = cleanWorkTitle(fileName);
+  const rawBase = isWorkTitle(captionClean) ? firstLine
+    : isWorkTitle(fileClean) ? fileName
+    : firstLine.length >= 2 ? firstLine : fileName;
   const parsed = parseCleanMediaTitle(rawBase, `${rawCaption} ${fileName}`);
 
   const lines = rawCaption.split(/\r?\n/);
@@ -620,12 +627,7 @@ function extractVideoMeta(
   const encodedToken = encodeURIComponent(mediaToken);
   const posterMsgId = pairedPosterMsgId || msg.id; // sempre tenta a miniatura do proprio video
 
-  const needsRemuxContainer =
-    /\.(mkv|avi|flv|wmv|ts|m2ts|mts|mpg|mpeg|ogv|3gp|3gpp|asf|divx|vob|rm|rmvb|f4v)$/i.test(fileName) ||
-    mime.includes('matroska') ||
-    mime.includes('msvideo') ||
-    mime.includes('x-flv') ||
-    mime.includes('x-ms-wmv');
+  const needsRemuxContainer = needsTranscodeForIphone({ mimeType: mime, fileName });
 
   const streamEndpoint = needsRemuxContainer ? 'transcode' : 'stream';
   const novelinhaChannelHint = /\b(novelinha|novela|dorama|drama|k-?drama|c-?drama|micro\s*drama|mini\s*s[eé]rie)\b/i.test(
@@ -650,8 +652,12 @@ function extractVideoMeta(
   return {
     videoKey: safeKey,
     source: 'telegram',
-    title: parsed.displayTitle,
+    title: isWorkTitle(parsed.displayTitle) ? parsed.displayTitle
+      : isWorkTitle(captionClean) ? captionClean
+      : isWorkTitle(fileClean) ? fileClean
+      : parsed.episodeNumber ? 'Série' : 'Filme',
     rawTitle: rawBase,
+    posterSearchTitle: isWorkTitle(parsed.displayTitle) ? parsed.displayTitle : captionClean || fileClean,
     description,
     channelId,
     channelName,
@@ -662,7 +668,7 @@ function extractVideoMeta(
     sizeBytes,
     year: parsed.year,
     date: msg.date || 0,
-    mimeType: mime || 'video/mp4',
+    mimeType: playbackExtension(fileName) ? mimeForExtension(playbackExtension(fileName)) : (mime || 'video/mp4'),
     messageId: msg.id,
     telegramKind,
     audioType: parsed.audioType,
@@ -1257,19 +1263,11 @@ export async function searchTelegramVideos(
 }
 
 function normalizePlayableMime(rawMime: string, fileName = ''): string {
+  const ext = playbackExtension(fileName);
+  if (ext) return mimeForExtension(ext);
   const lower = (rawMime || '').split(';')[0].trim().toLowerCase();
-  const ext = fileName.toLowerCase();
-  if (lower === 'video/webm' || ext.endsWith('.webm')) return 'video/webm';
-  if (lower === 'video/x-matroska' || ext.endsWith('.mkv')) return 'video/webm';
-  if (
-    !lower ||
-    lower === 'application/octet-stream' ||
-    lower === 'video/x-m4v' ||
-    lower === 'video/quicktime'
-  ) {
-    return 'video/mp4';
-  }
-  return lower.startsWith('video/') ? lower : 'video/mp4';
+  if (lower.startsWith('video/') || lower.includes('dash+xml') || lower.includes('realmedia')) return lower;
+  return 'video/mp4';
 }
 
 async function fetchTelegramVideoLocation(
@@ -1313,12 +1311,12 @@ async function fetchTelegramVideoLocation(
   return entry;
 }
 
-const CHUNK_TIMEOUT_MS = 30000;
+const CHUNK_TIMEOUT_MS = 12000;
 // Janela grande por requisicao: antes 1 MB forcava dezenas de idas e
 // voltas (cada uma reabria o download no Telegram) e o video travava
 // carregando mesmo sendo curto.
 const PART_BYTES = 256 * 1024; // primeiro trecho chega antes (maximo do upload.getFile e 512 KB)
-const PARALLEL_PARTS = 8; // partes baixadas ao mesmo tempo, escritas em ordem
+const PARALLEL_PARTS = 4; // 8 ao mesmo tempo estourava timeout/flood e truncava o stream
 const HEAD_CACHE_PARTS = 16; // inicio do video (4 MB) guardado em memoria
 const HEAD_CACHE_MAX_VIDEOS = 32;
 const partInFlight = new Map<string, Promise<Buffer>>();
@@ -1410,8 +1408,8 @@ export async function streamTelegramVideo(
     req.socket?.setNoDelay?.(true);
 
     const rawMime = (locInfo.mimeType || '').toLowerCase();
-    const contentType = rawMime.includes('webm') ? 'video/webm'
-      : rawMime.includes('quicktime') ? 'video/quicktime'
+    const contentType = rawMime.startsWith('video/') || rawMime.includes('realmedia')
+      ? rawMime
       : 'video/mp4';
     const sendHeaders = () => {
       if (res.headersSent) return;
@@ -1431,8 +1429,164 @@ export async function streamTelegramVideo(
     }
 
     const cacheKey = `${uid}:${channelId}:${messageId}`;
-    let refreshedRef = false;
-    let reconnectedOnce = false;
+    const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+    let cdnRedirect: Api.upload.FileCdnRedirect | null = null;
+    let cdnDisabled = false;
+    const cdnHashes = new Map<string, Api.FileHash>();
+    let refreshPromise: Promise<boolean> | null = null;
+    let reconnectPromise: Promise<boolean> | null = null;
+    let lastReconnectAt = 0;
+
+    const rememberCdnHashes = (hashes: Api.TypeFileHash[] | undefined) => {
+      for (const hash of hashes || []) {
+        if (hash instanceof Api.FileHash) {
+          cdnHashes.set(`${hash.offset.toString()}:${hash.limit}`, hash);
+        }
+      }
+    };
+    const refreshLocation = async (): Promise<boolean> => {
+      if (!refreshPromise) {
+        refreshPromise = fetchTelegramVideoLocation(entry.client, uid, channelId, messageId, true)
+          .then((refreshed) => {
+            if (!refreshed) return false;
+            locInfo = refreshed;
+            return true;
+          })
+          .catch(() => false)
+          .finally(() => { refreshPromise = null; });
+      }
+      return refreshPromise;
+    };
+    const reconnectClient = async (): Promise<boolean> => {
+      if (Date.now() - lastReconnectAt < 5000) return true;
+      if (!reconnectPromise) {
+        reconnectPromise = entry.client.connect()
+          .then(() => true)
+          .catch(() => false)
+          .finally(() => {
+            lastReconnectAt = Date.now();
+            reconnectPromise = null;
+          });
+      }
+      return reconnectPromise;
+    };
+    const decryptCdnPart = (
+      redirect: Api.upload.FileCdnRedirect,
+      offset: number,
+      encrypted: Buffer
+    ): Buffer => {
+      const iv = Buffer.from(redirect.encryptionIv);
+      iv.writeUInt32BE(Math.floor(offset / 16) >>> 0, iv.length - 4);
+      const decipher = crypto.createDecipheriv('aes-256-ctr', Buffer.from(redirect.encryptionKey), iv);
+      return Buffer.concat([decipher.update(encrypted), decipher.final()]);
+    };
+    const verifyCdnPart = async (
+      redirect: Api.upload.FileCdnRedirect,
+      offset: number,
+      plain: Buffer
+    ): Promise<boolean> => {
+      const covering = () => Array.from(cdnHashes.values())
+        .map((hash) => ({ hash, start: Number(hash.offset.toString()) }))
+        .filter(({ hash, start: hashStart }) => hashStart >= offset && hashStart + hash.limit <= offset + plain.length)
+        .sort((a, b) => a.start - b.start);
+      let entries = covering();
+      if (!entries.length) {
+        const hashes = await fetchPartWithTimeout(
+          entry.client.invoke(
+            new Api.upload.GetCdnFileHashes({
+              fileToken: redirect.fileToken,
+              offset: bigInt(offset),
+            }),
+            locInfo!.dcId
+          ),
+          CHUNK_TIMEOUT_MS
+        );
+        rememberCdnHashes(hashes);
+        entries = covering();
+      }
+      if (!entries.length) return false;
+      let cursor = offset;
+      for (const { hash, start: hashStart } of entries) {
+        if (hashStart > cursor) return false;
+        if (hashStart + hash.limit <= cursor) continue;
+        const slice = plain.subarray(hashStart - offset, hashStart - offset + hash.limit);
+        const digest = crypto.createHash('sha256').update(slice).digest();
+        if (!digest.equals(Buffer.from(hash.hash))) return false;
+        cursor = hashStart + hash.limit;
+        if (cursor >= offset + plain.length) return true;
+      }
+      return cursor >= offset + plain.length;
+    };
+    const fetchCdnPart = async (
+      redirect: Api.upload.FileCdnRedirect,
+      partIndex: number
+    ): Promise<Buffer> => {
+      const offset = partIndex * PART_BYTES;
+      for (let reuploadAttempt = 0; reuploadAttempt < 2; reuploadAttempt++) {
+        const result = await fetchPartWithTimeout(
+          entry.client.invoke(
+            new Api.upload.GetCdnFile({
+              fileToken: redirect.fileToken,
+              offset: bigInt(offset),
+              limit: PART_BYTES,
+            }),
+            redirect.dcId
+          ),
+          CHUNK_TIMEOUT_MS
+        );
+        if (result instanceof Api.upload.CdnFileReuploadNeeded) {
+          const hashes = await fetchPartWithTimeout(
+            entry.client.invoke(
+              new Api.upload.ReuploadCdnFile({
+                fileToken: redirect.fileToken,
+                requestToken: result.requestToken,
+              }),
+              locInfo!.dcId
+            ),
+            CHUNK_TIMEOUT_MS
+          );
+          rememberCdnHashes(hashes);
+          continue;
+        }
+        if (!(result instanceof Api.upload.CdnFile)) throw new Error('CDN_BAD_RESPONSE');
+        const encrypted = Buffer.isBuffer(result.bytes) ? result.bytes : Buffer.from(result.bytes);
+        const plain = decryptCdnPart(redirect, offset, encrypted);
+        if (!(await verifyCdnPart(redirect, offset, plain))) {
+          throw new Error('CDN_HASH_UNVERIFIED');
+        }
+        return plain;
+      }
+      throw new Error('CDN_REUPLOAD_FAILED');
+    };
+    const fetchMasterPart = async (
+      partIndex: number,
+      cdnSupported: boolean
+    ): Promise<Buffer> => {
+      const location = new Api.InputDocumentFileLocation({
+        id: locInfo!.doc.id,
+        accessHash: locInfo!.doc.accessHash,
+        fileReference: locInfo!.doc.fileReference,
+        thumbSize: '',
+      });
+      const result = await fetchPartWithTimeout(
+        entry.client.invoke(
+          new Api.upload.GetFile({
+            cdnSupported,
+            location,
+            offset: bigInt(partIndex * PART_BYTES),
+            limit: PART_BYTES,
+          }),
+          locInfo!.dcId
+        ),
+        CHUNK_TIMEOUT_MS
+      );
+      if (result instanceof Api.upload.FileCdnRedirect) {
+        cdnRedirect = result;
+        rememberCdnHashes(result.fileHashes);
+        return fetchCdnPart(result, partIndex);
+      }
+      return Buffer.isBuffer(result.bytes) ? result.bytes : Buffer.from(result.bytes);
+    };
 
     const fetchPart = async (partIndex: number): Promise<Buffer> => {
       const cached = headPartCache.get(cacheKey)?.get(partIndex);
@@ -1447,59 +1601,61 @@ export async function streamTelegramVideo(
       return promise;
     };
     const fetchPartFresh = async (partIndex: number): Promise<Buffer> => {
-      for (let attempt = 0; attempt < 3; attempt++) {
+      const expected = Math.min(PART_BYTES, totalSize - partIndex * PART_BYTES);
+      let lastError: unknown = null;
+      for (let attempt = 0; attempt < 5; attempt++) {
         try {
-          const location = new Api.InputDocumentFileLocation({
-            id: locInfo!.doc.id,
-            accessHash: locInfo!.doc.accessHash,
-            fileReference: locInfo!.doc.fileReference,
-            thumbSize: '',
-          });
-          const result = await fetchPartWithTimeout(
-            entry.client.invoke(
-              new Api.upload.GetFile({
-                location,
-                offset: bigInt(partIndex * PART_BYTES),
-                limit: PART_BYTES,
-              }),
-              locInfo!.dcId
-            ),
-            CHUNK_TIMEOUT_MS
-          );
-          if (result instanceof Api.upload.FileCdnRedirect) {
-            throw new Error('CDN_REDIRECT');
-          }
-          const buf = Buffer.isBuffer(result.bytes) ? result.bytes : Buffer.from(result.bytes);
-          if (!buf.length && partIndex * PART_BYTES < totalSize) throw new Error('EMPTY_PART');
-          cacheHeadPart(cacheKey, partIndex, buf);
-          return buf;
-        } catch (err: unknown) {
-          const rpc = err as { errorMessage?: string; message?: string };
-          const errMsg = rpc?.errorMessage || rpc?.message || '';
-          if (!refreshedRef && (errMsg.includes('FILE_REFERENCE') || errMsg.includes('FILEREF'))) {
-            refreshedRef = true;
-            const refreshed = await fetchTelegramVideoLocation(entry.client, uid, channelId, messageId, true);
-            if (refreshed) {
-              locInfo = refreshed;
-              continue;
+          let buf: Buffer;
+          if (cdnRedirect && !cdnDisabled) {
+            try {
+              buf = await fetchCdnPart(cdnRedirect, partIndex);
+            } catch {
+              // CDN recusou/token venceu/hash não conferiu: volta ao
+              // DC principal no mesmo trecho, sem erro para o player.
+              cdnDisabled = true;
+              cdnRedirect = null;
+              buf = await fetchMasterPart(partIndex, false);
+            }
+          } else {
+            try {
+              buf = await fetchMasterPart(partIndex, !cdnDisabled);
+            } catch (err) {
+              if (!cdnRedirect || cdnDisabled) throw err;
+              cdnDisabled = true;
+              cdnRedirect = null;
+              buf = await fetchMasterPart(partIndex, false);
             }
           }
-          if (
-            !reconnectedOnce &&
-            (errMsg.includes('CONNECTION_NOT_INITED') ||
-              errMsg.includes('disconnected') ||
-              errMsg.includes('Not connected') ||
-              errMsg === 'CHUNK_TIMEOUT' ||
-              errMsg === 'TIMEOUT')
+          if (buf.length < expected) throw new Error('SHORT_PART');
+          const part = buf.subarray(0, expected);
+          cacheHeadPart(cacheKey, partIndex, part);
+          return part;
+        } catch (err: unknown) {
+          lastError = err;
+          const rpc = err as { errorMessage?: string; message?: string; seconds?: number };
+          const errMsg = rpc?.errorMessage || rpc?.message || '';
+          if (attempt >= 4) break;
+          if (errMsg.includes('FILE_REFERENCE') || errMsg.includes('FILEREF')) {
+            await refreshLocation();
+          } else if (
+            errMsg.includes('CONNECTION_NOT_INITED') ||
+            errMsg.includes('disconnected') ||
+            errMsg.includes('Not connected') ||
+            errMsg === 'CHUNK_TIMEOUT' ||
+            errMsg === 'TIMEOUT'
           ) {
-            reconnectedOnce = true;
-            await entry.client.connect().catch(() => undefined);
-            continue;
+            await reconnectClient();
           }
-          if (attempt === 2) throw err;
+          const floodSeconds = Number(rpc?.seconds) ||
+            Number(errMsg.match(/FLOOD_WAIT_(\d+)/)?.[1] || 0);
+          if (floodSeconds > 0) {
+            await sleep(Math.min(15000, Math.max(1000, floodSeconds * 1000)));
+          } else {
+            await sleep(Math.min(2000, 250 * 2 ** attempt));
+          }
         }
       }
-      throw new Error('PART_FAILED');
+      throw lastError instanceof Error ? lastError : new Error('PART_FAILED');
     };
 
     const firstPart = Math.floor(start / PART_BYTES);
@@ -1511,7 +1667,7 @@ export async function streamTelegramVideo(
       p.catch(() => undefined); // erro tratado na hora de escrever
       inFlight.set(idx, p);
     };
-    // Primeiro trecho sozinho na frente: 8 partes ao mesmo tempo
+    // Primeiro trecho sozinho na frente: várias partes ao mesmo tempo
     // disputavam a mesma sessão e o primeiro frame demorava. Depois
     // que ele chega, o resto baixa em paralelo como antes.
     launch(firstPart);
@@ -1596,6 +1752,7 @@ export async function transcodeTelegramVideo(
     '-i',
     internalUrl,
     '-sn',
+    '-vf', "scale=w='min(1920,iw)':h=-2",
     '-map',
     '0:v:0',
     '-map',
@@ -1631,52 +1788,5 @@ export async function transcodeTelegramVideo(
     'pipe:1',
   ];
 
-  const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
-  let headersSent = false;
-  let closed = false;
-
-  const cleanup = () => {
-    closed = true;
-    if (!proc.killed) {
-      proc.kill('SIGKILL');
-    }
-  };
-  res.on('close', () => {
-    if (!res.writableFinished) cleanup();
-  });
-
-  proc.stdout.on('data', (chunk: Buffer) => {
-    if (closed) return;
-    if (!headersSent) {
-      headersSent = true;
-      res.status(200);
-      res.setHeader('Content-Type', 'video/mp4');
-      res.setHeader('Cache-Control', 'no-store');
-      res.setHeader('X-Accel-Buffering', 'no');
-    }
-    if (!res.write(chunk)) {
-      proc.stdout.pause();
-      res.once('drain', () => {
-        if (!closed) proc.stdout.resume();
-      });
-    }
-  });
-
-  proc.on('close', () => {
-    if (!headersSent && !closed) {
-      res.status(502).json({ error: 'Não foi possível converter este vídeo.' });
-      return;
-    }
-    if (!res.writableEnded) {
-      res.end();
-    }
-  });
-
-  proc.on('error', () => {
-    if (!headersSent && !closed) {
-      res.status(502).json({ error: 'Conversor de vídeo indisponível.' });
-    } else if (!res.writableEnded) {
-      res.end();
-    }
-  });
+  streamFfmpegWithRetry(res, args);
 }

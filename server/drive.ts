@@ -1,6 +1,8 @@
 import type { Request, Response } from 'express';
 import { Readable } from 'stream';
-import { cleanSeriesName, normalizeSeriesKey, parseCleanMediaTitle } from '../shared/titleParser.js';
+import { streamFfmpegWithRetry } from './ffmpegRetry.js';
+import { cleanSeriesName, cleanWorkTitle, normalizeSeriesKey, parseCleanMediaTitle } from '../shared/titleParser.js';
+import { mimeForExtension, needsTranscodeForIphone } from '../shared/playbackFormat.js';
 import type { TelegramSourceKind, VideoItem } from '../shared/types.js';
 import { hasNonVideoExtension, hasVideoExtension, isRealSourceWork, isWorkTitle } from '../shared/workFilter.js';
 
@@ -294,12 +296,16 @@ function driveVideoItem(args: {
   documentLink?: boolean;
   folderId?: string; folderName?: string; folderSeason?: number; folderIndex?: number;
 }): VideoItem {
-  const captionIsWork = isWorkTitle(args.captionTitle);
-  const fileIsWork = isWorkTitle(args.fileName);
-  const rawBase = (captionIsWork && !fileIsWork
-    ? args.captionTitle
+  const captionClean = cleanWorkTitle(args.captionTitle);
+  const fileClean = cleanWorkTitle(args.fileName);
+  const captionIsWork = isWorkTitle(captionClean);
+  const fileIsWork = isWorkTitle(fileClean);
+  // Nome real conforme o título do Drive limpo. Código aleatório no
+  // arquivo ou na legenda nunca vira nome: vale o outro lado real.
+  const rawBase = (fileIsWork ? args.fileName
+    : captionIsWork ? args.captionTitle
     : VIDEO_EXT_RE.test(args.fileName) ? args.fileName
-    : (args.captionTitle && args.captionTitle.length >= 2 ? args.captionTitle : args.fileName)) || 'Vídeo do Drive';
+    : args.captionTitle || args.fileName) || 'Filme';
   const parsed = parseCleanMediaTitle(rawBase, `${args.caption} ${args.fileName}`);
   // Pasta do Drive: nome da pasta e o nome da serie, arquivos sao episodios.
   const folder = args.folderName ? cleanFolderSeriesName(args.folderName) : null;
@@ -313,19 +319,24 @@ function driveVideoItem(args: {
   return {
     videoKey: `drive_${args.fileId}`,
     source: 'drive',
-    title: parsed.displayTitle,
-    rawTitle: fileIsWork ? args.fileName : rawBase,
+    title: isWorkTitle(parsed.displayTitle) ? parsed.displayTitle
+      : folderTitle && isWorkTitle(folderTitle) ? folderTitle
+      : captionIsWork ? captionClean : fileIsWork ? fileClean : 'Filme',
+    rawTitle: args.fileName || rawBase,
+    posterSearchTitle: isWorkTitle(parsed.displayTitle) ? parsed.displayTitle : folderTitle || captionClean || fileClean,
     description: captionIsWork ? args.captionTitle : '',
     channelId: args.channelId, // mesmo canal: ocultar o canal oculta o Drive dele
     channelName: args.channelName,
     channelPhotoUrl: `/api/telegram/channel-photo/${encodeURIComponent(args.channelId)}?mt=${token}`,
     posterUrl: `/api/drive/poster/${encodeURIComponent(args.fileId)}?mt=${token}`,
-    streamUrl: `/api/drive/stream/${encodeURIComponent(args.fileId)}?mt=${token}`,
+    // MKV/AVI/etc. do Drive o iPhone não toca direto: já nasce pela
+    // rota de conversão, sem esperar erro nem ciclo de tentativas.
+    streamUrl: `/api/drive/${needsTranscodeForIphone({ fileName: args.fileName }) ? 'transcode' : 'stream'}/${encodeURIComponent(args.fileId)}?mt=${token}`,
     duration: 0,
     sizeBytes: 0,
     year: parsed.year || folder?.year || '',
     date: args.date,
-    mimeType: ext === 'webm' ? 'video/webm' : ext === 'mkv' ? 'video/x-matroska' : 'video/mp4',
+    mimeType: mimeForExtension(ext),
     messageId: args.messageId,
     telegramKind: args.telegramKind || 'channel',
     audioType: parsed.audioType || folder?.audioType,
@@ -626,4 +637,43 @@ export async function streamDriveVideo(req: Request, res: Response, fileId: stri
     if (!res.headersSent) res.status(502).json({ error: 'Vídeo do Drive indisponível.' });
     else if (!res.writableEnded) res.end();
   }
+}
+
+// Conversão do Drive para o iPhone: MKV/AVI/TS/etc. viram MP4
+// H.264/AAC fragmentado, primeiro fragmento assim que o ffmpeg lê.
+// A URL confirmada do download é resolvida no servidor; o cliente só
+// vê a rota autenticada do YuCine.
+async function resolveDriveDownloadUrl(fileId: string): Promise<string> {
+  const upstream = await fetchDriveDownload(fileId, { Range: 'bytes=0-0' }, 20000);
+  if (!upstream) return '';
+  const url = upstream.url || '';
+  await upstream.body?.cancel().catch(() => undefined);
+  return url;
+}
+
+export async function transcodeDriveVideo(req: Request, res: Response, fileId: string): Promise<void> {
+  const input = await resolveDriveDownloadUrl(fileId).catch(() => '');
+  if (!input) {
+    res.status(502).json({ error: 'Vídeo do Drive indisponível.' });
+    return;
+  }
+  const startSec = Math.max(0, Number.parseFloat(String(req.query.start || '0')) || 0);
+  const args = [
+    '-hide_banner', '-loglevel', 'error',
+    '-user_agent', UA,
+    '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5',
+    '-analyzeduration', '500000', '-probesize', '500000',
+    '-seekable', '1',
+    ...(startSec > 0 ? ['-ss', startSec.toFixed(2)] : []),
+    '-i', input,
+    '-sn', '-map', '0:v:0', '-map', '0:a:0?',
+    '-vf', "scale=w='min(1920,iw)':h=-2",
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency',
+    '-crf', '20', '-pix_fmt', 'yuv420p', '-profile:v', 'main', '-level', '4.1',
+    '-c:a', 'aac', '-ac', '2', '-b:a', '160k',
+    '-avoid_negative_ts', 'make_zero',
+    '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-frag_duration', '500000',
+    '-f', 'mp4', 'pipe:1',
+  ];
+  streamFfmpegWithRetry(res, args);
 }

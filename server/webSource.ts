@@ -1,12 +1,13 @@
 import crypto from 'crypto';
-import { spawn } from 'child_process';
+import { streamFfmpegWithRetry } from './ffmpegRetry.js';
 import dns from 'dns';
 import http from 'http';
 import https from 'https';
 import net from 'net';
 import zlib from 'zlib';
 import type { Request, Response } from 'express';
-import { parseCleanMediaTitle } from '../shared/titleParser.js';
+import { cleanWorkTitle, parseCleanMediaTitle } from '../shared/titleParser.js';
+import { mimeForExtension, needsTranscodeForIphone, playbackExtension } from '../shared/playbackFormat.js';
 import { titleAliases } from '../shared/ptTitles.js';
 import type { DriveIndexEntry, VideoItem } from '../shared/types.js';
 import { downloadDriveFileBuffer, driveItemsFromLinks, extractDriveLinks, getDriveFileName, isGoogleDriveHost, listDriveFolder, probeDriveFileIsVideo, type DriveLink } from './drive.js';
@@ -986,21 +987,7 @@ function prettifyFileName(url: URL): string {
 }
 
 function mimeFor(url: URL): string {
-  const ext = VIDEO_EXT_RE.exec(url.pathname)?.[1]?.toLowerCase();
-  if (ext === 'm3u8') return 'application/vnd.apple.mpegurl';
-  if (ext === 'mpd') return 'application/dash+xml';
-  if (ext === 'webm') return 'video/webm';
-  if (ext === 'mov') return 'video/quicktime';
-  if (ext === 'm4v') return 'video/x-m4v';
-  if (ext === 'mkv') return 'video/x-matroska';
-  if (ext === 'avi' || ext === 'divx') return 'video/x-msvideo';
-  if (ext === 'ts' || ext === 'm2ts' || ext === 'mts') return 'video/mp2t';
-  if (ext === 'mpg' || ext === 'mpeg') return 'video/mpeg';
-  if (ext === 'ogv') return 'video/ogg';
-  if (ext === '3gp' || ext === '3gpp') return 'video/3gpp';
-  if (ext === 'flv' || ext === 'f4v') return 'video/x-flv';
-  if (ext === 'wmv' || ext === 'asf') return 'video/x-ms-wmv';
-  return 'video/mp4';
+  return mimeForExtension(playbackExtension(url.pathname));
 }
 
 interface FoundVideo {
@@ -1670,13 +1657,16 @@ function itemFromFoundVideo(
   return {
     videoKey: `web_${crypto.createHash('sha256').update(canonicalUrlKey(url)).digest('hex').slice(0, 24)}`,
     source: 'website' as VideoItem['source'],
-    title: parsed.displayTitle || video.title,
+    title: isWorkTitle(parsed.displayTitle) ? parsed.displayTitle
+      : isWorkTitle(cleanWorkTitle(video.title)) ? cleanWorkTitle(video.title)
+      : parsed.episodeNumber ? 'Série' : 'Filme',
     rawTitle: video.title,
+    posterSearchTitle: isWorkTitle(parsed.displayTitle) ? parsed.displayTitle : cleanWorkTitle(video.title),
     description: video.context || video.title,
     channelId: sourceId,
     channelName,
     posterUrl: video.posterUrl.startsWith('https://') ? video.posterUrl : '',
-    streamUrl: `/api/web-source/stream?url=${encodeURIComponent(video.url)}`,
+    streamUrl: `/api/web-source/${needsTranscodeForIphone({ url: video.url, mimeType: mimeFor(url) }) ? 'transcode' : 'stream'}?url=${encodeURIComponent(video.url)}`,
     duration: 0,
     sizeBytes: 0,
     year: parsed.year || '',
@@ -1698,10 +1688,10 @@ function foundFromCandidate(candidate: VideoCandidate, pageTitle = '', order = 0
   const contextTitle = (candidate.context || '').split(/\s{2,}|\n/)[0]?.trim() || '';
   return {
     url: candidate.url,
-    title: (isWorkTitle(candidate.title) ? candidate.title : '')
-      || (isWorkTitle(prettifyFileName(url)) ? prettifyFileName(url) : '')
-      || (isWorkTitle(pageTitle) ? usableTitle(pageTitle) : '')
-      || candidate.title || usableTitle(pageTitle) || prettifyFileName(url),
+    title: (isWorkTitle(cleanWorkTitle(candidate.title)) ? candidate.title : '')
+      || (isWorkTitle(cleanWorkTitle(prettifyFileName(url))) ? prettifyFileName(url) : '')
+      || (isWorkTitle(cleanWorkTitle(pageTitle)) ? usableTitle(pageTitle) : '')
+      || prettifyFileName(url),
     posterUrl: candidate.posterUrl,
     order,
     context: candidate.context || `${candidate.title} ${pageTitle}`.trim(),
@@ -1891,8 +1881,18 @@ async function driveIndexWait(rawUrl: string, waitMs: number): Promise<DriveInde
 }
 
 function titledDriveItem(item: VideoItem, entry: DriveIndexEntry, host: string): VideoItem {
-  const contextTitle = isWorkTitle(entry.title) ? usableTitle(entry.title) : '';
-  if (!contextTitle) return { ...item, description: item.description || entry.context };
+  const contextTitle = isWorkTitle(cleanWorkTitle(entry.title || '')) ? usableTitle(entry.title || '') : '';
+  if (!contextTitle) {
+    const cleanItemTitle = cleanWorkTitle(item.title || '');
+    const cleanRawTitle = cleanWorkTitle(item.rawTitle || '');
+    return {
+      ...item,
+      title: isWorkTitle(cleanItemTitle) ? cleanItemTitle
+        : isWorkTitle(cleanRawTitle) ? cleanRawTitle
+        : item.episodeNumber ? 'Série' : 'Filme',
+      description: item.description || entry.context,
+    };
+  }
   const parsed = parseCleanMediaTitle(contextTitle);
   const generic = !item.title || item.title === host || item.seriesTitle === host
     || !isWorkTitle(item.title)
@@ -2489,7 +2489,7 @@ export async function transcodeWebSource(
     '-seekable', '1',
     ...(startSec > 0 ? ['-ss', startSec.toFixed(2)] : []),
     '-i', input,
-    '-sn', '-map', '0:v:0', '-map', '0:a:0?',
+    '-sn', '-vf', "scale=w='min(1920,iw)':h=-2", '-map', '0:v:0', '-map', '0:a:0?',
     '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency',
     '-crf', '20', '-pix_fmt', 'yuv420p', '-profile:v', 'main', '-level', '4.1',
     '-c:a', 'aac', '-ac', '2', '-b:a', '160k',
@@ -2497,39 +2497,7 @@ export async function transcodeWebSource(
     '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-frag_duration', '500000',
     '-f', 'mp4', 'pipe:1',
   ];
-  const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
-  let headersSent = false;
-  let closed = false;
-  const cleanup = () => {
-    closed = true;
-    if (!proc.killed) proc.kill('SIGKILL');
-  };
-  res.on('close', () => { if (!res.writableFinished) cleanup(); });
-  proc.stdout.on('data', (chunk: Buffer) => {
-    if (closed) return;
-    if (!headersSent) {
-      headersSent = true;
-      res.status(200);
-      res.setHeader('Content-Type', 'video/mp4');
-      res.setHeader('Cache-Control', 'no-store');
-      res.setHeader('X-Accel-Buffering', 'no');
-    }
-    if (!res.write(chunk)) {
-      proc.stdout.pause();
-      res.once('drain', () => { if (!closed) proc.stdout.resume(); });
-    }
-  });
-  proc.on('close', () => {
-    if (!headersSent && !closed) {
-      res.status(502).json({ error: 'Não foi possível converter este vídeo.' });
-      return;
-    }
-    if (!res.writableEnded) res.end();
-  });
-  proc.on('error', () => {
-    if (!headersSent && !closed) res.status(502).json({ error: 'Conversor de vídeo indisponível.' });
-    else if (!res.writableEnded) res.end();
-  });
+  streamFfmpegWithRetry(res, args);
 }
 
 // ---------------------------------------------------------------------------
