@@ -17,11 +17,6 @@ import {
   getPublicSourceChannels,
   proxyPublicPoster,
   proxyPublicStream,
-  searchInternetArchive,
-  searchNasaVideos,
-  searchPexelsVideos,
-  searchPixabayVideos,
-  searchWikimediaCommons,
 } from './server/publicSources.js';
 import {
   disconnectAllTelegramClients,
@@ -240,47 +235,9 @@ async function bootstrap() {
     res.json({ sources: getPublicSourceChannels() });
   });
 
-  app.get('/api/public/catalog', async (req, res) => {
-    const source = String(req.query.source || 'all');
-    const q = String(req.query.q || '').trim().slice(0, 100);
-    const limit = Math.min(24, Math.max(4, Number.parseInt(String(req.query.limit || '12'), 10) || 12));
-
-    if (source === 'archive') {
-      res.json({ items: await searchInternetArchive(q, limit) });
-      return;
-    }
-    if (source === 'wikimedia') {
-      res.json({ items: await searchWikimediaCommons(q, limit) });
-      return;
-    }
-    if (source === 'nasa') {
-      res.json({ items: await searchNasaVideos(q, limit) });
-      return;
-    }
-    if (source === 'pexels') {
-      res.json({ items: await searchPexelsVideos(q, limit) });
-      return;
-    }
-    if (source === 'pixabay') {
-      res.json({ items: await searchPixabayVideos(q, limit) });
-      return;
-    }
-
-    const lists = await Promise.all([
-      searchInternetArchive(q, Math.ceil(limit * 0.45)),
-      searchNasaVideos(q, Math.ceil(limit * 0.35)),
-      searchWikimediaCommons(q, Math.ceil(limit * 0.35)),
-      searchPexelsVideos(q, 4),
-      searchPixabayVideos(q, 4),
-    ]);
-    const mixed: typeof lists[number] = [];
-    const maxLen = Math.max(...lists.map((l) => l.length));
-    for (let i = 0; i < maxLen; i++) {
-      for (const l of lists) {
-        if (l[i]) mixed.push(l[i]);
-      }
-    }
-    res.json({ items: mixed });
+  app.get('/api/public/catalog', async (_req, res) => {
+    // Fontes publicas removidas; nao reintroduzir NASA/Wikimedia/Archive.
+    res.json({ items: [] });
   });
 
   app.get('/api/public/poster', (req, res) => {
