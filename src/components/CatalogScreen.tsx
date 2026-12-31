@@ -65,6 +65,8 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
   const [trailerDuration, setTrailerDuration] = useState(0);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [locked, setLocked] = useState(false);
+  const [pendingCenterPlay, setPendingCenterPlay] = useState(false);
+  const [centerPlaySawSearch, setCenterPlaySawSearch] = useState(false);
   const [lockVisible, setLockVisible] = useState(false);
   const trailerRef = useRef<HTMLVideoElement>(null);
   const trailerBoxRef = useRef<HTMLElement>(null);
@@ -172,6 +174,15 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
     : undefined;
   const playTarget = isSeries ? (resumeEpisode || firstSourceEpisode) : movieSource;
   const playStartAt = resumeEntry && playTarget ? resumeEntry.positionSec : undefined;
+  useEffect(() => {
+    if (pendingCenterPlay && searchingSource) setCenterPlaySawSearch(true);
+    if (!pendingCenterPlay || searchingSource || !centerPlaySawSearch) return;
+    setPendingCenterPlay(false);
+    setCenterPlaySawSearch(false);
+    if (playTarget) onWatch(playTarget, isSeries ? sourceQueue : undefined, playStartAt);
+    else if (item.trailerUrl) openTrailer();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingCenterPlay, searchingSource, playTarget, centerPlaySawSearch]);
 
   const trailerSrc = (() => {
     const raw = item.trailerUrl || '';
@@ -303,16 +314,19 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
                 <ChevronLeft className="h-5 w-5" />
               </button>
             </div>
-            {playTarget && (
-              <button
-                type="button"
-                aria-label={playStartAt ? 'Continuar assistindo' : 'Assistir'}
-                onClick={() => onWatch(playTarget, isSeries ? sourceQueue : undefined, playStartAt)}
-                className="absolute left-1/2 top-1/2 flex h-16 w-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-white/30 bg-black/45 text-white backdrop-blur-xl transition active:scale-95"
-              >
-                <Play className="ml-1 h-7 w-7 fill-current" />
-              </button>
-            )}
+            <button
+              type="button"
+              aria-label={playStartAt ? 'Continuar assistindo' : 'Assistir'}
+              onClick={() => {
+                if (playTarget) onWatch(playTarget, isSeries ? sourceQueue : undefined, playStartAt);
+                else { setPendingCenterPlay(true); onWatch(item); }
+              }}
+              className="absolute left-1/2 top-1/2 flex h-16 w-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-white/30 bg-black/45 text-white backdrop-blur-xl transition active:scale-95"
+            >
+              {pendingCenterPlay || searchingSource
+                ? <span className="h-6 w-6 animate-spin rounded-full border-2 border-white/30 border-t-white" />
+                : <Play className="ml-1 h-7 w-7 fill-current" />}
+            </button>
           </>
         )}
       </section>

@@ -800,14 +800,14 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
                 <>
                   {video.subtitleUrl && (
                     <button type="button" aria-label="Legendas" onClick={() => setSubtitlesOn((v) => !v)} className={`flex h-10 w-10 items-center justify-center drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)] ${subtitlesOn ? 'text-violet-300' : 'text-white'}`}>
-                      <Subtitles className="h-7 w-7" />
+                      <Subtitles className="h-4.5 w-4.5" />
                     </button>
                   )}
                   <button type="button" aria-label="Picture-in-Picture" onClick={handlePiP} className="flex h-10 w-10 items-center justify-center text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)]">
-                    <PictureInPicture2 className="h-7 w-7" />
+                    <PictureInPicture2 className="h-4.5 w-4.5" />
                   </button>
                   <button type="button" aria-label="Opções de reprodução" onClick={() => setShowOptions(true)} className="flex h-10 w-10 items-center justify-center text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)]">
-                    <SlidersHorizontal className="h-7 w-7" />
+                    <SlidersHorizontal className="h-4.5 w-4.5" />
                   </button>
                 </>
               )}
