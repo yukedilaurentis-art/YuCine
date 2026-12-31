@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { workDisplayTitle } from '../../shared/displayTitle';
 import { Loader2, Search, X } from 'lucide-react';
 import type { VideoItem } from '../../shared/types';
-import type { CatalogGenreRow } from '../lib/catalog';
+import { isFilmOrSeriesSearchResult, type CatalogGenreRow } from '../lib/catalog';
 import { VideoPoster } from './VideoPoster';
 import { EpisodeEditButton } from './EpisodeEdit';
 import { YuCineLogo } from './YuCineLogo';
@@ -35,13 +35,14 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
   onEditEpisode,
 }) => {
   const [selectedGenre, setSelectedGenre] = useState('');
-  const genreRows = suggestions?.genres || [];
+  const genreRows = (suggestions?.genres || []).map((row) => ({ ...row, items: row.items.filter(isFilmOrSeriesSearchResult) }));
   const activeGenre = useMemo(
     () => genreRows.find((row) => row.id === selectedGenre) || genreRows[0],
     [genreRows, selectedGenre]
   );
   const showSuggestions = !hasSearched && !query.trim() && Boolean(suggestions);
-  const incremental = useIncremental(results, query, 60);
+  const workResults = useMemo(() => results.filter(isFilmOrSeriesSearchResult), [results]);
+  const incremental = useIncremental(workResults, query, 60);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -130,8 +131,8 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
         {hasSearched && (
           <div className="flex items-baseline gap-2 min-w-0">
             <h1 className="font-display text-[19px] font-semibold text-[var(--yc-text)]">Resultados</h1>
-            {results.length > 0 && (
-              <span className="text-[13px] yc-muted font-mono-num">{results.length}</span>
+            {workResults.length > 0 && (
+              <span className="text-[13px] yc-muted font-mono-num">{workResults.length}</span>
             )}
             {loading && <Loader2 className="h-4 w-4 animate-spin yc-muted" aria-label="Buscando" />}
           </div>
@@ -139,8 +140,8 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
 
         {showSuggestions && suggestions && (
           <div className="space-y-7">
-            {renderRow('Filmes', suggestions.movies)}
-            {renderRow('Séries', suggestions.series)}
+            {renderRow('Filmes', suggestions.movies.filter(isFilmOrSeriesSearchResult))}
+            {renderRow('Séries', suggestions.series.filter(isFilmOrSeriesSearchResult))}
             {genreRows.length > 0 && (
               <section className="space-y-3">
                 <h2 className="font-display text-[19px] font-semibold text-[var(--yc-text)]">Gêneros</h2>
@@ -176,7 +177,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
         )}
 
         {!showSuggestions && (
-          loading && results.length === 0 ? (
+          loading && workResults.length === 0 ? (
             <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 items-start">
               {Array.from({ length: 8 }).map((_, i) => (
                 <div key={i} className="space-y-2">
@@ -186,7 +187,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
                 </div>
               ))}
             </div>
-          ) : hasSearched && results.length === 0 ? (
+          ) : hasSearched && workResults.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-20 text-center">
               <Search className="h-9 w-9 yc-muted opacity-50 mb-3" />
               <p className="font-display text-[17px] font-medium text-[var(--yc-text)]">
@@ -196,7 +197,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
           ) : (
             <>
               <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 items-start">
-                {incremental.visible.map((item) => renderCard(item, results))}
+                {incremental.visible.map((item) => renderCard(item, workResults))}
               </div>
               {incremental.hasMore && <div ref={incremental.sentinelRef} className="h-10" aria-hidden="true" />}
             </>

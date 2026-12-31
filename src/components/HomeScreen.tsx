@@ -42,6 +42,7 @@ interface HomeScreenProps {
   catalogGenres?: CatalogGenreRow[];
   // Fonte interna nativa: só filmes completos do YouTube, mais abaixo.
   youtubeMovies?: VideoItem[];
+  youtubeLoading?: boolean;
   loading: boolean;
   onPlay: (video: VideoItem, queue?: VideoItem[], startAt?: number) => void;
   onToggleFavorite: (video: VideoItem) => void;
@@ -246,6 +247,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   catalogSeries = [],
   catalogGenres = [],
   youtubeMovies = [],
+  youtubeLoading = false,
   loading,
   onPlay,
   onToggleFavorite,
@@ -349,15 +351,18 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     ];
     // Novidades reserva o recente/popular primeiro; Para você mostra
     // catálogo popular diferente, sem repetir novidade/destaque.
+    // Reserva a fileira do YouTube antes das fileiras do catálogo:
+    // ela fica mais pra baixo na tela, mas a deduplicação das outras
+    // fileiras não pode consumir todos os filmes e fazê-la sumir.
+    const filmesYoutube = (activeFilter === 'all' || activeFilter === 'movies')
+      ? take(youtubeMovies.filter((item) => !isSeriesItem(item)), 24)
+      : take(filterList(youtubeMovies), 24);
     const novidades = take(filterList(catalogNews.length ? catalogNews : catalogReleases), 18);
     const paraVoce = take(filterList([...catalogPool].sort((a, b) =>
       (b.popularity || 0) - (a.popularity || 0))));
     const lancamentos = take(filterList(catalogReleases));
     const series = take(filterList(catalogSeries));
     const filmes = take(filterList(catalogMovies));
-    // Mais pra baixo, depois de Filmes: fonte interna do YouTube. O
-    // take usa as mesmas chaves, então obra já mostrada não duplica.
-    const filmesYoutube = take(filterList(youtubeMovies), 24);
     const genreRows = catalogGenres
       .filter((row) => activeFilter === 'all' || activeFilter === 'movies'
         || activeFilter === 'series' || row.id === activeFilter)
@@ -388,6 +393,30 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       </HorizontalRow>
     )
   );
+
+  const renderYouTubeRow = () => {
+    if (activeFilter === 'series') return null;
+    if (homeRows.filmesYoutube.length > 0) {
+      return renderRow('Filmes do YouTube', homeRows.filmesYoutube);
+    }
+    if (activeFilter !== 'all' && activeFilter !== 'movies') return null;
+    // A aba/fileira existe mesmo carregando, com cache velho ou com
+    // falha parcial da fonte: nunca some sem explicação na Home.
+    return (
+      <HorizontalRow title="Filmes do YouTube">
+        {Array.from({ length: 5 }).map((_, i) => (
+          <div key={i} className="w-[132px] sm:w-[156px] shrink-0 space-y-2" aria-hidden="true">
+            <div className="yc-skeleton aspect-[3/4] w-full rounded-[18px]" />
+            <div className="yc-skeleton h-9 w-full rounded" />
+            <div className="yc-skeleton h-4 w-2/3 rounded" />
+          </div>
+        ))}
+        <p className="sr-only" role="status">
+          {youtubeLoading ? 'Procurando filmes completos no YouTube' : 'Atualizando filmes completos do YouTube'}
+        </p>
+      </HorizontalRow>
+    );
+  };
 
   return (
     <div className="min-h-screen pb-36">
@@ -578,7 +607,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         {renderRow('Filmes', homeRows.filmes)}
 
         {/* Fonte interna nativa, mais pra baixo na Home */}
-        {renderRow('Filmes do YouTube', homeRows.filmesYoutube)}
+        {renderYouTubeRow()}
 
         {/* 7. Generos rolando para baixo: terror, suspense, romance,
             LGBT, acao, drama e bastante coisa */}
