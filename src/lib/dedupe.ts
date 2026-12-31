@@ -2,6 +2,35 @@ import { cleanSeriesName, normalizeSeriesKey, parseCleanMediaTitle, parseEpisode
 import type { SeriesOverride, VideoItem, VideoSourceOption } from '../../shared/types';
 import { getCachedSeriesPoster, getCachedWebPoster, prefetchSeriesPoster, prefetchWebPoster } from './webPoster';
 
+// Videos conhecidos com menos de 2 minutos ficam ocultos em todo o app.
+// Duracao 0 = desconhecida (ex.: Drive sem metadados) e continua aparecendo.
+export const MIN_VIDEO_DURATION_SEC = 120;
+
+export function isKnownTooShortDuration(duration?: number): boolean {
+  return Number(duration) > 0 && Number(duration) < MIN_VIDEO_DURATION_SEC;
+}
+
+export function longEnoughVideo(item: VideoItem): boolean {
+  if (item.episodes?.length) return item.episodes.some(longEnoughVideo);
+  return !isKnownTooShortDuration(item.duration);
+}
+
+// Esconde sem apagar: serie com episodios curtos e longos mostra so os
+// longos; serie so de episodios curtos some inteira da tela.
+export function withoutTooShortVideos(items: VideoItem[]): VideoItem[] {
+  const out: VideoItem[] = [];
+  for (const item of items) {
+    const alternatives = item.alternatives?.filter((alt) => !isKnownTooShortDuration(alt.duration));
+    if (item.episodes?.length) {
+      const episodes = withoutTooShortVideos(item.episodes);
+      if (episodes.length) out.push({ ...item, episodes, alternatives });
+    } else if (!isKnownTooShortDuration(item.duration)) {
+      out.push({ ...item, alternatives });
+    }
+  }
+  return out;
+}
+
 // Nome/capa que a pessoa escolheu para a serie (conta + aparelho).
 // A identidade da serie nao muda ao renomear: o override e pelo id original.
 let seriesOverrides = new Map<string, SeriesOverride>();
@@ -131,13 +160,13 @@ export function enrichEpisodeItem(item: VideoItem): VideoItem {
   };
 }
 
-export function groupDuplicateVideos(items: VideoItem[]): VideoItem[] {
+export function groupDuplicateVideos(items: VideoItem[], preserveTooShort = false): VideoItem[] {
   const groups = new Map<string, VideoItem[]>();
 
   const expanded: VideoItem[] = [];
   const expand = (item: VideoItem) => {
     if (item.episodes?.length) item.episodes.forEach(expand);
-    else expanded.push(item);
+    else if (preserveTooShort || !isKnownTooShortDuration(item.duration)) expanded.push(item);
   };
   items.forEach(expand);
   for (const rawItem of expanded) {
@@ -194,11 +223,13 @@ export function groupDuplicateVideos(items: VideoItem[]): VideoItem[] {
       ...primary,
       posterUrl: bestPoster,
       duration: bestDuration,
-      alternatives,
+      alternatives: preserveTooShort
+        ? alternatives
+        : alternatives.filter((alt) => !isKnownTooShortDuration(alt.duration)),
     });
   }
 
-  return groupSeriesVideos(output);
+  return groupSeriesVideos(output, preserveTooShort);
 }
 
 export function episodeLabel(v: VideoItem): string {
@@ -329,7 +360,7 @@ function dedupeEpisodes(items: VideoItem[]): VideoItem[] {
 // nome limpo da serie. Canal inteiro de uma serie so (legenda so com
 // temporada/episodio) tambem e um card so, com todas as temporadas dentro,
 // sem limite. Tocar no card abre a lista de episodios ordenados.
-export function groupSeriesVideos(items: VideoItem[]): VideoItem[] {
+export function groupSeriesVideos(items: VideoItem[], preserveTooShort = false): VideoItem[] {
   interface SeriesGroup {
     key: string;
     year: string;
@@ -378,7 +409,7 @@ export function groupSeriesVideos(items: VideoItem[]): VideoItem[] {
     // recursivamente e reagrupa; episodio solto dentro nao vira serie nova.
     const flatten = (entry: VideoItem) => {
       if (entry.episodes?.length) entry.episodes.forEach(flatten);
-      else addCandidate(entry, index);
+      else if (preserveTooShort || !isKnownTooShortDuration(entry.duration)) addCandidate(entry, index);
     };
     flatten(item);
   });
