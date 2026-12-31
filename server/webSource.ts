@@ -51,21 +51,21 @@ export class WebSourceError extends Error {
 }
 
 export const WEB_SOURCE_LIMITS = {
-  maxPages: 40,
-  maxDepth: 2,
-  concurrency: 4,
-  maxItems: 300,
-  maxCandidatesPerPage: 500,
-  maxLinksPerPage: 200,
+  maxPages: 300,
+  maxDepth: 4,
+  concurrency: 8,
+  maxItems: 100000,
+  maxCandidatesPerPage: 5000,
+  maxLinksPerPage: 2000,
   maxRedirects: 5,
   pageBytes: 2 * 1024 * 1024,
   manifestBytes: 4 * 1024 * 1024,
   requestTimeoutMs: 9000,
-  scanTimeoutMs: 45000,
-  deepScanExtraMs: 75000,
-  deepMaxPages: 260,
-  deepMaxDepth: 5,
-  deepConcurrency: 6,
+  scanTimeoutMs: 90000,
+  deepScanExtraMs: 150000,
+  deepMaxPages: 1500,
+  deepMaxDepth: 8,
+  deepConcurrency: 10,
   streamHeaderTimeoutMs: 15000,
   streamIdleTimeoutMs: 90000,
 } as const;
@@ -726,7 +726,7 @@ export function extractPlayerLinks(html: string, pageUrl: string): string[] {
     const raw = m[0].replace(/[),.;]+$/, '');
     if (PLAYER_HINT_RE.test(raw) && !/\.(jpg|jpeg|png|gif|webp|svg|css|js)(\?|$)/i.test(raw)) consider(raw, 2);
   }
-  return [...out.entries()].sort((a, b) => b[1] - a[1]).slice(0, 80).map(([url]) => url);
+  return [...out.entries()].sort((a, b) => b[1] - a[1]).slice(0, 500).map(([url]) => url);
 }
 
 /** Scripts e feeds declarados na pagina, para a busca funda. */
@@ -896,7 +896,7 @@ async function sitemapLinks(rootUrl: string, deadline: number, deep = false): Pr
   const links: string[] = [];
   const seenMaps = new Set<string>();
   const queue = [...seeds];
-  while (queue.length && seenMaps.size < (deep ? 16 : 2) && Date.now() < deadline - 1000) {
+  while (queue.length && seenMaps.size < (deep ? 100 : 2) && Date.now() < deadline - 1000) {
     const mapUrl = queue.shift()!;
     const key = canonicalUrlKey(new URL(mapUrl));
     if (seenMaps.has(key)) continue;
@@ -912,7 +912,7 @@ async function sitemapLinks(rootUrl: string, deadline: number, deep = false): Pr
         }
         if (!sameRegistrableSite(url, root) || SKIP_EXT_RE.test(url.pathname) || SKIP_PATH_RE.test(url.pathname)) continue;
         if (deep || LINK_HINT_RE.test(url.pathname)) links.push(url.toString());
-        if (links.length >= (deep ? 600 : 60)) break;
+        if (links.length >= (deep ? 10000 : 60)) break;
       }
     } catch { /* sitemap e bonus */ }
   }
@@ -1030,7 +1030,7 @@ export async function scanWebSource(rawUrl: string): Promise<WebSource> {
   // Entra em sitemap inteiro, robots, feeds, WordPress/API, scripts,
   // players externos embutidos, subdominios e caminhos comuns de video,
   // seguindo links bem mais fundo antes de dizer que nao tem video.
-  if (!rootPage.directVideo && found.size < 10) {
+  if (!rootPage.directVideo) {
     const deepDeadline = Date.now() + WEB_SOURCE_LIMITS.deepScanExtraMs;
     type DeepJob = { url: string; depth: number; score: number };
     const deepVisited = new Set<string>(visited);
@@ -1062,7 +1062,6 @@ export async function scanWebSource(rawUrl: string): Promise<WebSource> {
     let deepPages = 0;
     while (deepQueue.length && deepPages < WEB_SOURCE_LIMITS.deepMaxPages && found.size < WEB_SOURCE_LIMITS.maxItems) {
       if (Date.now() > deepDeadline - 1000) break;
-      if (found.size >= 30 && deepPages >= 60) break;
       deepQueue.sort((a, b) => b.score - a.score);
       const batch = deepQueue.splice(0, Math.min(WEB_SOURCE_LIMITS.deepConcurrency, WEB_SOURCE_LIMITS.deepMaxPages - deepPages));
       deepPages += batch.length;
