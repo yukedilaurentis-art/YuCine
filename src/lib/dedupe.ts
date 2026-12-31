@@ -25,7 +25,11 @@ export function groupDuplicateVideos(items: VideoItem[]): VideoItem[] {
   const groups = new Map<string, VideoItem[]>();
 
   for (const item of items) {
-    const key = normalizeMediaKey(item.rawTitle || item.title, item.year);
+    // Drive: cada arquivo e um video; titulo generico igual nao pode
+    // agrupar arquivos diferentes num card so. Episodios distintos tambem.
+    const key = item.source === 'drive'
+      ? `drive:${item.videoKey}`
+      : `${normalizeMediaKey(item.rawTitle || item.title, item.year)}${item.episodeNumber ? `:s${item.seasonNumber || 1}e${item.episodeNumber}` : ''}`;
     const list = groups.get(key) || [];
     list.push(item);
     groups.set(key, list);
