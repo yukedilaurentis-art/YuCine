@@ -182,18 +182,20 @@ export async function requestTelegramDisconnect(): Promise<void> {
   });
 }
 
-export async function fetchTelegramChannels(sources?: TelegramSourcePrefs): Promise<ChannelItem[]> {
+// null = falhou agora (rede/servidor atualizando): quem chama mantem o
+// que ja tinha na tela em vez de apagar canais/midias. [] = vazio real.
+export async function fetchTelegramChannels(sources?: TelegramSourcePrefs, force = false): Promise<ChannelItem[] | null> {
   let res: Response;
   try {
     const qs = telegramSourcesParam(sources);
     res = await fetchWithRetry(
-      `/api/telegram/channels${qs ? `?sources=${encodeURIComponent(qs)}` : '?sources=none'}`,
-      { headers: await authHeaders() }
+      `/api/telegram/channels?sources=${encodeURIComponent(qs || 'none')}${force ? '&refresh=1' : ''}`,
+      { headers: await authHeaders(force) }
     );
   } catch {
-    return [];
+    return null;
   }
-  if (!res.ok) return [];
+  if (!res.ok) return null;
   const data = (await res.json()) as { channels?: ChannelItem[] };
   const channels = data.channels || [];
   const withPhoto = channels.find((c) => c.photoUrl);
@@ -206,12 +208,14 @@ export async function fetchTelegramChannelVideos(
   offsetId = 0,
   limit = 24,
   fast = false,
-  retryEmpty = false
+  retryEmpty = false,
+  force = false
 ): Promise<{ items: VideoItem[]; nextOffsetId: number; channel?: ChannelItem; error?: boolean }> {
   const params = new URLSearchParams({
     offsetId: String(offsetId),
     limit: String(limit),
   });
+  if (force) params.set('refresh', '1');
   // fast=1 (home): servidor devolve Telegram + Drive ja em cache na hora e
   // varre o Drive em segundo plano, sem travar a abertura.
   if (fast) params.set('fast', '1');
@@ -241,9 +245,11 @@ export async function fetchTelegramChannelVideos(
 export async function searchTelegramApi(
   query: string,
   channelId?: string,
-  sources?: TelegramSourcePrefs
+  sources?: TelegramSourcePrefs,
+  force = false
 ): Promise<VideoItem[]> {
   const params = new URLSearchParams({ q: query });
+  if (force) params.set('refresh', '1');
   if (channelId) params.set('channelId', channelId);
   else params.set('sources', telegramSourcesParam(sources) || 'none');
   let res: Response;
@@ -380,9 +386,9 @@ export async function findWebSourceItems(
   }
 }
 
-export async function indexWebSources(sources: Array<{url:string;driveIndex?:DriveIndexEntry[]}>, waitMs=8000) {
+export async function indexWebSources(sources: Array<{url:string;driveIndex?:DriveIndexEntry[]}>, waitMs=8000, force=false) {
   try {
-    const res = await fetch('/api/web-source/index', { method:'POST', headers: await authHeaders(), body: JSON.stringify({sources, waitMs}) });
+    const res = await fetch('/api/web-source/index', { method:'POST', headers: await authHeaders(), body: JSON.stringify({sources, waitMs, force}) });
     const data = await res.json().catch(()=>null) as any;
     return res.ok && data?.ok && Array.isArray(data.driveIndexes) ? data.driveIndexes : [];
   } catch { return []; }
