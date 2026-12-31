@@ -346,7 +346,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   // Watchdog: stream travado entra na mesma recuperacao automatica do erro,
   // sem esperar minutos e sem mostrar a tela de erro de primeira.
   useEffect(() => {
-    if (mediaError || !activeSrc || playing) return;
+    if (mediaError || !activeSrc || playing || currentTime > 1) return;
     const timer = window.setTimeout(() => scheduleRecovery(true), loadingMedia ? 5000 : 4000);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
