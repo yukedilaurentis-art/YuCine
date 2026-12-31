@@ -152,7 +152,7 @@ function driveVideoItem(args: {
     seriesTitle: folderTitle || parsed.seriesTitle || (episodeNumber ? args.channelName : undefined),
     // Identidade pelo nome limpo: pastas de temporadas diferentes (e
     // copias em canais diferentes) sao a mesma serie, um card so.
-    seriesKey: folderTitle ? normalizeSeriesKey(folderTitle) : parsed.seriesKey || (episodeNumber ? `canal_${args.channelId.replace(/[^a-zA-Z0-9_-]/g, '_')}` : undefined),
+    seriesKey: folderTitle ? normalizeSeriesKey(folderTitle) : parsed.seriesKey || (episodeNumber ? `canal_${args.channelId.replace(/[^a-zA-Z0-9_-]/g, '_')}_t${parsed.seasonNumber || args.folderSeason || folder?.season || 1}` : undefined),
     seasonNumber: args.folderSeason || folder?.season || parsed.seasonNumber,
     episodeNumber,
     folderName: folderTitle || undefined,
