@@ -48,7 +48,7 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
 
     const load = async () => {
       if (selectedChannel.source === 'telegram') {
-        const res = await fetchTelegramChannelVideos(selectedChannel.id, 0, 150);
+        const res = await fetchTelegramChannelVideos(selectedChannel.id, 0, 150, false, true);
         if (!active) return;
         setVideos(res.items);
         setNextOffsetId(res.nextOffsetId);
@@ -58,9 +58,9 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
         setVideos(items);
         setNextOffsetId(0);
       }
-      setLoading(false);
+      if (active) setLoading(false);
     };
-    void load();
+    void load().catch(() => { if (active) setLoading(false); });
 
     return () => {
       active = false;
@@ -85,19 +85,27 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
         (a.seasonNumber || 1) - (b.seasonNumber || 1) || (a.episodeNumber || 0) - (b.episodeNumber || 0))[0];
       return (earliest.seasonNumber || 1) > 1 || (earliest.episodeNumber || 1) > 1;
     });
-    if (!missingStart) return;
+    const allFilteredOut = groupedVideos.length === 0 && videos.length > 0;
+    if (!missingStart && !allFilteredOut) return;
     autoPagesRef.current += 1;
     void handleLoadMore();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [groupedVideos, nextOffsetId, loading, loadingMore, selectedChannel]);
+  }, [groupedVideos, videos.length, nextOffsetId, loading, loadingMore, selectedChannel]);
 
   const handleLoadMore = async () => {
     if (!selectedChannel || selectedChannel.source !== 'telegram' || !nextOffsetId || loadingMore) return;
     setLoadingMore(true);
-    const res = await fetchTelegramChannelVideos(selectedChannel.id, nextOffsetId, 150);
-    setVideos((prev) => [...prev, ...res.items]);
-    setNextOffsetId(res.nextOffsetId);
-    setLoadingMore(false);
+    try {
+      const res = await fetchTelegramChannelVideos(selectedChannel.id, nextOffsetId, 150, false, true);
+      setVideos((prev) => {
+        const seen = new Set(prev.map((v) => v.videoKey));
+        return [...prev, ...res.items.filter((v) => !seen.has(v.videoKey))];
+      });
+      // Falha passageira nao encerra a paginacao: mantem o cursor.
+      if (!res.error) setNextOffsetId(res.nextOffsetId);
+    } finally {
+      setLoadingMore(false);
+    }
   };
 
   // Dedicated Channel Detail View
@@ -146,7 +154,7 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
                 <div key={i} className="yc-skeleton aspect-[3/4] rounded-2xl" />
               ))}
             </div>
-          ) : videos.length === 0 ? (
+          ) : groupedVideos.length === 0 && !nextOffsetId ? (
             <div className="flex flex-col items-center justify-center py-20 text-center">
               <Tv className="h-9 w-9 yc-muted opacity-50 mb-3" />
               <p className="font-display text-[16px] font-medium text-[var(--yc-text)]">Sem vídeos disponíveis</p>
