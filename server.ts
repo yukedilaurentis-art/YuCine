@@ -34,7 +34,7 @@ import {
   transcodeTelegramVideo,
 } from './server/telegram.js';
 import { isDriveId, proxyDrivePoster, streamDriveVideo } from './server/drive.js';
-import { handleWebSourceFind, handleWebSourceIndex, handleWebSourceScan, streamDailymotionTrailer, streamTrailerSegment, streamWebSource } from './server/webSource.js';
+import { handleWebSourceFind, handleWebSourceIndex, handleWebSourceScan, streamDailymotionTrailer, streamTrailerSegment, streamWebSource, transcodeWebSource } from './server/webSource.js';
 
 const PORT = Number(process.env.PORT || 3000);
 // Canal numerico, grupo basico (chat_123) ou Mensagens salvas (saved).
@@ -262,7 +262,7 @@ async function bootstrap() {
   // Fonte generica por URL: convidado anonimo pode adicionar; convidado
   // local sem nenhuma conta nao (seria proxy publico). Stream so com token.
   app.post('/api/web-source/scan', requireFirebaseAuth, async (req: AuthedRequest, res) => {
-    await handleWebSourceScan(req, res, req.user!.uid);
+    await handleWebSourceScan(req, res, req.user!.uid, issueMediaToken(req.user!.uid));
   });
 
   app.post('/api/web-source/index', requireFirebaseAuth, async (req: AuthedRequest, res) => {
@@ -289,6 +289,16 @@ async function bootstrap() {
       return;
     }
     await streamWebSource(req, res, String(req.query.url || ''), mt, uid);
+  });
+
+  app.get('/api/web-source/transcode', async (req, res) => {
+    const mt = String(req.query.mt || '');
+    const uid = verifyMediaToken(mt);
+    if (!uid) {
+      res.status(401).json({ error: 'Sessão necessária.' });
+      return;
+    }
+    await transcodeWebSource(req, res, String(req.query.url || ''), mt, uid, PORT);
   });
 
   app.get('/api/public/sources', (_req, res) => {
