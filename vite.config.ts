@@ -92,6 +92,17 @@ export default defineConfig(() => {
               },
             },
             {
+              // Capa real da serie (TVmaze/iTunes): guardada no aparelho,
+              // reabrir o app nao baixa de novo.
+              urlPattern: /^https:\/\/(static\.tvmaze\.com|is\d+-ssl\.mzstatic\.com)\/.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'yucine-web-posters-cache',
+                expiration: { maxEntries: 600, maxAgeSeconds: 60 * 60 * 24 * 30 },
+                cacheableResponse: { statuses: [0, 200] },
+              },
+            },
+            {
               urlPattern: /\/api\/(public\/poster|telegram\/poster|telegram\/channel-photo|drive\/poster)\//i,
               handler: 'CacheFirst',
               options: {
