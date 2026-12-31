@@ -184,6 +184,11 @@
       inset 0 -1px 0 rgba(255,255,255,0.04);
   }
 
+  /* Chips do topo da Home: sem sombra atrás */
+  .yc-chip {
+    box-shadow: none !important;
+  }
+
   .yc-surface-solid {
     background-color: var(--yc-surface-solid);
     border: 1px solid var(--yc-border);
