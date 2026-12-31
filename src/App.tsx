@@ -289,10 +289,13 @@ function YuCineApp() {
   const [openSeries, setOpenSeries] = useState<VideoItem | null>(null);
   const [editingItem, setEditingItem] = useState<VideoItem | null>(null);
   // Catálogo público (filmes e séries do mundo) e item aberto dele.
-  const [catalogHome, setCatalogHome] = useState<CatalogHome>({ releases: [], movies: [], series: [] });
+  const [catalogHome, setCatalogHome] = useState<CatalogHome>({ releases: [], movies: [], series: [], genres: [] });
   const [openCatalog, setOpenCatalog] = useState<VideoItem | null>(null);
   const [catalogSource, setCatalogSource] = useState<VideoItem | null>(null);
   const [catalogSearchingSource, setCatalogSearchingSource] = useState(false);
+  // Fonte achada na busca para cada card do catalogo: o resultado e um
+  // card so; a fonte fica guardada aqui para assistir dentro dele.
+  const catalogSourceByKeyRef = useRef(new Map<string, VideoItem>());
   useEffect(() => {
     let alive = true;
     void fetchCatalogHome().then((data) => { if (alive) setCatalogHome(data); }).catch(() => undefined);
@@ -496,7 +499,7 @@ function YuCineApp() {
         if (rawGuest) {
           const g = JSON.parse(rawGuest) as { favorites?: VideoItem[]; lists?: UserWatchList[]; ratings?: Record<string, UserRatingRecord>; history?: WatchProgress[] };
           for (const f of g.favorites || []) if (!favs.some((x) => x.videoKey === f.videoKey)) { favs.unshift(f); void addFavoriteToCloud(user.uid, f).catch(() => undefined); }
-          for (const [k, r] of Object.entries(g.ratings || {})) if (!userRatings[k]) { userRatings[k] = r; void saveRatingToCloud(user.uid, k, r.title, r.stars).catch(() => undefined); }
+          for (const [k, r] of Object.entries(g.ratings || {})) if (!userRatings[k]) { userRatings[k] = r; void saveRatingToCloud(user.uid, k, r.title, r.stars, r.comment || '').catch(() => undefined); }
           for (const h of g.history || []) if (!prog.some((x) => x.videoKey === h.videoKey)) {
             prog.push(h);
             void saveProgressToCloud(user.uid, { videoKey: h.videoKey, source: h.source, title: h.title, channelId: h.channelId, channelName: h.channelName, posterUrl: h.posterUrl, streamUrl: h.streamUrl, duration: h.durationSec, sizeBytes: 0, year: h.year }, h.positionSec, h.durationSec).catch(() => undefined);
@@ -607,13 +610,10 @@ function YuCineApp() {
       }));
   }, [history, hiddenIds, tgChannels, telegramSources, autoArtNonce]);
 
-  const displayedSearchResults = useMemo(
-    () => (searchResults.length
-      ? [...groupDuplicateVideos(searchResults.filter((v) => v.source !== 'catalog')),
-         ...searchResults.filter((v) => v.source === 'catalog')]
-      : searchResults),
-    [searchResults, autoArtNonce]
-  );
+  // Resultado da busca ja vem fundido: um card do catalogo por obra,
+  // com a fonte dentro dele quando a pessoa tem. Nao reagrupar aqui,
+  // senao o mesmo filme volta duplicado.
+  const displayedSearchResults = searchResults;
 
   const featuredCandidate = homeCombined.find((v) => (v.source === 'telegram' || v.source === 'drive') && v.posterUrl) || homeCombined.find((v) => v.posterUrl) || homeCombined[0] || null;
   if (
@@ -678,6 +678,12 @@ function YuCineApp() {
   // canais nao ocultos (homeCombined ja vem sem canal oculto).
   const [suggestionSeed] = useState(() => Math.random());
   const searchSuggestions = useMemo(() => {
+    if (catalogHome.movies.length || catalogHome.series.length) {
+      return {
+        movies: catalogHome.movies.slice(0, 14),
+        series: catalogHome.series.slice(0, 14),
+      };
+    }
     const shuffled = [...homeCombined].sort((a, b) => {
       const ha = Math.sin(suggestionSeed * 10000 + a.videoKey.length * 131 + a.videoKey.charCodeAt(0));
       const hb = Math.sin(suggestionSeed * 10000 + b.videoKey.length * 131 + b.videoKey.charCodeAt(0));
@@ -690,7 +696,7 @@ function YuCineApp() {
     if (movies.length === 0 && series.length > 4) { movies = series.slice(0, Math.ceil(series.length / 2)); series = series.slice(movies.length); }
     if (series.length === 0 && movies.length > 4) { series = movies.slice(0, Math.ceil(movies.length / 2)); movies = movies.slice(series.length); }
     return { movies, series };
-  }, [homeCombined, suggestionSeed]);
+  }, [homeCombined, suggestionSeed, catalogHome]);
 
   // Search across Telegram channels & public domain sources, deduplicating duplicates
   const runSearch = useCallback(
@@ -741,11 +747,57 @@ function YuCineApp() {
           .filter((v) => !hiddenIdsRef.current.has(v.channelId))
           .filter((v) => (v.source !== 'telegram' && v.source !== 'drive') || sourceKindEnabled(kindOfItem(v), telegramSourcesRef.current))
           .map((v) => v.alternatives ? { ...v, alternatives: v.alternatives.filter((a) => !hiddenIdsRef.current.has(a.channelId) && sourceKindEnabled(kindOfItem(a), telegramSourcesRef.current)) } : v));
-        // Catálogo depois da fonte, sem repetir título que já tem fonte.
-        const sourceTitles = new Set(sourceResults.map((v) => normalizeMediaKey(v.title, v.year)));
-        const catalogResults = merged.filter((v) => v.source === 'catalog'
-          && !sourceTitles.has(normalizeMediaKey(v.title, v.year)));
-        setSearchResults([...sourceResults, ...catalogResults]);
+        if (sourceId !== 'all') {
+          // Filtro de um canal/fonte: mostra os videos daquela fonte.
+          setSearchResults(sourceResults);
+          return;
+        }
+        // Busca geral: resultado e do catalogo do mundo. A fonte da
+        // pessoa nao vira outro card: ela entra no mesmo filme/serie
+        // do catalogo e so serve para assistir dentro dele. Titulo que
+        // so existe na fonte tambem vira um card so, com a fonte dentro.
+        const catalogResults = merged.filter((v) => v.source === 'catalog');
+        const usedSources = new Set<string>();
+        const findSource = (catalogItem: VideoItem): VideoItem | undefined => {
+          const titleYear = normalizeMediaKey(catalogItem.title, catalogItem.year);
+          const titleOnly = normalizeMediaKey(catalogItem.title, '');
+          return sourceResults.find((v) => !usedSources.has(v.videoKey) && (
+            normalizeMediaKey(v.title, v.year) === titleYear
+            || normalizeMediaKey(v.seriesTitle || v.title, '') === titleOnly
+            || normalizeMediaKey(v.title, '') === titleOnly
+          ));
+        };
+        const results: VideoItem[] = [];
+        for (const catalogItem of catalogResults) {
+          const source = findSource(catalogItem);
+          if (source) {
+            usedSources.add(source.videoKey);
+            catalogSourceByKeyRef.current.set(catalogItem.videoKey, source);
+            results.push({ ...catalogItem, hasSource: true });
+          } else {
+            results.push(catalogItem);
+          }
+        }
+        for (const source of sourceResults) {
+          if (usedSources.has(source.videoKey)) continue;
+          const isSeries = Boolean(source.episodes?.length || source.episodeNumber || source.seriesKey);
+          const wrapped: VideoItem = {
+            ...source,
+            videoKey: `catalog_${isSeries ? 'series' : 'movie'}_fonte_${normalizeMediaKey(source.seriesTitle || source.title, source.year)}`,
+            source: 'catalog',
+            catalogKind: isSeries ? 'series' : 'movie',
+            catalogOnly: true,
+            hasSource: true,
+            title: source.seriesTitle || source.title,
+            streamUrl: '',
+            episodes: undefined,
+            episodeNumber: undefined,
+            seasonNumber: undefined,
+          };
+          catalogSourceByKeyRef.current.set(wrapped.videoKey, source);
+          results.push(wrapped);
+        }
+        setSearchResults(results);
       } finally {
         setSearchLoading(false);
       }
@@ -868,7 +920,8 @@ function YuCineApp() {
           normalizeMediaKey(v.title, v.year) === titleKey
           || normalizeMediaKey(v.title, '') === titleOnlyKey
           || (v.seriesTitle ? normalizeMediaKey(v.seriesTitle, '') === titleOnlyKey : false);
-        const local = homeCombinedRef.current.find(matchesTitle) || null;
+        const local = catalogSourceByKeyRef.current.get(rawVideo.videoKey)
+          || homeCombinedRef.current.find(matchesTitle) || null;
         if (local) { setCatalogSource(local); return; }
         if (telegramStatus.connected && user && !user.isAnonymous) {
           setCatalogSearchingSource(true);
@@ -1228,7 +1281,7 @@ function YuCineApp() {
   };
 
   // Star rating (1..5 stars or 0 to remove)
-  const handleRateVideo = async (video: VideoItem, stars: number) => {
+  const handleRateVideo = async (video: VideoItem, stars: number, comment = '') => {
     if (!user && !localGuest) return;
     const rKey = normalizeMediaKey(video.rawTitle || video.title, video.year);
     if (stars <= 0) {
@@ -1241,9 +1294,9 @@ function YuCineApp() {
     } else {
       setRatings((prev) => ({
         ...prev,
-        [rKey]: { ratingKey: rKey, title: video.title, stars },
+        [rKey]: { ratingKey: rKey, title: video.title, stars, comment: comment.trim().slice(0, 1000) || undefined },
       }));
-      if (user) await saveRatingToCloud(user.uid, rKey, video.title, stars).catch(() => undefined);
+      if (user) await saveRatingToCloud(user.uid, rKey, video.title, stars, comment).catch(() => undefined);
     }
   };
 
@@ -1359,6 +1412,7 @@ function YuCineApp() {
         releases: prev.releases.map(applyEdit),
         movies: prev.movies.map(applyEdit),
         series: prev.series.map(applyEdit),
+        genres: prev.genres.map((row) => ({ ...row, items: row.items.map(applyEdit) })),
       }));
       setSearchResults((prev) => prev.map(applyEdit));
     }
@@ -1515,6 +1569,7 @@ function YuCineApp() {
           catalogReleases={catalogHome.releases}
           catalogMovies={catalogHome.movies}
           catalogSeries={catalogHome.series}
+          catalogGenres={catalogHome.genres}
           loading={catalogLoading || telegramLoading}
           onPlay={(v, q, s) => void handlePlayVideo(v, q, s)}
           onToggleFavorite={(v) => void handleToggleFavorite(v)}
@@ -1636,7 +1691,7 @@ function YuCineApp() {
                 ...prev,
                 [record.ratingKey]: { ...record, stars },
               }));
-              if (user) await saveRatingToCloud(user.uid, record.ratingKey, record.title, stars).catch(() => undefined);
+              if (user) await saveRatingToCloud(user.uid, record.ratingKey, record.title, stars, record.comment || '').catch(() => undefined);
             }
           }}
           onRemoveProgress={async (key) => {
@@ -1773,13 +1828,14 @@ function YuCineApp() {
           searchingSource={catalogSearchingSource}
           isFavorite={savedFavorites.some((fav) => sameSavedItem(fav, openCatalog))}
           userRating={ratings[normalizeMediaKey(openCatalog.title, openCatalog.year)]?.stars || 0}
+          userRatingComment={ratings[normalizeMediaKey(openCatalog.title, openCatalog.year)]?.comment || ''}
           lists={visibleSavedLists}
           onBack={() => setOpenCatalog(null)}
           onWatch={(video, queue) => void handlePlayVideo(video, queue)}
           onToggleFavorite={(item) => void handleToggleFavorite(item)}
           onToggleListVideo={handleToggleListVideo}
           onCreateListWithVideo={handleCreateListWithVideo}
-          onRate={(item, stars) => void handleRateVideo(item, stars)}
+          onRate={(item, stars, comment) => void handleRateVideo(item, stars, comment)}
           onEdit={setEditingItem}
         />
       )}
@@ -1799,6 +1855,7 @@ function YuCineApp() {
           isFavorite={activeIsFavorite}
           lists={visibleSavedLists}
           userRating={activeRating}
+          userRatingComment={activeRatingKey ? ratings[activeRatingKey]?.comment || '' : ''}
           autoNext={prefs.autoNextEpisode}
           defaultSpeed={prefs.defaultSpeed}
           startAt={playerStartAt}
