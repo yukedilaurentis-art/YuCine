@@ -168,6 +168,10 @@ export interface WebSource {
   title: string;
   url: string;
   host: string;
+  // Um PDF importado é uma fonte só: todos os links/vídeos dele ficam
+  // dentro desta fonte, nunca cada link vira uma fonte diferente.
+  sourceKind?: 'website' | 'pdf' | 'pdf-file';
+  pdfLinkCount?: number;
   items: VideoItem[];
   // Índice leve de todos os links Drive encontrados no site. Só URL,
   // título/contexto e tipo; o conteúdo resolve sob demanda ao assistir.
