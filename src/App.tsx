@@ -1600,6 +1600,7 @@ function YuCineApp() {
         duration: option.duration || prev.duration,
         sizeBytes: option.sizeBytes,
         audioType: option.audioType,
+        mimeType: option.mimeType,
       };
     });
     setPlayerStartAt(currentPosSec);
