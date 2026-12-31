@@ -44,7 +44,7 @@ import {
   submitTelegramSignIn,
   withFreshMediaToken,
 } from './lib/api';
-import { canonicalSeriesKey, canonicalSeriesTitle, enrichEpisodeItem, episodeOverrideId, getSeriesOverride, groupDuplicateVideos, groupSeriesVideos, normalizeMediaKey, parseManualEpisodeTitle, seriesBaseKey, seriesBaseTitle, setSeriesOverrides } from './lib/dedupe';
+import { MIN_VIDEO_DURATION_SEC, canonicalSeriesKey, canonicalSeriesTitle, enrichEpisodeItem, episodeOverrideId, getSeriesOverride, groupDuplicateVideos, groupSeriesVideos, isKnownTooShortDuration, longEnoughVideo, normalizeMediaKey, parseManualEpisodeTitle, seriesBaseKey, seriesBaseTitle, setSeriesOverrides, withoutTooShortVideos } from './lib/dedupe';
 import {
   DEFAULT_PREFERENCES,
   addFavoriteToCloud,
@@ -209,7 +209,7 @@ function readSessionHint(): { uid: string; name?: string; photo?: string } | nul
 }
 const INITIAL_SNAPSHOT = typeof window !== 'undefined' ? readHomeSnapshot() : null;
 const INITIAL_HINT = typeof window !== 'undefined' ? readSessionHint() : null;
-const longEnough = (v: VideoItem) => !(v.duration > 0 && v.duration < 60);
+const longEnough = longEnoughVideo;
 function stableMergeVideos(prev: VideoItem[], next: VideoItem[]): VideoItem[] {
   next = next.filter(longEnough); prev = prev.filter(longEnough);
   if (!prev.length) return next;
@@ -551,7 +551,7 @@ function YuCineApp() {
   const continueItems = useMemo(() => {
     const kindByChannel = new Map(tgChannels.map((c) => [c.id, c.kind || kindOfItem({ channelId: c.id })]));
     return history
-      .filter((h) => !hiddenIds.has(h.channelId) && !h.completed && h.positionSec > 5)
+      .filter((h) => !hiddenIds.has(h.channelId) && !h.completed && h.positionSec > 5 && !isKnownTooShortDuration(h.durationSec))
       .filter((h) => {
         if (h.source !== 'telegram' && h.source !== 'drive') return true;
         const kind = kindByChannel.get(h.channelId) || (h.channelId === 'saved' || h.channelId.startsWith('chat_') ? kindOfItem(h) : null);
@@ -612,7 +612,7 @@ function YuCineApp() {
       if (hiddenIds.has(item.channelId)) continue;
       if (!sourceKindEnabled(kindOfItem(item), telegramSources)) continue;
       if ((!item.seriesKey && !item.folderName) || !item.episodeNumber) continue;
-      if (!(item.duration >= 60 && item.duration <= 15 * 60)) continue; // novelinha so ate 15 minutos
+      if (!(item.duration >= MIN_VIDEO_DURATION_SEC && item.duration <= 15 * 60)) continue; // novelinha de 2 a 15 minutos
       items.push(item);
     }
     const groups: NovelinhaGroup[] = groupSeriesVideos(items).map((card) => {
@@ -710,7 +710,7 @@ function YuCineApp() {
   // canal (pesquisa pelo nome + paginas anteriores) ate a temporada 1,
   // em silencio, e a lista se completa sozinha.
   const completeSeriesFromSeasonOne = useCallback(async (video: VideoItem) => {
-    const episodes = video.episodes || [];
+    const episodes = withoutTooShortVideos(video.episodes || []);
     if (!episodes.length) return;
     const earliest = [...episodes].sort((a, b) =>
       (a.seasonNumber || 1) - (b.seasonNumber || 1) || (a.episodeNumber || 0) - (b.episodeNumber || 0))[0];
@@ -768,7 +768,9 @@ function YuCineApp() {
 
   // Direct streaming player launcher (uses cached mediaToken synchronously to preserve user gesture)
   const handlePlayVideo = useCallback(
-    async (video: VideoItem, queue?: VideoItem[], startAt?: number, expand = true) => {
+    async (rawVideo: VideoItem, queue?: VideoItem[], startAt?: number, expand = true) => {
+      const video = withoutTooShortVideos([rawVideo])[0];
+      if (!video) return;
       // Card de serie: tocar abre os episodios ordenados, nao toca direto.
       if (video.episodes && video.episodes.length >= 1) {
         setOpenSeries(video);
@@ -813,7 +815,7 @@ function YuCineApp() {
 
       if (queue && queue.length > 0) {
         // Fila sem card agrupado: episodio toca com os proximos da serie embaixo.
-        const flat = queue.flatMap((v) => (v.episodes?.length ? v.episodes : [v]));
+        const flat = withoutTooShortVideos(queue.flatMap((v) => (v.episodes?.length ? v.episodes : [v])));
         const videoSeriesKey = video.episodeNumber ? canonicalSeriesKey(video) : '';
         const sameSeries = videoSeriesKey
           ? flat.filter((v) => v.episodeNumber && canonicalSeriesKey(v) === videoSeriesKey)
@@ -919,13 +921,19 @@ function YuCineApp() {
         episodes: group.episodes,
       } satisfies VideoItem)),
     ].filter((item) => item.episodes?.length);
-    return groupDuplicateVideos(items).map((grouped) => {
+    return groupDuplicateVideos(items, true).map((grouped) => {
       const catalog = catalogPool.find((card) => sameSavedItem(card, grouped)
         || (grouped.channelId && card.channelId === grouped.channelId
           && seriesBaseKey(card.title) === seriesBaseKey(grouped.title)));
       const enriched = catalog && (catalog.episodes?.length || 0) > (grouped.episodes?.length || 0)
         ? {
             ...catalog,
+            // Catalogo ja vem sem videos curtos; os salvos curtos continuam
+            // guardados na conta, so ficam ocultos na tela.
+            episodes: [
+              ...(catalog.episodes || []),
+              ...(grouped.episodes || []).filter((ep) => !(catalog.episodes || []).some((c) => c.videoKey === ep.videoKey)),
+            ].sort((a, b) => (a.seasonNumber || 1) - (b.seasonNumber || 1) || (a.episodeNumber || 0) - (b.episodeNumber || 0)),
             ...(grouped.posterIsCustom ? { posterUrl: grouped.posterUrl, posterIsCustom: true } : {}),
           }
         : grouped;
@@ -940,6 +948,17 @@ function YuCineApp() {
   const savedLists = useMemo(
     () => lists.map((list) => ({ ...list, items: normalizeSavedItems(list.items) })),
     [lists, normalizeSavedItems]
+  );
+  // Exibicao sem videos conhecidos de menos de 2 minutos, sem apagar nada
+  // da conta: favoritos, listas e historico continuam salvos por dentro.
+  const visibleSavedFavorites = useMemo(() => withoutTooShortVideos(savedFavorites), [savedFavorites]);
+  const visibleSavedLists = useMemo(
+    () => savedLists.map((list) => ({ ...list, items: withoutTooShortVideos(list.items) })),
+    [savedLists]
+  );
+  const visibleHistory = useMemo(
+    () => history.filter((h) => !isKnownTooShortDuration(h.durationSec)),
+    [history]
   );
 
   const persistSavedCollections = async (
@@ -1342,7 +1361,7 @@ function YuCineApp() {
           featured={featuredVideo}
           continueItems={continueItems}
           novelinhaGroups={novelinhaGroups}
-          favorites={savedFavorites}
+          favorites={visibleSavedFavorites}
           ratings={ratings}
           channels={visibleChannels}
           recentItems={homeCombined.slice(0, 14)}
@@ -1414,9 +1433,9 @@ function YuCineApp() {
         <LibraryScreen
           initialTab={libraryTab}
           tabNonce={libraryTabNonce}
-          favorites={savedFavorites}
-          lists={savedLists}
-          history={history}
+          favorites={visibleSavedFavorites}
+          lists={visibleSavedLists}
+          history={visibleHistory}
           onPlay={(v, q, s) => void handlePlayVideo(v, q, s)}
           onRemoveFavorite={handleRemoveFavorite}
           onCreateList={handleCreateList}
@@ -1446,10 +1465,10 @@ function YuCineApp() {
           isGuest={isGuestUser}
           hasPasswordProvider={hasPassword}
           theme={prefs.theme}
-          favorites={savedFavorites}
-          lists={savedLists}
+          favorites={visibleSavedFavorites}
+          lists={visibleSavedLists}
           ratings={ratings}
-          history={history}
+          history={visibleHistory}
           onPlay={(v, q, s) => void handlePlayVideo(v, q, s)}
           onRemoveFavorite={handleRemoveFavorite}
           onCreateList={handleCreateList}
@@ -1522,7 +1541,7 @@ function YuCineApp() {
           hiddenChannels={prefs.hiddenChannels || []}
           onShowChannel={handleShowChannel}
           telegramStatus={telegramStatus}
-          lists={savedLists}
+          lists={visibleSavedLists}
           ratings={ratings}
           initialPage={settingsOpen}
           onBackToProfile={() => setSettingsOpen(null)}
@@ -1586,13 +1605,13 @@ function YuCineApp() {
       {openSeries && (
         <SeriesScreen
           series={openSeries}
-          history={history}
+          history={visibleHistory}
           onBack={() => setOpenSeries(null)}
           onPlayEpisode={(episode, episodes) => void handlePlayVideo(episode, episodes)}
           onSaveOverride={handleSaveSeriesOverride}
           isFavorite={savedFavorites.some((fav) => sameSavedItem(fav, openSeries))}
           onToggleFavorite={(series) => void handleToggleFavorite(series)}
-          lists={savedLists}
+          lists={visibleSavedLists}
           onToggleListVideo={(listId, series) => void handleToggleListVideo(listId, series)}
           onCreateListWithVideo={(name, series) => void handleCreateListWithVideo(name, series)}
           onEditEpisode={setEditingItem}
@@ -1612,7 +1631,7 @@ function YuCineApp() {
           resolvedSrc={activeVideo.streamUrl}
           queue={playerQueue}
           isFavorite={activeIsFavorite}
-          lists={savedLists}
+          lists={visibleSavedLists}
           userRating={activeRating}
           autoNext={prefs.autoNextEpisode}
           defaultSpeed={prefs.defaultSpeed}
