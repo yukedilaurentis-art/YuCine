@@ -359,6 +359,10 @@ export function normalizeWebSources(raw: unknown): WebSource[] {
     const id = sanitizeId(String(e.id || ''));
     const url = safeUrl(String(e.url || '')).slice(0, 8192);
     if (!id || id === 'item' || !/^https?:\/\//i.test(url) || seen.has(id)) continue;
+    // YouTube virou fonte interna nativa: fonte antiga colada some das
+    // configurações e não volta no refresh. Favorito/histórico do vídeo
+    // continua tocando pelo embed oficial.
+    if (e.sourceKind === 'youtube' || /(?:youtube\.com|youtu\.be)/i.test(url)) continue;
     seen.add(id);
     let host = String(e.host || '').slice(0, 160);
     if (!host) { try { host = new URL(url).hostname; } catch { host = ''; } }
@@ -398,9 +402,7 @@ export function normalizeWebSources(raw: unknown): WebSource[] {
           rawTitle: rawTitle || (isCodeJunkTitle(itemTitle) ? '' : itemTitle),
           description: description || undefined,
           channelId: id,
-          channelName: isYouTubeItem
-            ? (String(item.channelName || '').startsWith('YouTube') ? String(item.channelName).slice(0, 120) : 'YouTube')
-            : title,
+          channelName: isYouTubeItem ? 'YouTube' : title,
           posterUrl: safeUrl(String(item.posterUrl || '')).slice(0, 8192),
           streamUrl: isYouTubeItem
             ? `https://www.youtube-nocookie.com/embed/${youtubeVideoId}?autoplay=1&playsinline=1&rel=0&enablejsapi=1&controls=0`
@@ -447,10 +449,9 @@ export function normalizeWebSources(raw: unknown): WebSource[] {
     }
     const now = Date.now();
     const realItems = items.filter(isRealSourceWork);
-    const sourceKind = e.sourceKind === 'pdf' || e.sourceKind === 'pdf-file' || e.sourceKind === 'youtube'
+    const sourceKind = e.sourceKind === 'pdf' || e.sourceKind === 'pdf-file'
       ? e.sourceKind
-      : /\/pdf-import\//.test(url) ? 'pdf-file' as const
-        : /(?:youtube\.com|youtu\.be)/i.test(url) ? 'youtube' as const : 'website' as const;
+      : /\/pdf-import\//.test(url) ? 'pdf-file' as const : 'website' as const;
     const pdfLinkCount = clamp(Math.round(Number(e.pdfLinkCount || 0)), 0, 100000000);
     out.push({
       id,

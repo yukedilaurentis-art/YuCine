@@ -482,6 +482,46 @@ export async function findWebSourceItems(
   }
 }
 
+// YouTube nativo/interno: abrir a obra procura sozinho, sem colar link
+// e sem adicionar fonte. Só filme/série completo, embed oficial.
+export async function findNativeYouTubeItems(
+  terms: string[],
+  year = '',
+  kind?: 'movie' | 'series',
+  signal?: AbortSignal,
+): Promise<VideoItem[]> {
+  try {
+    const res = await fetch('/api/youtube/find', {
+      method: 'POST',
+      headers: await authHeaders(),
+      body: JSON.stringify({ terms, year, kind }),
+      signal,
+    });
+    const data = await res.json().catch(() => null) as { ok?: boolean; items?: VideoItem[] } | null;
+    return res.ok && data?.ok && Array.isArray(data.items)
+      ? data.items.filter(isRealSourceWork)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+// Fileira "Filmes do YouTube" da Home, carregada em segundo plano.
+export async function fetchYouTubeHomeMovies(signal?: AbortSignal): Promise<VideoItem[]> {
+  try {
+    const res = await fetch('/api/youtube/home', {
+      headers: await authHeaders(),
+      signal,
+    });
+    const data = await res.json().catch(() => null) as { ok?: boolean; items?: VideoItem[] } | null;
+    return res.ok && data?.ok && Array.isArray(data.items)
+      ? data.items.filter(isRealSourceWork)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
 export async function indexWebSources(
   sources: Array<{ url: string; driveIndex?: DriveIndexEntry[] }>,
   waitMs = 8000,
