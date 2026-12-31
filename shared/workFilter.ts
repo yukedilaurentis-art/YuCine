@@ -52,6 +52,10 @@ const GENERIC_WORDS = new Set([
   'drive', 'google', 'pasta', 'folder', 'catalogo', 'catálogo', 'colecao',
   'coleção', 'downloads', 'arquivos', 'videos', 'vídeos', 'filmes', 'series',
   'séries', 'novela', 'anime', 'trailer', 'teaser', 'sample', 'preview',
+  'canal', 'grupo', 'telegram', 'whatsapp', 'instagram', 'youtube', 'tiktok',
+  'link', 'links', 'acesse', 'acessar', 'entre', 'entrar', 'grupo', 'vip',
+  'gratis', 'grátis', 'novo', 'nova', 'atualizado', 'atualizada', 'aviso',
+  'comunicado', 'promocao', 'promoção', 'sorteio', 'venda', 'vendas', 'loja',
 ]);
 
 function titleWords(title: string): string[] {
@@ -82,6 +86,12 @@ export function isWorkTitle(rawTitle?: string): boolean {
   // Segmento/pedaço de stream nunca é obra.
   if (/^(seg|segment|chunk|fragment|part|init|index|master|playlist|variant|audio|video|subtitles?|thumb|poster)[-_ ]?\d*$/i.test(title)) return false;
   if (/^\d{3,4}p$/i.test(title)) return false;
+  const plain = title.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  // Anúncio/clipe/aula/live/etc. pode até ser vídeo, mas não é filme/série.
+  if (/\b(trailer|teaser|preview|sample|clip|clipe|cena\s+excluida|bastidores|making\s+of|entrevista|live|ao\s+vivo|aula|curso|tutorial|podcast|noticia|noticias|review|analise|unboxing|gameplay|react|vlog|shorts?|reels?|stories|anuncio|comunicado|aviso|promocao|sorteio|venda|vendas|acesse|clique|entre\s+no\s+grupo|link\s+na\s+bio)\b/.test(plain)) return false;
+  if (/^(video|vídeo|filme|serie|série|episodio|episódio|capitulo|capítulo|parte|temporada|season|episode)\s*[-#:]?\s*\d*$/i.test(title)) return false;
+  if (/^(19|20)\d{2}[-/]\d{1,2}[-/]\d{1,2}/.test(title)) return false;
+  if ((title.match(/#/g) || []).length >= 2) return false;
   const words = titleWords(title);
   if (!words.length) return false;
   const meaningful = words.filter((w) =>
@@ -93,6 +103,11 @@ export function isWorkTitle(rawTitle?: string): boolean {
   if (meaningful.every(looksRandomToken)) return false;
   const letters = meaningful.join('').replace(/[^a-z]/g, '');
   if (letters.length < 2) return false;
+  // Texto de interface/arquivo aleatório costuma ser token sem vogal,
+  // código curto ou sequência de códigos. Título real tem palavra legível.
+  const readable = meaningful.filter((w) => /[aeiou]/.test(w) && !looksRandomToken(w));
+  if (!readable.length) return false;
+  if (meaningful.length >= 3 && readable.length / meaningful.length < 0.5) return false;
   return true;
 }
 
@@ -106,6 +121,9 @@ export interface SourceWorkLike {
   streamUrl?: string;
   source?: string;
   titleIsCustom?: boolean;
+  channelName?: string;
+  duration?: number;
+  catalogOnly?: boolean;
   episodes?: SourceWorkLike[];
 }
 
@@ -128,12 +146,48 @@ function streamTargetExt(streamUrl?: string): string {
  * com episódio) obrigatório. Nome editado pela pessoa sempre vale.
  */
 export function isRealSourceWork(item: SourceWorkLike): boolean {
+  if (!item || typeof item !== 'object') return false;
   if (item.episodes?.length) return item.episodes.some(isRealSourceWork);
-  if (item.titleIsCustom && String(item.title || '').trim()) return true;
   if (isNonVideoMime(item.mimeType)) return false;
-  const ext = streamTargetExt(item.streamUrl);
+  if (item.rawTitle && hasNonVideoExtension(item.rawTitle)) return false;
+  const stream = String(item.streamUrl || '');
+  const ext = streamTargetExt(stream);
   if (ext && NON_VIDEO_EXT_RE.test(`.${ext}`)) return false;
-  if (isWorkTitle(item.seriesTitle) || isWorkTitle(item.folderName)) return true;
-  if (isWorkTitle(item.title) || isWorkTitle(item.rawTitle)) return true;
-  return false;
+  // Prova de vídeo: endpoint interno de reprodução, extensão de vídeo,
+  // manifesto ou mime de vídeo. Título bonito sozinho não transforma
+  // arquivo/página aleatória em filme.
+  const mime = String(item.mimeType || '').split(';')[0].trim().toLowerCase();
+  let webInnerProof = false;
+  if (stream.startsWith('/api/web-source/')) {
+    try {
+      const inner = new URL(stream, 'https://yucine.invalid').searchParams.get('url') || '';
+      const innerUrl = new URL(inner);
+      webInnerProof = VIDEO_EXT_RE.test(innerUrl.pathname)
+        || /\/(?:hls|dash|manifest|playlist|stream)\/[^/]+$/i.test(innerUrl.pathname)
+        || /(?:^|[?&])(?:format|type|output|ext)=(?:m3u8|mpd|mp4|webm|mov|mkv|hls|dash)\b/i.test(innerUrl.search);
+    } catch { webInnerProof = false; }
+  }
+  const playableProof = /^\/api\/(telegram|drive)\/(stream|transcode)\b/.test(stream)
+    || webInnerProof
+    || (!stream.startsWith('/api/web-source/') && (VIDEO_EXT_RE.test(`.${ext}`)
+      || mime.startsWith('video/')
+      || mime.includes('mpegurl')
+      || mime.includes('dash+xml')));
+  if (!playableProof) return false;
+  if (item.titleIsCustom && isWorkTitle(item.title)) return true;
+  const channel = String(item.channelName || '').trim().toLowerCase();
+  const series = String(item.seriesTitle || '').trim();
+  const folder = String(item.folderName || '').trim();
+  // Episódio identificado dentro de série/pasta real. Nome do canal como
+  // série só vale com episódio numerado (canal de uma série só); sem isso
+  // qualquer vídeo solto do canal passava como obra.
+  if (item.episodeNumber && ((series && series.toLowerCase() !== channel && isWorkTitle(series))
+    || (folder && isWorkTitle(folder))
+    || (series && series.toLowerCase() === channel && isWorkTitle(series)))) return true;
+  if (folder && isWorkTitle(folder) && item.episodeNumber) return true;
+  return isWorkTitle(item.title) || isWorkTitle(item.rawTitle);
+}
+
+export function onlyRealSourceWorks<T extends SourceWorkLike>(items: T[] | undefined | null): T[] {
+  return (items || []).filter(isRealSourceWork);
 }
