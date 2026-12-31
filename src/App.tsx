@@ -47,6 +47,7 @@ import {
   requestTelegramCode,
   requestTelegramDisconnect,
   findWebSourceItems,
+  indexWebSources,
   scanWebSource,
   searchTelegramApi,
   submitTelegramSignIn,
@@ -126,14 +127,15 @@ function mergeWebSourceLists(...lists: WebSource[][]): WebSource[] {
   const byId = new Map<string, WebSource>();
   for (const list of lists) {
     for (const source of normalizeWebSources(list)) {
-      const previous = byId.get(source.id);
-      if (!previous) { byId.set(source.id, source); continue; }
+      const mergeKey = (() => { try { const u=new URL(source.url); return `${u.hostname}${u.pathname.replace(/\/$/,'')}`; } catch { return source.id; } })();
+      const previous = byId.get(mergeKey);
+      if (!previous) { byId.set(mergeKey, source); continue; }
       const driveByKey = new Map((previous.driveIndex || []).map((e) => [`${e.kind}:${e.id}`, e]));
       for (const entry of source.driveIndex || []) driveByKey.set(`${entry.kind}:${entry.id}`, entry);
       const itemsByKey = new Map(previous.items.map((item) => [item.videoKey, item]));
       for (const item of source.items) itemsByKey.set(item.videoKey, item);
       const driveIndex = [...driveByKey.values()];
-      byId.set(source.id, {
+      byId.set(mergeKey, {
         ...(source.updatedAt >= previous.updatedAt ? source : previous),
         items: [...itemsByKey.values()],
         driveIndex,
@@ -827,6 +829,42 @@ function YuCineApp() {
   effectiveSeriesOverridesRef.current = effectiveSeriesOverrides;
   const webSourcesRef = useRef<WebSource[]>([]);
   webSourcesRef.current = prefs.webSources || [];
+  const [driveIndexingIds, setDriveIndexingIds] = useState<Set<string>>(new Set());
+  const driveIndexRunRef = useRef('');
+  useEffect(() => {
+    const sources = prefs.webSources || [];
+    if (!sources.length || !authResolved) return;
+    const runKey = sources.map((x)=>x.url).join('|');
+    if (driveIndexRunRef.current === runKey) return;
+    driveIndexRunRef.current = runKey;
+    let cancelled = false;
+    const run = async () => {
+      if (!auth.currentUser) await loginAsGuest().catch(()=>undefined);
+      if (!auth.currentUser || cancelled) return;
+      for (const waitMs of [8000, 8000, 15000, 15000]) {
+        if (cancelled) return;
+        setDriveIndexingIds(new Set(webSourcesRef.current.map((x)=>x.id)));
+        const indexes = await indexWebSources(webSourcesRef.current.map((x)=>({url:x.url,driveIndex:x.driveIndex||[]})), waitMs);
+        if (cancelled || !indexes.length) continue;
+        const next = webSourcesRef.current.map((source)=>{
+          const upd = indexes.find((e:any)=>e.url===source.url);
+          if (!upd) return source;
+          const byKey=new Map((source.driveIndex||[]).map((e)=>[`${e.kind}:${e.id}`,e]));
+          for (const e of upd.entries||[]) byKey.set(`${e.kind}:${e.id}`,e);
+          const driveIndex=[...byKey.values()];
+          return {...source,driveIndex,driveLinkCount:driveIndex.length,driveIndexComplete:Boolean(source.driveIndexComplete||upd.complete),driveIndexUpdatedAt:Date.now(),updatedAt:Date.now()};
+        });
+        webSourcesRef.current=next; saveWebSourcesLocal(next);
+        setPrefs((prev)=>({...prev,webSources:next}));
+        if (auth.currentUser && !auth.currentUser.isAnonymous) void saveUserPreferences(auth.currentUser.uid,{webSources:next}).catch(()=>undefined);
+        if (indexes.every((e:any)=>e.complete)) break;
+        await new Promise((r)=>setTimeout(r,3000));
+      }
+      if (!cancelled) setDriveIndexingIds(new Set());
+    };
+    void run();
+    return ()=>{cancelled=true;};
+  }, [prefs.webSources?.length, authResolved]);
   const catalogPoolRef = useRef<VideoItem[]>([]);
   catalogPoolRef.current = catalogPool;
 
@@ -2112,6 +2150,7 @@ function YuCineApp() {
           }}
           channels={visibleChannels}
           webSources={prefs.webSources || []}
+          driveIndexingIds={driveIndexingIds}
           onAddWebSource={handleAddWebSource}
           onRemoveWebSource={handleRemoveWebSource}
           onRefreshWebSource={handleRefreshWebSource}
