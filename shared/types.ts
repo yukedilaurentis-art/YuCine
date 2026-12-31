@@ -46,6 +46,10 @@ export interface VideoSourceOption {
   mimeType?: string;
   youtubeVideoId?: string;
   youtubeUrl?: string;
+  // Fonte oficial gratuita (Dailymotion/PeerTube): reprodução só pelo
+  // embed oficial público, igual ao YouTube; nada hospedado/extraído.
+  officialEmbedUrl?: string;
+  officialSourceName?: string;
 }
 
 export interface VideoItem {
@@ -106,10 +110,16 @@ export interface VideoItem {
   // aparece mesmo sem título no documento; título vem do arquivo/catálogo.
   documentLink?: boolean;
   provenVideo?: boolean;
+  officialPageUrl?: string;
   // YouTube: reprodução só pelo embed oficial; o YuCine não hospeda
   // nem extrai o stream do vídeo.
   youtubeVideoId?: string;
   youtubeUrl?: string;
+  // Fonte oficial gratuita (Dailymotion/PeerTube): streamUrl é o embed
+  // oficial público (officialEmbedUrl, o mesmo), source fica 'website'
+  // e channelId/channelName dizem a fonte ('dailymotion'/'peertube').
+  officialEmbedUrl?: string;
+  officialSourceName?: string;
   // Título de exibição já é o oficial brasileiro (metadado PT-BR),
   // ou ainda é o original interno aguardando metadado PT-BR.
   titleLanguage?: 'pt' | 'original';

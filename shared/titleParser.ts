@@ -1,5 +1,5 @@
 import type { AudioType } from './types.js';
-import { isCodeJunkTitle } from './workFilter.js';
+import { isCodeJunkTitle, isRandomCodeTitle } from './workFilter.js';
 
 export interface ParsedTitleResult {
   cleanTitle: string;
@@ -86,7 +86,7 @@ function titleCasePretty(text: string): string {
  * por parseCleanMediaTitle/cleanSeriesName; aqui ele só sai do nome.
  */
 function cleanWorkTitleUncached(rawTitle: string): string {
-  if (isCodeJunkTitle(rawTitle)) return '';
+  if (isCodeJunkTitle(rawTitle) || isRandomCodeTitle(rawTitle)) return '';
   let text = String(rawTitle || '').normalize('NFKC')
     .replace(/https?:\/\/\S+/gi, ' ')
     .replace(/t\.me\/\S+/gi, ' ')
@@ -105,6 +105,14 @@ function cleanWorkTitleUncached(rawTitle: string): string {
     return noiseOnly ? ' ' : whole;
   });
   text = text.replace(/[._+]+/g, ' ').replace(/[\[\](){}]+/g, ' ').replace(/\s+/g, ' ').trim();
+  // Marcador de episódio/temporada nunca faz parte do nome exibido nem
+  // da busca de capa: "Serie Boa S01E02" é só "Serie Boa".
+  text = text
+    .replace(/\b[st]\d{1,3}\s*[ex]\s*\d{1,5}\b/gi, ' ')
+    .replace(/\b\d{1,3}\s*x\s*\d{1,5}\b/gi, ' ')
+    .replace(/\b(?:temporada|season|temp)\.?\s*:?\s*\d{1,3}\b/gi, ' ')
+    .replace(/\b(?:epis[oó]dio|episode|cap[ií]tulo|ep|cap)\.?\s*[-:#]?\s*\d{1,5}\b/gi, ' ')
+    .replace(/\s+/g, ' ').trim();
   // Frases de ruído em qualquer posição.
   const accentClass: Record<string, string> = {
     a: '[aáàâã]', e: '[eéê]', i: '[ií]', o: '[oóôõ]', u: '[uú]', c: '[cç]',
@@ -292,7 +300,7 @@ export function normalizeSeriesKey(rawSeries: string): string {
   );
 }
 
-function parseEpisodeMetadataUncached(rawText: string): {
+function parseEpisodeMetadataUncached(rawText: string, explicitOnly = false): {
   seriesTitle?: string;
   seriesKey?: string;
   seasonNumber?: number;
@@ -355,8 +363,10 @@ function parseEpisodeMetadataUncached(rawText: string): {
     }
   }
 
-  // S01 - 02 / Season 1 - 02 (temporada com episodio solto depois)
-  if (!episodeNumber) {
+  // S01 - 02 / Season 1 - 02 (temporada com episodio solto depois).
+  // No modo explícito (arquivo individual) número solto não vira episódio:
+  // "Filme - 2" é continuação, "Nome (2024)" é ano.
+  if (!episodeNumber && !explicitOnly) {
     const bareMatch = source.match(
       /\b(?:temporada|season|series|temp|[st])\.?\s*:?\s*0*(\d{1,3})\b[\s._\-–—:|,\[\](){}]+0*(\d{1,5})\b/i
     );
@@ -367,19 +377,21 @@ function parseEpisodeMetadataUncached(rawText: string): {
     }
   }
 
-  // Ep 01, EP.02, Episódio 03, Capítulo 04, Cap 5, Parte 6
+  // Ep 01, EP.02, Episódio 03, Capítulo 04, Cap 5 (Parte 6 só no modo
+  // legenda: em arquivo individual "Parte 2" costuma ser filme).
   if (!episodeNumber) {
-    const epMatch = source.match(
-      /(?:^|[\s[\]():|\-–—#])(?:ep(?:is[oó]dio)?|cap(?:[ií]tulo)?|parte?|part)\.?\s*[-:#]?\s*0*(\d{1,5})\b/i
-    );
+    const epMatch = source.match(explicitOnly
+      ? /(?:^|[\s[\]():|\-–—#])(?:ep(?:is[oó]dio)?|cap(?:[ií]tulo)?)\.?\s*[-:#]?\s*0*(\d{1,5})\b/i
+      : /(?:^|[\s[\]():|\-–—#])(?:ep(?:is[oó]dio)?|cap(?:[ií]tulo)?|parte?|part)\.?\s*[-:#]?\s*0*(\d{1,5})\b/i);
     if (epMatch) {
       episodeNumber = Number.parseInt(epMatch[1], 10);
       matchedToken = epMatch[0];
     }
   }
 
-  // Trailing " - 01" or "(1/20)" or "#01"
-  if (!episodeNumber) {
+  // Trailing " - 01" or "(1/20)" or "#01" (só legenda/canal; arquivo
+  // individual com número no fim continua filme).
+  if (!episodeNumber && !explicitOnly) {
     const slashMatch = source.match(/\(\s*0*(\d{1,3})\s*\/\s*\d{1,3}\s*\)/);
     if (slashMatch) {
       episodeNumber = Number.parseInt(slashMatch[1], 10);
@@ -387,7 +399,7 @@ function parseEpisodeMetadataUncached(rawText: string): {
     }
   }
 
-  if (!episodeNumber) {
+  if (!episodeNumber && !explicitOnly) {
     const trailMatch = source.match(/(?:[-–—|:]\s*|#)0*(\d{1,3})(?:\s*fim|\s*final)?$/i);
     if (trailMatch) {
       const candidate = Number.parseInt(trailMatch[1], 10);
@@ -438,11 +450,25 @@ function parseEpisodeMetadataUncached(rawText: string): {
   };
 }
 
-function parseCleanMediaTitleUncached(rawTitle: string, rawContext = ''): ParsedTitleResult {
-  const combined = `${rawTitle || ''} ${rawContext || ''}`.trim();
+export interface ParseCleanMediaTitleOptions {
+  // Arquivo/link individual: episódio só com marcador explícito
+  // (SxxExx, episódio, capítulo) no próprio nome/título daquele link.
+  explicitEpisodeOnly?: boolean;
+  // Contexto é de outros itens (caption com vários links, página com
+  // vários títulos): não herda episódio, ano, áudio nem nome dele.
+  ignoreContext?: boolean;
+}
+
+function parseCleanMediaTitleUncached(
+  rawTitle: string,
+  rawContext = '',
+  options: ParseCleanMediaTitleOptions = {},
+): ParsedTitleResult {
+  const context = options.ignoreContext ? '' : rawContext;
+  const combined = `${rawTitle || ''} ${context || ''}`.trim();
   const audioType = detectAudioType(combined);
-  const fromTitle = parseEpisodeMetadata(rawTitle);
-  const fromContext = parseEpisodeMetadata(rawContext);
+  const fromTitle = parseEpisodeMetadata(rawTitle, options.explicitEpisodeOnly);
+  const fromContext = parseEpisodeMetadata(context, options.explicitEpisodeOnly);
   // Legenda "13x1" + nome do arquivo com a serie: junta os dois. Sem nome
   // em lugar nenhum, temporada/episodio continuam valendo (vinculo ao canal).
   const episodeInfo = fromTitle.seriesKey
@@ -461,7 +487,7 @@ function parseCleanMediaTitleUncached(rawTitle: string, rawContext = ''): Parsed
     const y = Number.parseInt(candidate, 10);
     return y >= 1900 && y <= 2029 ? String(y) : '';
   };
-  year = pickYear(rawText) || pickYear(String(rawContext || ''));
+  year = pickYear(rawText) || pickYear(String(context || ''));
   // Episódio: nome da obra é o da série limpo, nunca o marcador nem a
   // cauda do arquivo. Filme: nome limpo sem ano/ruído (ano fica à parte
   // para vincular, não aparece grudado no card).
@@ -472,7 +498,7 @@ function parseCleanMediaTitleUncached(rawTitle: string, rawContext = ''): Parsed
       ? seasonOnly.title
       : cleanWorkTitle(rawText.replace(/\b(?:canal|sinopse)\b/gi, ' '));
   if (text.length < 2) {
-    text = cleanWorkTitle(rawContext || '');
+    text = cleanWorkTitle(context || '');
   }
   const cleanTitle = text.slice(0, 120).trim();
   const displayTitle = cleanTitle;
@@ -535,26 +561,39 @@ export function cleanSeriesName(rawName: string): CleanSeriesName {
 }
 
 const episodeMetadataCache = new Map<string, ReturnType<typeof parseEpisodeMetadataUncached>>();
-export function parseEpisodeMetadata(rawText: string): ReturnType<typeof parseEpisodeMetadataUncached> {
-  const key = String(rawText || '');
-  if (key.length > 2000) return parseEpisodeMetadataUncached(key);
+export function parseEpisodeMetadata(
+  rawText: string,
+  explicitOnly = false,
+): ReturnType<typeof parseEpisodeMetadataUncached> {
+  const text = String(rawText || '');
+  const key = `${explicitOnly ? 'explicit' : 'legenda'}\0${text}`;
+  if (text.length > 2000) return parseEpisodeMetadataUncached(text, explicitOnly);
   const cached = episodeMetadataCache.get(key);
   if (cached) return { ...cached };
-  const result = parseEpisodeMetadataUncached(key);
+  const result = parseEpisodeMetadataUncached(text, explicitOnly);
   if (episodeMetadataCache.size > 4000) episodeMetadataCache.clear();
   episodeMetadataCache.set(key, result);
   return { ...result };
 }
 
 const cleanMediaTitleCache = new Map<string, ParsedTitleResult>();
-export function parseCleanMediaTitle(rawTitle: string, rawContext = ''): ParsedTitleResult {
+/** Episódio só com marcador explícito no próprio texto (SxxExx/episódio/capítulo). */
+export function parseExplicitEpisodeMetadata(rawText: string): ReturnType<typeof parseEpisodeMetadataUncached> {
+  return parseEpisodeMetadata(rawText, true);
+}
+
+export function parseCleanMediaTitle(
+  rawTitle: string,
+  rawContext = '',
+  options: ParseCleanMediaTitleOptions = {},
+): ParsedTitleResult {
   const title = String(rawTitle || '');
   const context = String(rawContext || '');
-  if (title.length + context.length > 2500) return parseCleanMediaTitleUncached(title, context);
-  const key = `${title}\0${context}`;
+  if (title.length + context.length > 2500) return parseCleanMediaTitleUncached(title, context, options);
+  const key = `${title}\0${context}\0${options.explicitEpisodeOnly ? 'e' : ''}${options.ignoreContext ? 'i' : ''}`;
   const cached = cleanMediaTitleCache.get(key);
   if (cached) return { ...cached };
-  const result = parseCleanMediaTitleUncached(title, context);
+  const result = parseCleanMediaTitleUncached(title, context, options);
   if (cleanMediaTitleCache.size > 6000) cleanMediaTitleCache.clear();
   cleanMediaTitleCache.set(key, result);
   return { ...result };

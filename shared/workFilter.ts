@@ -122,10 +122,56 @@ function looksRandomToken(word: string): boolean {
   return false;
 }
 
+function gibberishToken(token: string): boolean {
+  const plain = token.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const letters = plain.replace(/[^A-Za-z]/g, '');
+  if (/[^aeiouAEIOU]{4,}/.test(letters)) return true;
+  const accentedVowels = (token.match(/[áéíóúâêôãõà]/gi) || []).length;
+  const plainVowels = (token.match(/[aeiou]/gi) || []).length;
+  // "YYJÁÉ"/"XQZWé": vogal só acentuada grudada em código curto.
+  if (accentedVowels >= 1 && plainVowels === 0 && token.length <= 8
+    && /[^aeiouáéíóúâêôãõà]{2,}/i.test(token)) return true;
+  return false;
+}
+
+/**
+ * Nome-código aleatório ("YYJÁÉ.mp4", hash, "VID_20240101", "abc123"):
+ * nunca é display, rawTitle nem busca de capa. Título normal com número
+ * de continuação/ano ("Duna 2", "1917", "Se7en") não é código.
+ */
+export function isRandomCodeTitle(rawTitle?: string): boolean {
+  const title = String(rawTitle || '').trim();
+  if (!title) return false;
+  if (isCodeJunkTitle(title)) return true;
+  const bare = title.replace(VIDEO_EXT_RE, '').replace(NON_VIDEO_EXT_RE, '').trim();
+  if (/^(?:vid|img|mov|dsc|pxl|wa|whatsapp|screen|gravacao|gravação|video|vídeo|file|arquivo|media|stream|master|index|playlist|manifest|output|download|baixar|generic|generico|genérico|sem[-_ ]?nome|untitled)[-_ ]?\d*$/i.test(bare)) return true;
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(bare)) return true;
+  const originalTokens = bare.split(/[^A-Za-zÀ-ÿ0-9]+/).filter(Boolean);
+  const meaningful = originalTokens.filter((token) => {
+    const plain = token.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    return !GENERIC_WORDS.has(plain) && !/^(19|20)\d{2}$/.test(plain)
+      && !/^\d{3,4}p$/i.test(plain) && !/^s\d{1,3}e\d{1,5}$/i.test(plain)
+      && !/^\d{1,3}x\d{1,5}$/i.test(plain)
+      && !/^(?:ep|cap|temporada|season|episode|episodio|capitulo|parte|part|dublado|legendado|dual|audio|hd|fhd|uhd|bluray|webrip|web|dl|x264|x265|h264|h265|hevc|aac|ac3)$/i.test(plain);
+  });
+  if (!meaningful.length) return false; // só marcador/ano/genérico: não é código
+  const codeLike = (token: string) => {
+    const plain = token.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    if (/^\d+$/.test(plain)) return false; // número de continuação/ano
+    if (gibberishToken(token)) return true;
+    if (looksRandomToken(plain)) return true;
+    // Token curto misturando letra e dígito sem vogal legível: "x9k2".
+    if (plain.length >= 4 && /\d/.test(plain) && /[a-z]/.test(plain)
+      && !/[aeiou]/.test(plain)) return true;
+    return false;
+  };
+  return meaningful.every(codeLike);
+}
+
 /** Título de obra de verdade: nome de filme/série, não arquivo aleatório. */
 export function isWorkTitle(rawTitle?: string): boolean {
   let title = String(rawTitle || '').trim();
-  if (!title || isCodeJunkTitle(title)) return false;
+  if (!title || isCodeJunkTitle(title) || isRandomCodeTitle(title)) return false;
   if (hasNonVideoExtension(title)) return false;
   title = title.replace(VIDEO_EXT_RE, '').trim();
   if (/^https?:\/\//i.test(title)) return false;
@@ -194,6 +240,7 @@ export interface SourceWorkLike {
   titleIsCustom?: boolean;
   documentLink?: boolean;
   provenVideo?: boolean;
+  officialPageUrl?: string;
   youtubeVideoId?: string;
   youtubeUrl?: string;
   channelName?: string;
@@ -254,7 +301,8 @@ export function isRealSourceWork(item: SourceWorkLike): boolean {
         || namedProof;
     } catch { webInnerProof = false; }
   }
-  if (item.source === 'youtube' && (item.duration || 0) > 0 && (item.duration || 0) < 120) return false;
+  // Menos de 2 min conhecidos não é filme/série, de fonte nenhuma.
+  if ((item.duration || 0) > 0 && (item.duration || 0) < 120) return false;
   const youtubeId = String(item.youtubeVideoId || '').trim();
   const youtubeProof = item.source === 'youtube'
     && /^[A-Za-z0-9_-]{11}$/.test(youtubeId)
@@ -262,14 +310,23 @@ export function isRealSourceWork(item: SourceWorkLike): boolean {
   // YouTube só vale pelo embed oficial; stream extraído/proxy fora.
   if (item.source === 'youtube' && !youtubeProof) return false;
   const playableProof = youtubeProof
-    || (item.source !== 'youtube' && item.provenVideo === true)
+    || (item.source !== 'youtube' && item.provenVideo === true && Boolean(stream))
     || /^\/api\/(telegram|drive)\/(stream|transcode)\b/.test(stream)
     || webInnerProof
     || (!stream.startsWith('/api/web-source/') && (VIDEO_EXT_RE.test(`.${ext}`)
       || mime.startsWith('video/')
       || mime.includes('mpegurl')
       || mime.includes('dash+xml')));
-  if (!playableProof) return false;
+  if (!playableProof) {
+    // Página oficial titulada sem stream público (login/DRM/protegido):
+    // entra só para abrir no site, nunca fingindo reprodução no YuCine.
+    const official = String(item.officialPageUrl || '').trim();
+    return Boolean(!stream && official && /^https:\/\//i.test(official)
+      && !/\/(?:login|logout|sign-?in|sign-?up|register|auth|oauth|password|captcha)(\/|$|\?)/i.test(official)
+      && item.provenVideo !== true
+      && (isWorkTitle(item.title) || isWorkTitle(item.seriesTitle)
+        || (item.titleIsCustom && isWorkTitle(item.title))));
+  }
   if (item.titleIsCustom && isWorkTitle(item.title)) return true;
   // PDF/site/Drive sem nome específico não aparece, mesmo sendo vídeo
   // real: documentLink não transforma código lixo/genérico em obra.
