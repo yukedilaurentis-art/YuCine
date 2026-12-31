@@ -444,7 +444,7 @@ function extractVideoMeta(
     `${channelName} ${rawCaption}`
   );
   const isNovelinha = Boolean(
-    parsed.episodeNumber && (novelinhaChannelHint || (duration > 0 && duration <= 2100))
+    parsed.episodeNumber && (novelinhaChannelHint || (duration > 0 && duration <= 900))
   );
 
   return {
@@ -759,17 +759,36 @@ async function fetchTelegramVideoLocation(
 }
 
 const CHUNK_TIMEOUT_MS = 15000;
-const DEFAULT_STREAM_WINDOW_BYTES = 1024 * 1024; // 1 MB progressive chunked window (206 Partial Content)
+// Janela grande por requisicao: antes 1 MB forcava dezenas de idas e
+// voltas (cada uma reabria o download no Telegram) e o video travava
+// carregando mesmo sendo curto.
+const DEFAULT_STREAM_WINDOW_BYTES = 8 * 1024 * 1024;
+const PART_BYTES = 512 * 1024; // maximo do upload.getFile
+const PARALLEL_PARTS = 4; // partes baixadas ao mesmo tempo, escritas em ordem
+const HEAD_CACHE_PARTS = 4; // inicio do video (2 MB) guardado em memoria
+const HEAD_CACHE_MAX_VIDEOS = 24;
+const headPartCache = new Map<string, Map<number, Buffer>>();
 
-async function nextChunkWithTimeout<T>(
-  iterator: AsyncIterator<T>,
-  timeoutMs: number
-): Promise<IteratorResult<T>> {
+function cacheHeadPart(key: string, partIndex: number, buf: Buffer) {
+  if (partIndex >= HEAD_CACHE_PARTS) return;
+  let parts = headPartCache.get(key);
+  if (!parts) {
+    if (headPartCache.size >= HEAD_CACHE_MAX_VIDEOS) {
+      const oldest = headPartCache.keys().next().value;
+      if (oldest) headPartCache.delete(oldest);
+    }
+    parts = new Map();
+    headPartCache.set(key, parts);
+  }
+  parts.set(partIndex, buf);
+}
+
+async function fetchPartWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
   let timer: NodeJS.Timeout | null = null;
   try {
     return await Promise.race([
-      iterator.next(),
-      new Promise<IteratorResult<T>>((_, reject) => {
+      promise,
+      new Promise<T>((_, reject) => {
         timer = setTimeout(() => reject(new Error('CHUNK_TIMEOUT')), timeoutMs);
       }),
     ]);
@@ -825,106 +844,121 @@ export async function streamTelegramVideo(
 
     const contentLength = end - start + 1;
     let aborted = false;
-    const markAborted = () => {
-      if (!res.writableFinished) {
-        aborted = true;
-      }
-    };
-    res.on('close', markAborted);
+    res.on('close', () => {
+      if (!res.writableFinished) aborted = true;
+    });
+    req.socket?.setNoDelay?.(true);
 
-    let sentBytes = 0;
-    let headersCommitted = false;
+    // Cabecalhos na hora: o player ja sabe tamanho/tipo e comeca a
+    // preparar enquanto o primeiro trecho ainda vem do Telegram.
+    res.status(206);
+    res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
+    res.setHeader('Content-Type', locInfo.mimeType);
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Content-Length', String(contentLength));
+    res.setHeader('Cache-Control', 'private, max-age=1800');
+    res.setHeader('X-Accel-Buffering', 'no');
+    if (req.method === 'HEAD') {
+      res.end();
+      return;
+    }
+    res.flushHeaders?.();
+
+    const cacheKey = `${uid}:${channelId}:${messageId}`;
     let refreshedRef = false;
     let reconnectedOnce = false;
 
-    const commitHeaders = () => {
-      if (headersCommitted) return;
-      headersCommitted = true;
-      res.status(206);
-      res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
-      res.setHeader('Content-Type', locInfo!.mimeType);
-      res.setHeader('Accept-Ranges', 'bytes');
-      res.setHeader('Content-Length', String(contentLength));
-      res.setHeader('Cache-Control', 'private, max-age=1800');
-      res.setHeader('X-Accel-Buffering', 'no');
-    };
-
-    for (let attempt = 0; attempt < 3 && !aborted && sentBytes < contentLength; attempt++) {
-      const currentOffset = start + sentBytes;
-      const currentLimit = contentLength - sentBytes;
-      const iterable = entry.client.iterDownload({
-        file: locInfo.msgMedia,
-        offset: bigInt(currentOffset),
-        limit: currentLimit,
-        requestSize: 512 * 1024,
-        dcId: locInfo.dcId,
-      });
-      const iterator = iterable[Symbol.asyncIterator]();
-
-      try {
-        while (!aborted && sentBytes < contentLength) {
-          const step = await nextChunkWithTimeout(iterator, CHUNK_TIMEOUT_MS);
-          if (step.done || !step.value) break;
-
-          let chunk = Buffer.isBuffer(step.value) ? step.value : Buffer.from(step.value);
-          if (chunk.length === 0) break;
-
-          const remaining = contentLength - sentBytes;
-          if (chunk.length > remaining) {
-            chunk = chunk.subarray(0, remaining);
+    const fetchPart = async (partIndex: number): Promise<Buffer> => {
+      const cached = headPartCache.get(cacheKey)?.get(partIndex);
+      if (cached) return cached;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const location = new Api.InputDocumentFileLocation({
+            id: locInfo!.doc.id,
+            accessHash: locInfo!.doc.accessHash,
+            fileReference: locInfo!.doc.fileReference,
+            thumbSize: '',
+          });
+          const result = await fetchPartWithTimeout(
+            entry.client.invoke(
+              new Api.upload.GetFile({
+                location,
+                offset: bigInt(partIndex * PART_BYTES),
+                limit: PART_BYTES,
+              }),
+              locInfo!.dcId
+            ),
+            CHUNK_TIMEOUT_MS
+          );
+          if (result instanceof Api.upload.FileCdnRedirect) {
+            throw new Error('CDN_REDIRECT');
           }
-
-          commitHeaders();
-          sentBytes += chunk.length;
-
-          if (!res.write(chunk)) {
-            await new Promise<void>((resolve) => {
-              const onDone = () => {
-                res.removeListener('drain', onDone);
-                res.removeListener('close', onDone);
-                resolve();
-              };
-              res.once('drain', onDone);
-              res.once('close', onDone);
-            });
+          const buf = Buffer.isBuffer(result.bytes) ? result.bytes : Buffer.from(result.bytes);
+          cacheHeadPart(cacheKey, partIndex, buf);
+          return buf;
+        } catch (err: unknown) {
+          const rpc = err as { errorMessage?: string; message?: string };
+          const errMsg = rpc?.errorMessage || rpc?.message || '';
+          if (!refreshedRef && (errMsg.includes('FILE_REFERENCE') || errMsg.includes('FILEREF'))) {
+            refreshedRef = true;
+            const refreshed = await fetchTelegramVideoLocation(entry.client, uid, channelId, messageId, true);
+            if (refreshed) {
+              locInfo = refreshed;
+              continue;
+            }
           }
-        }
-        break;
-      } catch (err: unknown) {
-        await iterator.return?.().catch(() => undefined);
-        const rpc = err as { errorMessage?: string; message?: string; newDc?: number };
-        const errMsg = rpc?.errorMessage || rpc?.message || '';
-
-        if (!refreshedRef && (errMsg.includes('FILE_REFERENCE') || errMsg.includes('FILEREF'))) {
-          refreshedRef = true;
-          const refreshed = await fetchTelegramVideoLocation(entry.client, uid, channelId, messageId, true);
-          if (refreshed) {
-            locInfo = refreshed;
+          if (
+            !reconnectedOnce &&
+            (errMsg.includes('CONNECTION_NOT_INITED') ||
+              errMsg.includes('disconnected') ||
+              errMsg.includes('Not connected') ||
+              errMsg === 'CHUNK_TIMEOUT' ||
+              errMsg === 'TIMEOUT')
+          ) {
+            reconnectedOnce = true;
+            await entry.client.connect().catch(() => undefined);
             continue;
           }
-        }
-        if (
-          !reconnectedOnce &&
-          (errMsg.includes('CONNECTION_NOT_INITED') ||
-            errMsg.includes('disconnected') ||
-            errMsg.includes('Not connected') ||
-            errMsg === 'CHUNK_TIMEOUT')
-        ) {
-          reconnectedOnce = true;
-          await entry.client.connect().catch(() => undefined);
-          continue;
-        }
-        throw err;
-      } finally {
-        if (aborted) {
-          await iterator.return?.().catch(() => undefined);
+          if (attempt === 2) throw err;
         }
       }
-    }
+      throw new Error('PART_FAILED');
+    };
 
-    if (!headersCommitted && !aborted) {
-      res.status(502).json({ error: 'Não foi possível carregar este trecho do vídeo.' });
-      return;
+    const firstPart = Math.floor(start / PART_BYTES);
+    const lastPart = Math.floor(end / PART_BYTES);
+    const inFlight = new Map<number, Promise<Buffer>>();
+    const launch = (idx: number) => {
+      if (idx > lastPart || inFlight.has(idx)) return;
+      const p = fetchPart(idx);
+      p.catch(() => undefined); // erro tratado na hora de escrever
+      inFlight.set(idx, p);
+    };
+    for (let i = 0; i < PARALLEL_PARTS; i++) launch(firstPart + i);
+
+    let sentBytes = 0;
+    for (let idx = firstPart; idx <= lastPart && !aborted && sentBytes < contentLength; idx++) {
+      launch(idx + PARALLEL_PARTS);
+      const part = await inFlight.get(idx)!;
+      inFlight.delete(idx);
+      if (aborted) break;
+      const partStart = idx * PART_BYTES;
+      const sliceStart = Math.max(0, start - partStart);
+      const sliceEnd = Math.min(part.length, end - partStart + 1);
+      if (sliceEnd <= sliceStart) continue;
+      const chunk = part.subarray(sliceStart, sliceEnd);
+      sentBytes += chunk.length;
+      if (!res.write(chunk)) {
+        await new Promise<void>((resolve) => {
+          const onDone = () => {
+            res.removeListener('drain', onDone);
+            res.removeListener('close', onDone);
+            resolve();
+          };
+          res.once('drain', onDone);
+          res.once('close', onDone);
+        });
+      }
     }
 
     if (!res.writableEnded) {
@@ -958,7 +992,7 @@ async function probeInternalMedia(key: string, internalUrl: string): Promise<Pro
   try {
     const { stdout } = await execFileAsync(
       'ffprobe',
-      ['-v', 'quiet', '-analyzeduration', '2000000', '-probesize', '2000000', '-print_format', 'json', '-show_streams', internalUrl],
+      ['-v', 'quiet', '-analyzeduration', '500000', '-probesize', '500000', '-print_format', 'json', '-show_streams', internalUrl],
       { timeout: 10000, maxBuffer: 512 * 1024 }
     );
     const parsed = JSON.parse(stdout) as {
@@ -1008,9 +1042,9 @@ export async function transcodeTelegramVideo(
     '-loglevel',
     'error',
     '-analyzeduration',
-    '2000000',
+    '500000',
     '-probesize',
-    '2000000',
+    '500000',
     '-seekable',
     '1',
     ...(startSec > 0 ? ['-ss', startSec.toFixed(2)] : []),
