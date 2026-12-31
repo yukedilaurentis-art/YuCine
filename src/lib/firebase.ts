@@ -25,6 +25,7 @@ import {
   getDocs,
   getFirestore,
   limit,
+  onSnapshot,
   query,
   runTransaction,
   serverTimestamp,
@@ -315,22 +316,77 @@ function localTelegramSourcePrefs(): TelegramSourcePrefs | null {
   } catch { return null; }
 }
 
-export function normalizeSeriesOverrides(raw: unknown): SeriesOverride[] {
+export function normalizeSeriesOverrides(raw: unknown, max = 300): SeriesOverride[] {
   if (!Array.isArray(raw)) return [];
-  const seen = new Set<string>();
-  const out: SeriesOverride[] = [];
-  for (const entry of raw.slice(0, 60)) {
+  const byIdentity = new Map<string, SeriesOverride>();
+  for (const entry of raw.slice(0, max)) {
     if (!entry || typeof entry !== 'object') continue;
     const e = entry as Record<string, unknown>;
     const id = String(e.id || '').slice(0, 140);
-    if (!id || seen.has(id)) continue;
+    if (!id) continue;
+    const channelId = typeof e.channelId === 'string' ? e.channelId.trim().slice(0, 80) : '';
     const title = typeof e.title === 'string' ? e.title.trim().slice(0, 90) : '';
     const posterUrl = safeUrl(typeof e.posterUrl === 'string' ? e.posterUrl : '');
-    if (!title && !posterUrl) continue;
-    seen.add(id);
-    out.push({ id, ...(title ? { title } : {}), ...(posterUrl ? { posterUrl } : {}) });
+    const updatedAt = clamp(Math.round(Number(e.updatedAt || e.updatedAtMs || 0)), 0, 4102444800000);
+    // Entrada vazia com data e remocao valida (nome/capa apagados).
+    if (!title && !posterUrl && !updatedAt) continue;
+    const normalized: SeriesOverride = {
+      id,
+      ...(channelId ? { channelId } : {}),
+      ...(title ? { title } : {}),
+      ...(posterUrl ? { posterUrl } : {}),
+      ...(updatedAt ? { updatedAt } : {}),
+    };
+    const identity = `${channelId}\u0000${id}`;
+    const previous = byIdentity.get(identity);
+    if (!previous || (normalized.updatedAt || 0) >= (previous.updatedAt || 0)) byIdentity.set(identity, normalized);
   }
-  return out;
+  return [...byIdentity.values()];
+}
+
+function globalOverrideDocId(entry: SeriesOverride): string {
+  const identity = `${entry.channelId || ''}\u0000${entry.id}`;
+  let hash = 2166136261;
+  for (let i = 0; i < identity.length; i++) {
+    hash ^= identity.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return sanitizeId(`${entry.channelId || 'global'}_${entry.id}_${(hash >>> 0).toString(36)}`);
+}
+
+// Edicoes globais: nome, capa e juncao feitos por uma pessoa valem para
+// todos os usuarios naquele mesmo canal. Leitura publica do catalogo de
+// edicoes; escrita so de conta logada (nao anonima), pelas regras.
+export function subscribeGlobalSeriesOverrides(
+  onChange: (list: SeriesOverride[]) => void
+): () => void {
+  const q = query(collection(db, 'globalSeriesOverrides'), limit(1000));
+  return onSnapshot(
+    q,
+    (snap) => onChange(normalizeSeriesOverrides(snap.docs.map((d) => d.data()), 1000)),
+    () => undefined
+  );
+}
+
+export async function saveGlobalSeriesOverride(user: User, entry: SeriesOverride): Promise<void> {
+  if (user.isAnonymous || !entry.id || !entry.channelId) return;
+  const normalized = normalizeSeriesOverrides([entry], 1)[0];
+  if (!normalized) return;
+  const docId = globalOverrideDocId(normalized);
+  const path = `globalSeriesOverrides/${docId}`;
+  try {
+    await setDoc(doc(db, 'globalSeriesOverrides', docId), {
+      ownerId: user.uid,
+      id: normalized.id,
+      channelId: normalized.channelId,
+      title: normalized.title || '',
+      posterUrl: normalized.posterUrl || '',
+      updatedAtMs: normalized.updatedAt || Date.now(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
 }
 
 export async function loadOrCreateProfile(user: User): Promise<UserPreferences> {
@@ -602,27 +658,116 @@ export async function deleteEncryptedTelegramFromCloud(user: User): Promise<void
   }
 }
 
+
+// Favorito/lista de serie guarda a serie inteira: nome, capa, identidade e
+// todos os episodios. Assim apagar o app e entrar de novo nao transforma a
+// serie num episodio solto com o nome original.
+function cleanText(raw: unknown, max: number): string {
+  return typeof raw === 'string' ? raw.slice(0, max) : '';
+}
+function cleanOptionalNumber(raw: unknown, min: number, max: number): number | undefined {
+  const value = Number(raw || 0);
+  return Number.isFinite(value) && value > 0 ? clamp(Math.round(value), min, max) : undefined;
+}
+function serializeSavedEpisode(item: VideoItem, parentPoster = ''): Record<string, unknown> {
+  const posterUrl = safeUrl(item.posterUrl);
+  return {
+    videoKey: sanitizeId(item.videoKey),
+    source: item.source,
+    title: (item.title || 'Vídeo').slice(0, 200),
+    rawTitle: (item.rawTitle || '').slice(0, 300),
+    channelId: (item.channelId || '').slice(0, 80),
+    channelName: (item.channelName || '').slice(0, 120),
+    channelPhotoUrl: safeUrl(item.channelPhotoUrl),
+    // Nao repete capa da galeria em cada episodio; ela fica no card da serie.
+    posterUrl: posterUrl.startsWith('data:image/') && posterUrl === parentPoster ? '' : posterUrl,
+    streamUrl: safeUrl(item.streamUrl),
+    duration: clamp(Math.round(item.duration || 0), 0, 86400),
+    sizeBytes: clamp(Math.round(item.sizeBytes || 0), 0, 100000000000),
+    year: (item.year || '').slice(0, 12),
+    date: clamp(Math.round(item.date || 0), 0, 4102444800),
+    mimeType: (item.mimeType || '').slice(0, 80),
+    messageId: clamp(Math.round(item.messageId || 0), 0, 1000000000),
+    telegramKind: item.telegramKind || '',
+    audioType: item.audioType || '',
+    seriesTitle: (item.seriesTitle || '').slice(0, 200),
+    seriesKey: (item.seriesKey || '').slice(0, 140),
+    seasonNumber: clamp(Math.round(item.seasonNumber || 0), 0, 1000),
+    episodeNumber: clamp(Math.round(item.episodeNumber || 0), 0, 100000),
+    episodeTitle: (item.episodeTitle || '').slice(0, 200),
+    folderName: (item.folderName || '').slice(0, 200),
+    posterIsCustom: Boolean(item.posterIsCustom),
+    posterSearchTitle: (item.posterSearchTitle || '').slice(0, 200),
+  };
+}
+function serializeSavedItem(item: VideoItem): Record<string, unknown> {
+  const posterUrl = safeUrl(item.posterUrl);
+  return {
+    ...serializeSavedEpisode(item, posterUrl),
+    posterUrl,
+    episodes: (item.episodes || []).slice(0, 1000).map((episode) => serializeSavedEpisode(episode, posterUrl)),
+  };
+}
+function deserializeSavedEpisode(raw: unknown, parent?: Record<string, unknown>): VideoItem | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const data = raw as Record<string, unknown>;
+  const videoKey = cleanText(data.videoKey, 128);
+  if (!videoKey) return null;
+  const posterUrl = safeUrl(cleanText(data.posterUrl, 260000));
+  const parentPoster = parent ? safeUrl(cleanText(parent.posterUrl, 260000)) : '';
+  const telegramKind = cleanText(data.telegramKind, 20);
+  const audioType = cleanText(data.audioType, 20);
+  return {
+    videoKey,
+    source: normalizeVideoSource(data.source),
+    title: cleanText(data.title, 200) || 'Vídeo',
+    rawTitle: cleanText(data.rawTitle, 300) || undefined,
+    channelId: cleanText(data.channelId, 80),
+    channelName: cleanText(data.channelName, 120),
+    channelPhotoUrl: safeUrl(cleanText(data.channelPhotoUrl, 1000)) || undefined,
+    posterUrl: posterUrl || (parent?.posterIsCustom === true ? parentPoster : ''),
+    streamUrl: safeUrl(cleanText(data.streamUrl, 1000)),
+    duration: clamp(Math.round(Number(data.duration || 0)), 0, 86400),
+    sizeBytes: clamp(Math.round(Number(data.sizeBytes || 0)), 0, 100000000000),
+    year: cleanText(data.year, 12),
+    date: cleanOptionalNumber(data.date, 0, 4102444800),
+    mimeType: cleanText(data.mimeType, 80) || undefined,
+    messageId: cleanOptionalNumber(data.messageId, 0, 1000000000),
+    telegramKind: telegramKind === 'channel' || telegramKind === 'group' || telegramKind === 'saved' ? telegramKind : undefined,
+    audioType: audioType === 'Dublado' || audioType === 'Legendado' ? audioType : undefined,
+    seriesTitle: cleanText(data.seriesTitle, 200) || undefined,
+    seriesKey: cleanText(data.seriesKey, 140) || undefined,
+    seasonNumber: cleanOptionalNumber(data.seasonNumber, 1, 1000),
+    episodeNumber: cleanOptionalNumber(data.episodeNumber, 1, 100000),
+    episodeTitle: cleanText(data.episodeTitle, 200) || undefined,
+    folderName: cleanText(data.folderName, 200) || undefined,
+    posterIsCustom: data.posterIsCustom === true || (!posterUrl && parent?.posterIsCustom === true),
+    posterSearchTitle: cleanText(data.posterSearchTitle, 200) || undefined,
+  };
+}
+function deserializeSavedItem(raw: unknown): VideoItem | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const data = raw as Record<string, unknown>;
+  const item = deserializeSavedEpisode(data);
+  if (!item) return null;
+  const episodes = Array.isArray(data.episodes)
+    ? data.episodes.slice(0, 1000).map((episode) => deserializeSavedEpisode(episode, data)).filter((episode): episode is VideoItem => Boolean(episode))
+    : [];
+  return episodes.length ? { ...item, episodes } : item;
+}
+
 export async function listFavoritesFromCloud(uid: string): Promise<VideoItem[]> {
   const path = `users/${uid}/favorites`;
   try {
     const q = query(collection(db, 'users', uid, 'favorites'), where('ownerId', '==', uid), limit(100));
     const snap = await getDocs(q);
-    return snap.docs.map((d) => {
-      const data = d.data();
-      return {
-        videoKey: String(data.videoKey),
-        source: normalizeVideoSource(data.source),
-        title: String(data.title || 'Vídeo'),
-        channelId: String(data.channelId || ''),
-        channelName: String(data.channelName || ''),
-        posterUrl: String(data.posterUrl || ''),
-        streamUrl: String(data.streamUrl || ''),
-        duration: Number(data.duration || 0),
-        sizeBytes: Number(data.sizeBytes || 0),
-        year: String(data.year || ''),
-        date: data.addedAt?.toMillis ? Math.floor(data.addedAt.toMillis() / 1000) : 0,
-      };
-    });
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        const item = deserializeSavedItem(data);
+        return item ? { ...item, date: item.date || (data.addedAt?.toMillis ? Math.floor(data.addedAt.toMillis() / 1000) : 0) } : null;
+      })
+      .filter((item): item is VideoItem => Boolean(item));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -632,20 +777,14 @@ export async function addFavoriteToCloud(uid: string, item: VideoItem): Promise<
   const key = sanitizeId(item.videoKey);
   const path = `users/${uid}/favorites/${key}`;
   try {
-    await setDoc(doc(db, 'users', uid, 'favorites', key), {
-      ownerId: uid,
-      videoKey: key,
-      source: item.source,
-      title: (item.title || 'Vídeo').slice(0, 200),
-      channelId: (item.channelId || '').slice(0, 80),
-      channelName: (item.channelName || '').slice(0, 120),
-      posterUrl: safeUrl(item.posterUrl),
-      streamUrl: safeUrl(item.streamUrl),
-      duration: clamp(Math.round(item.duration || 0), 0, 86400),
-      sizeBytes: clamp(Math.round(item.sizeBytes || 0), 0, 100000000000),
-      year: (item.year || '').slice(0, 12),
-      addedAt: serverTimestamp(),
-    });
+    const ref = doc(db, 'users', uid, 'favorites', key);
+    const existing = await getDoc(ref);
+    const payload = { ...serializeSavedItem(item), videoKey: key };
+    if (existing.exists()) {
+      await updateDoc(ref, payload);
+    } else {
+      await setDoc(ref, { ownerId: uid, ...payload, addedAt: serverTimestamp() });
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
@@ -764,21 +903,9 @@ export async function loadListsFromCloud(uid: string): Promise<UserWatchList[]> 
           limit(60)
         );
         const itemsSnap = await getDocs(itemsQuery);
-        const items: VideoItem[] = itemsSnap.docs.map((itemDoc) => {
-          const it = itemDoc.data();
-          return {
-            videoKey: String(it.videoKey),
-            source: normalizeVideoSource(it.source),
-            title: String(it.title || 'Vídeo'),
-            channelId: String(it.channelId || ''),
-            channelName: String(it.channelName || ''),
-            posterUrl: String(it.posterUrl || ''),
-            streamUrl: String(it.streamUrl || ''),
-            duration: Number(it.duration || 0),
-            sizeBytes: 0,
-            year: String(it.year || ''),
-          };
-        });
+        const items: VideoItem[] = itemsSnap.docs
+          .map((itemDoc) => deserializeSavedItem(itemDoc.data()))
+          .filter((item): item is VideoItem => Boolean(item));
         return {
           listId,
           name: String(data.name || 'Lista'),
@@ -828,20 +955,14 @@ export async function addVideoToListInCloud(uid: string, listId: string, item: V
   const key = sanitizeId(item.videoKey);
   const path = `users/${uid}/lists/${safeListId}/items/${key}`;
   try {
-    await setDoc(doc(db, 'users', uid, 'lists', safeListId, 'items', key), {
-      ownerId: uid,
-      listId: safeListId,
-      videoKey: key,
-      source: item.source,
-      title: (item.title || 'Vídeo').slice(0, 200),
-      channelId: (item.channelId || '').slice(0, 80),
-      channelName: (item.channelName || '').slice(0, 120),
-      posterUrl: safeUrl(item.posterUrl),
-      streamUrl: safeUrl(item.streamUrl),
-      duration: clamp(Math.round(item.duration || 0), 0, 86400),
-      year: (item.year || '').slice(0, 12),
-      addedAt: serverTimestamp(),
-    });
+    const ref = doc(db, 'users', uid, 'lists', safeListId, 'items', key);
+    const existing = await getDoc(ref);
+    const payload = { ...serializeSavedItem(item), videoKey: key };
+    if (existing.exists()) {
+      await updateDoc(ref, payload);
+    } else {
+      await setDoc(ref, { ownerId: uid, listId: safeListId, ...payload, addedAt: serverTimestamp() });
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }

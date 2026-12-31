@@ -1,21 +1,40 @@
-import { cleanSeriesName, normalizeSeriesKey, parseCleanMediaTitle } from '../../shared/titleParser';
+import { cleanSeriesName, normalizeSeriesKey, parseCleanMediaTitle, parseEpisodeMetadata } from '../../shared/titleParser';
 import type { SeriesOverride, VideoItem, VideoSourceOption } from '../../shared/types';
-import { getCachedSeriesPoster, prefetchSeriesPoster } from './webPoster';
+import { getCachedSeriesPoster, getCachedWebPoster, prefetchSeriesPoster, prefetchWebPoster } from './webPoster';
 
 // Nome/capa que a pessoa escolheu para a serie (conta + aparelho).
 // A identidade da serie nao muda ao renomear: o override e pelo id original.
 let seriesOverrides = new Map<string, SeriesOverride>();
+const overrideMapKey = (id: string, channelId?: string) => `${channelId || ''}\u0000${id}`;
 try {
   const raw = JSON.parse(localStorage.getItem('yucine-series-overrides') || '[]');
-  if (Array.isArray(raw)) seriesOverrides = new Map(raw.filter((o) => o && o.id).map((o) => [String(o.id), o]));
+  if (Array.isArray(raw)) seriesOverrides = new Map(raw.filter((o) => o && o.id).map((o) => [overrideMapKey(String(o.id), o.channelId), o]));
 } catch { /* sem overrides locais */ }
 
 export function setSeriesOverrides(list: SeriesOverride[] | undefined): void {
-  seriesOverrides = new Map((list || []).filter((o) => o && o.id).map((o) => [o.id, o]));
+  seriesOverrides = new Map((list || []).filter((o) => o && o.id).map((o) => [overrideMapKey(o.id, o.channelId), o]));
 }
 
-export function getSeriesOverride(id: string): SeriesOverride | undefined {
-  return seriesOverrides.get(id);
+export function getSeriesOverride(id: string, channelId?: string): SeriesOverride | undefined {
+  return (channelId ? seriesOverrides.get(overrideMapKey(id, channelId)) : undefined)
+    || seriesOverrides.get(overrideMapKey(id));
+}
+
+// Episodio solto editado na mao: override pelo video, titulo completo
+// ("Sereia temporada 1 episodio 1") diz serie/temporada/episodio e funde
+// com a serie de mesmo nome que ja existe.
+export function episodeOverrideId(videoKey: string): string {
+  return `episode:${videoKey}`;
+}
+
+export function getEpisodeOverrideTitle(videoKey: string): string | undefined {
+  return getSeriesOverride(episodeOverrideId(videoKey))?.title;
+}
+
+export function parseManualEpisodeTitle(title: string) {
+  const parsed = parseEpisodeMetadata(title || '');
+  if (!parsed.seriesTitle || !parsed.seriesKey || !parsed.episodeNumber) return null;
+  return { ...parsed, seasonNumber: parsed.seasonNumber || 1 };
 }
 
 // "Sereia temporada 2" editado na mao: nome da serie e "Sereia", a
@@ -59,6 +78,28 @@ export function channelSeriesKey(channelId: string, _seasonNumber?: number): str
 
 export function enrichEpisodeItem(item: VideoItem): VideoItem {
   if (item.episodes?.length) return item;
+  const manualOverride = getSeriesOverride(episodeOverrideId(item.videoKey), item.channelId);
+  const manualTitle = manualOverride?.title;
+  const manual = manualTitle ? parseManualEpisodeTitle(manualTitle) : null;
+  const manualPoster = manualOverride?.posterUrl
+    ? { posterUrl: manualOverride.posterUrl, posterIsCustom: true }
+    : {};
+  if (manual?.seriesTitle && manual.seriesKey) {
+    return {
+      ...item,
+      ...manualPoster,
+      title: manual.seriesTitle,
+      seriesTitle: manual.seriesTitle,
+      seriesKey: manual.seriesKey,
+      seasonNumber: manual.seasonNumber,
+      episodeNumber: manual.episodeNumber,
+      episodeTitle: manual.episodeTitle || item.episodeTitle,
+    };
+  }
+  if (manualTitle || manualOverride?.posterUrl) {
+    // Filme editado na mao: nome e capa novos valem em todo lugar.
+    return { ...item, ...manualPoster, ...(manualTitle ? { title: manualTitle } : {}) };
+  }
   const parsed = parseCleanMediaTitle(item.rawTitle || item.title, item.description || '');
   const episodeNumber = item.episodeNumber || parsed.episodeNumber;
   if (!episodeNumber) return item;
@@ -106,7 +147,7 @@ export function groupDuplicateVideos(items: VideoItem[]): VideoItem[] {
     // Grupo renomeado para outra temporada ("Sereia temporada 2") nao e
     // copia do episodio de mesmo numero da temporada 1: nao colapsa aqui,
     // a fusao de series junta depois ja na temporada certa.
-    const itemOverride = item.seriesKey ? overrideForSeriesKey(item.seriesKey) : undefined;
+    const itemOverride = item.seriesKey ? overrideForSeriesKey(item.seriesKey, [item.channelId]) : undefined;
     const overrideHint = itemOverride?.title ? cleanSeriesName(itemOverride.title).seasonNumber : undefined;
     const overrideTag = itemOverride?.title
       ? `:ov:${seriesBaseKey(itemOverride.title)}${overrideHint ? `:t${overrideHint}` : ''}`
@@ -163,7 +204,7 @@ export function groupDuplicateVideos(items: VideoItem[]): VideoItem[] {
 export function episodeLabel(v: VideoItem): string {
   // Nome do episodio fica como esta na legenda ("13x1", "Temporada 13 Ep 1").
   const raw = (v.rawTitle || '').trim();
-  if (raw && raw.length <= 40 && /^(?:temporada|season|temp|t|s)?\.?\s*\d{1,2}\s*x\s*\d{1,4}$|^(?:temporada|season|temp|t)\.?\s*\d{1,2}\b[\s._\-–—:|]*(?:ep(?:is[oó]dio)?|cap(?:[ií]tulo)?|e)\.?\s*[-:#]?\s*\d{1,4}$|^(?:ep(?:is[oó]dio)?|cap(?:[ií]tulo)?|parte?)\.?\s*[-:#]?\s*\d{1,4}(?:\s*(?:da|de)\s*(?:temporada|season|temp|t)\.?\s*\d{1,2})?$/i.test(raw)) {
+  if (raw && raw.length <= 40 && /^(?:temporada|season|temp|t|s)?\.?\s*\d{1,3}\s*x\s*\d{1,5}$|^(?:temporada|season|series|temp|[st])\.?\s*\d{1,3}\b[\s._\-–—:|,[\](){}]*(?:episode|ep(?:is[oó]dio)?|cap(?:[ií]tulo)?|e)\.?\s*[-:#]?\s*\d{1,5}$|^[st]\s*\d{1,3}\s*(?:ep|xe|ex|e|x)\s*\d{1,5}$|^(?:episode|ep(?:is[oó]dio)?|cap(?:[ií]tulo)?|parte?)\.?\s*[-:#]?\s*\d{1,5}(?:\s*(?:da|de|of)\s*(?:temporada|season|series|temp|[st])\.?\s*\d{1,3})?$/i.test(raw)) {
     return raw;
   }
   if (v.episodeNumber) {
@@ -191,13 +232,20 @@ export function canonicalSeriesKey(item: VideoItem): string {
   return normalizeSeriesKey(canonicalSeriesTitle(enriched));
 }
 
-function overrideForSeriesKey(key: string): SeriesOverride | undefined {
-  const direct = seriesOverrides.get(key);
+function overrideForSeriesKey(key: string, channelIds: string[] = []): SeriesOverride | undefined {
+  if (key.startsWith('episode:')) return undefined;
+  const scoped = channelIds
+    .map((channelId) => seriesOverrides.get(overrideMapKey(key, channelId)))
+    .filter((o): o is SeriesOverride => Boolean(o))
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0];
+  if (scoped) return scoped;
+  const direct = seriesOverrides.get(overrideMapKey(key));
   if (direct) return direct;
   // Override salvo com a chave antiga canal_<id> (sem temporada).
   if (key.startsWith('canal_')) {
-    return seriesOverrides.get(key.replace(/_t\d+$/, ''))
-      || [...seriesOverrides.values()].find((o) => o.id.replace(/_t\d+$/, '') === key);
+    return [...seriesOverrides.values()]
+      .filter((o) => o.id.replace(/_t\d+$/, '') === key && (!o.channelId || channelIds.includes(o.channelId)))
+      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0];
   }
   return undefined;
 }
@@ -336,7 +384,7 @@ export function groupSeriesVideos(items: VideoItem[]): VideoItem[] {
   });
 
   // ---- Fusao de grupos que sao a mesma serie ----
-  const groupOverride = (group: SeriesGroup) => overrideForSeriesKey(group.key);
+  const groupOverride = (group: SeriesGroup) => overrideForSeriesKey(group.key, [...channelsOf(group)]);
   const effectiveTitle = (group: SeriesGroup) =>
     groupOverride(group)?.title?.trim() || canonicalSeriesTitle(group.items[0]);
   const seasonsOf = (group: SeriesGroup) =>
@@ -472,7 +520,9 @@ export function groupSeriesVideos(items: VideoItem[]): VideoItem[] {
     const episodes = dedupeEpisodes(numbered);
     // Episodio com temporada (13x1, Temporada 13 Ep 1) e serie mesmo se so
     // um episodio carregou nesta lista: nao sai como filme.
-    const explicitSeries = group.key.startsWith('canal_') || episodes.some((e) => (e.seasonNumber || 0) >= 1 && e.episodeNumber && /\d+\s*x\s*\d+|temporada|season|\b[st]\s*\d{1,3}\s*(?:ep|e|x)\s*\d+/i.test(e.rawTitle || e.title || ''));
+    // Nenhum episodio reconhecido fica solto como filme, mesmo se so um
+    // carregou nesta lista (ingles S01E02/Season 1 Episode 2 inclusive).
+    const explicitSeries = episodes.some((e) => Boolean(e.episodeNumber));
     if (episodes.length < 2 && !explicitSeries) {
       episodes.forEach((item) => placed.push({ index: group.index, item }));
       continue;
@@ -483,7 +533,7 @@ export function groupSeriesVideos(items: VideoItem[]): VideoItem[] {
     let title = seriesBaseTitle(group.mergedTitle || effectiveTitle(group)) || canonicalSeriesTitle(first);
     const key = group.merged ? (seriesBaseKey(title) || group.key) : group.key;
     // Editar a serie ja fundida salva pelo nome fundido: vale nas proximas.
-    const mergedOverride = key !== group.key ? seriesOverrides.get(key) : undefined;
+    const mergedOverride = key !== group.key ? overrideForSeriesKey(key, [...channelsOf(group)]) : undefined;
     if (mergedOverride?.title) title = seriesBaseTitle(mergedOverride.title) || title;
     const customPoster = override?.posterUrl || mergedOverride?.posterUrl || group.mergedPoster || '';
     // Capa: manual da pessoa manda; senao, ao agrupar ja pesquisa o nome na
@@ -501,6 +551,7 @@ export function groupSeriesVideos(items: VideoItem[]): VideoItem[] {
       index: group.index,
       item: {
         ...first,
+        videoKey: `serie_${key.replace(/[^a-zA-Z0-9_-]/g, '_')}`,
         title,
         rawTitle: title,
         seriesTitle: title,
@@ -519,5 +570,17 @@ export function groupSeriesVideos(items: VideoItem[]): VideoItem[] {
     });
   }
 
-  return placed.sort((a, b) => a.index - b.index).map((p) => p.item);
+  return placed.sort((a, b) => a.index - b.index).map((p) => {
+    const item = p.item;
+    if (item.posterIsCustom) return item;
+    const isSeries = Boolean(item.episodes?.length || item.episodeNumber || item.seriesKey);
+    const searchTitle = item.posterSearchTitle || item.seriesTitle || item.title;
+    const cached = getCachedWebPoster(searchTitle, item.year, isSeries);
+    if (!cached) prefetchWebPoster(searchTitle, item.year, isSeries);
+    return {
+      ...item,
+      posterSearchTitle: searchTitle,
+      posterUrl: cached || item.posterUrl,
+    };
+  });
 }
