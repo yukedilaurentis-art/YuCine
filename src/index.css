@@ -3,49 +3,27 @@
 
 @layer base {
   :root,
-  html.theme-oled-blue {
-    --yc-bg: #020510;
-    --yc-bg-elevated: #081024;
-    --yc-surface: rgba(24, 38, 82, 0.28);
-    --yc-surface-solid: rgba(16, 28, 62, 0.36);
-    --yc-surface-hover: rgba(34, 52, 108, 0.44);
-    --yc-text: #f5f7ff;
-    --yc-text-muted: #93a3c7;
-    --yc-border: rgba(155, 185, 255, 0.14);
-    --yc-divider: rgba(155, 185, 255, 0.065);
-    --yc-accent: #7c3aed;
-    --yc-accent-2: #3b82f6;
-    --yc-accent-soft: rgba(99, 102, 241, 0.18);
-    --yc-glass-nav: rgba(12, 20, 44, 0.46);
-    --yc-glass-nav-border: rgba(180, 202, 255, 0.18);
-    --yc-glass-panel: rgba(12, 22, 50, 0.54);
-    --yc-glass-panel-border: rgba(180, 202, 255, 0.17);
-    --yc-glass-highlight: rgba(255, 255, 255, 0.16);
-    --yc-glass-ring: rgba(255, 255, 255, 0.07);
-    --yc-skeleton: rgba(148, 169, 255, 0.07);
-    --yc-skeleton-hi: rgba(148, 169, 255, 0.14);
-  }
-
-  /* Pure Black OLED: 100% #000000 canvas, clean translucent white-tinted Liquid Glass, zero purple leak */
-  html.theme-black {
+  html.theme-oled-pro {
+    /* OLED Pro: preto puro com brilho difuso da cor de destaque (igual Oblivion) */
     --yc-bg: #000000;
-    --yc-bg-elevated: #060608;
+    --yc-bg-elevated: #0a0a0c;
     --yc-surface: rgba(255, 255, 255, 0.055);
-    --yc-surface-solid: rgba(255, 255, 255, 0.065);
+    --yc-surface-solid: rgba(255, 255, 255, 0.07);
     --yc-surface-hover: rgba(255, 255, 255, 0.10);
     --yc-text: #f5f5f7;
-    --yc-text-muted: #98989f;
-    --yc-border: rgba(255, 255, 255, 0.11);
-    --yc-divider: rgba(255, 255, 255, 0.055);
-    --yc-accent: #7c3aed;
-    --yc-accent-2: #6366f1;
-    --yc-accent-soft: rgba(255, 255, 255, 0.08);
-    --yc-glass-nav: rgba(26, 26, 30, 0.44);
+    --yc-text-muted: #a1a1aa;
+    --yc-border: rgba(255, 255, 255, 0.12);
+    --yc-divider: rgba(255, 255, 255, 0.06);
+    --yc-accent: #9333ea;
+    --yc-accent-rgb: 147 51 234;
+    --yc-accent-2: var(--yc-accent);
+    --yc-accent-soft: rgb(var(--yc-accent-rgb) / 0.18);
+    --yc-glass-nav: rgba(24, 24, 28, 0.42);
     --yc-glass-nav-border: rgba(255, 255, 255, 0.16);
-    --yc-glass-panel: rgba(22, 22, 26, 0.56);
-    --yc-glass-panel-border: rgba(255, 255, 255, 0.14);
+    --yc-glass-panel: rgba(22, 22, 26, 0.44);
+    --yc-glass-panel-border: rgba(255, 255, 255, 0.13);
     --yc-glass-highlight: rgba(255, 255, 255, 0.18);
-    --yc-glass-ring: rgba(255, 255, 255, 0.065);
+    --yc-glass-ring: rgba(255, 255, 255, 0.07);
     --yc-skeleton: rgba(255, 255, 255, 0.05);
     --yc-skeleton-hi: rgba(255, 255, 255, 0.10);
   }
@@ -60,9 +38,10 @@
     --yc-text-muted: #5d667e;
     --yc-border: rgba(15, 19, 36, 0.09);
     --yc-divider: rgba(15, 19, 36, 0.06);
-    --yc-accent: #6d28d9;
-    --yc-accent-2: #2563eb;
-    --yc-accent-soft: rgba(109, 40, 217, 0.10);
+    --yc-accent: #9333ea;
+    --yc-accent-rgb: 147 51 234;
+    --yc-accent-2: var(--yc-accent);
+    --yc-accent-soft: rgb(var(--yc-accent-rgb) / 0.12);
     --yc-glass-nav: rgba(18, 20, 30, 0.68);
     --yc-glass-nav-border: rgba(255, 255, 255, 0.22);
     --yc-glass-panel: rgba(255, 255, 255, 0.72);
@@ -73,9 +52,18 @@
     --yc-skeleton-hi: rgba(15, 19, 36, 0.10);
   }
 
-  html,
+  html {
+    background-color: var(--yc-bg);
+  }
+
   body {
     background-color: var(--yc-bg);
+    background-image:
+      radial-gradient(90% 55% at 85% -5%, rgb(var(--yc-accent-rgb) / 0.34), transparent 62%),
+      radial-gradient(80% 50% at 8% 108%, rgb(var(--yc-accent-rgb) / 0.22), transparent 60%),
+      radial-gradient(60% 40% at 50% 55%, rgb(var(--yc-accent-rgb) / 0.08), transparent 65%);
+    background-attachment: fixed;
+    background-repeat: no-repeat;
     color: var(--yc-text);
     font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
     -webkit-font-smoothing: antialiased;
@@ -103,13 +91,33 @@
 @layer utilities {
   .yc-bg {
     background-color: var(--yc-bg);
+    background-image:
+      radial-gradient(90% 55% at 85% -5%, rgb(var(--yc-accent-rgb) / 0.34), transparent 62%),
+      radial-gradient(80% 50% at 8% 108%, rgb(var(--yc-accent-rgb) / 0.22), transparent 60%),
+      radial-gradient(60% 40% at 50% 55%, rgb(var(--yc-accent-rgb) / 0.08), transparent 65%);
+    background-attachment: fixed;
+    background-repeat: no-repeat;
     color: var(--yc-text);
   }
+
+  /* Tema branco: brilho bem mais suave */
+  html.theme-light body,
+  html.theme-light .yc-bg {
+    background-image:
+      radial-gradient(90% 55% at 85% -5%, rgb(var(--yc-accent-rgb) / 0.14), transparent 62%),
+      radial-gradient(80% 50% at 8% 108%, rgb(var(--yc-accent-rgb) / 0.10), transparent 60%);
+  }
+
+  /* Cor de destaque escolhida vale para os acentos roxos antigos */
+  .text-violet-200, .text-violet-300, .text-violet-400 { color: var(--yc-accent); }
+  .bg-violet-500, .bg-violet-600 { background-color: var(--yc-accent); }
+  .border-violet-400, .border-violet-500 { border-color: var(--yc-accent); }
+  .accent-violet-500 { accent-color: var(--yc-accent); }
 
   /* True translucent Liquid Glass surfaces (blur visible inside panel, background visible behind) */
   .yc-surface {
     background:
-      linear-gradient(135deg, rgba(255,255,255,0.14), rgba(255,255,255,0.02) 42%, rgba(255,255,255,0) 70%),
+      linear-gradient(135deg, rgba(255,255,255,0.14), rgb(var(--yc-accent-rgb) / 0.06) 42%, rgba(255,255,255,0) 70%),
       var(--yc-surface);
     border: 1px solid var(--yc-border);
     backdrop-filter: blur(26px) saturate(190%) brightness(1.08);

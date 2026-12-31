@@ -4,6 +4,7 @@ import type {
   ChannelItem,
   TelegramStatus,
   ThemeMode,
+  AccentColor,
   UserPreferences,
   UserRatingRecord,
   UserWatchList,
@@ -11,6 +12,7 @@ import type {
   VideoSourceOption,
   WatchProgress,
 } from '../shared/types';
+import { ACCENT_COLORS } from '../shared/types';
 import { BottomNav, type AppTab } from './components/BottomNav';
 import { ChannelsScreen } from './components/ChannelsScreen';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -68,21 +70,28 @@ import {
 } from './lib/firebase';
 
 const THEME_STORAGE_KEY = 'yucine-theme';
+const ACCENT_STORAGE_KEY = 'yucine-accent';
 const THEME_COLORS: Record<ThemeMode, string> = {
-  'oled-blue': '#030712',
-  black: '#000000',
+  'oled-pro': '#000000',
   light: '#f4f5f9',
 };
+const ACCENT_IDS: AccentColor[] = ['purple', 'pink', 'blue', 'orange', 'green', 'red'];
 
-function applyTheme(theme: ThemeMode) {
+function applyTheme(theme: ThemeMode, accentColor: AccentColor) {
   const html = document.documentElement;
-  html.classList.remove('theme-oled-blue', 'theme-black', 'theme-light', 'dark');
+  html.classList.remove('theme-oled-blue', 'theme-black', 'theme-oled-pro', 'theme-light', 'dark');
   html.classList.add(`theme-${theme}`);
   if (theme !== 'light') html.classList.add('dark');
+  const accent = ACCENT_COLORS[accentColor] || ACCENT_COLORS.purple;
+  html.dataset.accent = accentColor;
+  html.style.setProperty('--yc-accent', accent.hex);
+  html.style.setProperty('--yc-accent-rgb', accent.rgb);
+  html.style.setProperty('--yc-accent-soft', `rgb(${accent.rgb} / 0.18)`);
   const meta = document.getElementById('meta-theme-color');
   if (meta) meta.setAttribute('content', THEME_COLORS[theme]);
   try {
     localStorage.setItem(THEME_STORAGE_KEY, theme);
+    localStorage.setItem(ACCENT_STORAGE_KEY, accentColor);
   } catch {
     // ignore storage quota errors
   }
@@ -91,11 +100,23 @@ function applyTheme(theme: ThemeMode) {
 function getInitialTheme(): ThemeMode {
   try {
     const saved = localStorage.getItem(THEME_STORAGE_KEY);
-    if (saved === 'oled-blue' || saved === 'black' || saved === 'light') return saved;
+    if (saved === 'light') return 'light';
+    // Migra temas antigos (oled-blue/black) para o OLED Pro.
+    if (saved) return 'oled-pro';
   } catch {
     // ignore
   }
-  return 'oled-blue';
+  return 'oled-pro';
+}
+
+function getInitialAccent(): AccentColor {
+  try {
+    const saved = localStorage.getItem(ACCENT_STORAGE_KEY);
+    if (saved && ACCENT_IDS.includes(saved as AccentColor)) return saved as AccentColor;
+  } catch {
+    // ignore
+  }
+  return 'purple';
 }
 
 function YuCineApp() {
@@ -109,7 +130,7 @@ function YuCineApp() {
     }
   });
 
-  const [prefs, setPrefs] = useState<UserPreferences>({ ...DEFAULT_PREFERENCES, theme: getInitialTheme() });
+  const [prefs, setPrefs] = useState<UserPreferences>({ ...DEFAULT_PREFERENCES, theme: getInitialTheme(), accentColor: getInitialAccent() });
   const [activeTab, setActiveTab] = useState<AppTab>('home');
   const [libraryTab, setLibraryTab] = useState<LibraryTab>('favorites');
   const [settingsOpen, setSettingsOpen] = useState<SettingsPage | null>(null);
@@ -152,8 +173,8 @@ function YuCineApp() {
 
   // Apply theme immediately
   useEffect(() => {
-    applyTheme(prefs.theme);
-  }, [prefs.theme]);
+    applyTheme(prefs.theme, prefs.accentColor);
+  }, [prefs.theme, prefs.accentColor]);
 
   // Listen to Firebase Auth state
   useEffect(() => {
