@@ -1366,7 +1366,7 @@ export async function findInWebSource(rawUrl: string, terms: string[]): Promise<
     const pageScore = Math.max(overlap(page.finalUrl), overlap(page.meta.title));
     for (const candidate of candidates) {
       const score = Math.max(pageScore, overlap(candidate.title), overlap(candidate.url));
-      if (score < 0.5) continue;
+      if (score < 0.34) continue;
       const url = new URL(candidate.url);
       const key = canonicalUrlKey(url);
       if (found.has(key)) continue;
@@ -1416,7 +1416,7 @@ export async function findInWebSource(rawUrl: string, terms: string[]): Promise<
       try {
         const url = parsePublicUrl(raw);
         if (isVideoUrl(url)) {
-          if (overlap(url.toString()) >= 0.5) {
+          if (overlap(url.toString()) >= 0.34) {
             const key = canonicalUrlKey(url);
             if (!found.has(key)) found.set(key, { url: url.toString(), title: prettifyFileName(url), posterUrl: '', order: order++ });
           }
