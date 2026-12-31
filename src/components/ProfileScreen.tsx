@@ -1,11 +1,13 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   BadgeCheck,
-  Camera,
+  BookOpen,
   Check,
   ChevronLeft,
   ChevronRight,
+  Disc3,
   ExternalLink,
+  GraduationCap,
   Heart,
   ListVideo,
   Loader2,
@@ -16,10 +18,14 @@ import {
   Plus,
   Settings,
   Share2,
+  Sparkles,
   Star,
   Trash2,
   User as UserIcon,
+  UtensilsCrossed,
+  Wallet,
 } from 'lucide-react';
+import appIconImg from '../assets/images/yucine_app_icon_1798662221626.jpg';
 import loginBg from '../assets/images/yucine_login_bg_1798662221304.jpg';
 import type {
   ThemeMode,
@@ -42,48 +48,7 @@ export type ProfileSubpage =
   | 'edit-profile'
   | 'set-password';
 
-const YUAPPS_CATALOG = [
-  {
-    name: 'YuBooks Reader',
-    subtitle: 'leia e ouça seus livros',
-    url: 'https://yubooks-reader-yuapps.pages.dev/',
-    iconUrl: 'https://yubooks-reader-yuapps.pages.dev/icon-192.png?v=2',
-  },
-  {
-    name: 'Oblivion',
-    subtitle: 'músicas e vídeos',
-    url: 'https://oblivion-ana.pages.dev/',
-    iconUrl: 'https://oblivion-ana.pages.dev/apple-touch-icon.png',
-  },
-  {
-    name: 'StarPlay',
-    subtitle: 'músicas e vídeos',
-    url: 'https://starplay-2br.pages.dev/',
-    iconUrl: 'https://starplay-2br.pages.dev/starplay_icon.png',
-  },
-  {
-    name: 'YuEstuda',
-    subtitle: 'estudos e simulados',
-    url: 'https://yuestuda-yuapps.pages.dev/',
-    iconUrl: 'https://yuestuda-yuapps.pages.dev/apple-touch-icon.png',
-  },
-  {
-    name: 'YuFinance',
-    subtitle: 'controle financeiro',
-    url: 'https://controle-financeiro-yuapps.pages.dev/',
-    iconUrl:
-      "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='112' fill='%236d28d9'/%3E%3Crect x='96' y='150' width='320' height='220' rx='36' fill='%23ede9fe'/%3E%3Ccircle cx='352' cy='260' r='28' fill='%236d28d9'/%3E%3Ctext x='150' y='285' font-family='Arial' font-size='92' font-weight='bold' fill='%236d28d9'%3ER$%3C/text%3E%3C/svg%3E",
-  },
-  {
-    name: 'YuFood',
-    subtitle: 'receitas e alimentação',
-    url: 'https://yufood-yuapps.pages.dev/',
-    iconUrl:
-      "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='112' fill='%236d28d9'/%3E%3Ctext x='256' y='345' font-size='235' text-anchor='middle'%3E%F0%9F%8D%BD%EF%B8%8F%3C/text%3E%3C/svg%3E",
-  },
-];
-
-export interface ProfileScreenProps {
+interface ProfileScreenProps {
   userName: string;
   userEmail?: string;
   userPhoto?: string;
@@ -109,6 +74,57 @@ export interface ProfileScreenProps {
   onOpenSettings: () => void;
   onLogout: () => void;
 }
+
+const YUAPPS_CATALOG = [
+  {
+    name: 'YuBooks Reader',
+    subtitle: 'leia e ouça seus livros',
+    url: 'https://yubooks-reader-yuapps.pages.dev/',
+    icon: BookOpen,
+    gradient: 'from-blue-500/35 to-indigo-600/35 border-blue-400/30 text-blue-200',
+  },
+  {
+    name: 'Oblivion',
+    subtitle: 'músicas e vídeos',
+    url: 'https://oblivion-ana.pages.dev/',
+    icon: Disc3,
+    gradient: 'from-violet-500/35 to-purple-600/35 border-violet-400/30 text-violet-200',
+  },
+  {
+    name: 'StarPlay',
+    subtitle: 'músicas e vídeos',
+    url: 'https://starplay-2br.pages.dev/',
+    icon: Sparkles,
+    gradient: 'from-amber-500/30 to-violet-600/35 border-amber-400/30 text-amber-200',
+  },
+  {
+    name: 'YuEstuda',
+    subtitle: 'estude para concursos',
+    url: 'https://yuestuda-yuapps.pages.dev/',
+    icon: GraduationCap,
+    gradient: 'from-emerald-500/30 to-teal-600/35 border-emerald-400/30 text-emerald-200',
+  },
+  {
+    name: 'YuFinance',
+    subtitle: 'controle seu dinheiro',
+    url: 'https://controle-financeiro-yuapps.pages.dev/',
+    icon: Wallet,
+    gradient: 'from-cyan-500/30 to-blue-600/35 border-cyan-400/30 text-cyan-200',
+  },
+  {
+    name: 'YuFood',
+    subtitle: 'cardápio e estoque',
+    url: 'https://yufood-yuapps.pages.dev/',
+    icon: UtensilsCrossed,
+    gradient: 'from-orange-500/30 to-rose-600/35 border-orange-400/30 text-orange-200',
+  },
+];
+
+const AVATAR_PRESETS = [
+  { label: 'Padrão', url: '' },
+  { label: 'Gato Cinema', url: loginBg },
+  { label: 'YuCine', url: appIconImg },
+];
 
 export const ProfileScreen: React.FC<ProfileScreenProps> = ({
   userName,
@@ -267,24 +283,29 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
         <div key={subpage} className="mx-auto max-w-2xl px-4 sm:px-7 pt-2 space-y-4 yc-slide-in">
           {subpage === 'yuapps' && (
             <div className="overflow-hidden rounded-[26px] yc-glass-panel yc-divide-y">
-              {YUAPPS_CATALOG.map((app) => (
-                <a
-                  key={app.name}
-                  href={app.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex items-center gap-3.5 px-4 py-4 text-left hover:bg-white/[0.04] transition"
-                >
-                  <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-2xl bg-black/40 border border-white/15">
-                    <img src={app.iconUrl} alt={app.name} className="h-full w-full object-cover" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="font-display text-[15.5px] font-semibold text-[var(--yc-text)]">{app.name}</p>
-                    <p className="text-[13px] yc-muted truncate">{app.subtitle}</p>
-                  </div>
-                  <ExternalLink className="h-4 w-4 yc-muted shrink-0" />
-                </a>
-              ))}
+              {YUAPPS_CATALOG.map((app) => {
+                const AppIcon = app.icon;
+                return (
+                  <a
+                    key={app.name}
+                    href={app.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex items-center gap-3.5 px-4 py-4 text-left hover:bg-white/[0.04] transition"
+                  >
+                    <div
+                      className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border bg-gradient-to-br backdrop-blur-md ${app.gradient}`}
+                    >
+                      <AppIcon className="h-5 w-5" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="font-display text-[15.5px] font-semibold text-[var(--yc-text)]">{app.name}</p>
+                      <p className="text-[13px] yc-muted truncate">{app.subtitle}</p>
+                    </div>
+                    <ExternalLink className="h-4 w-4 yc-muted shrink-0" />
+                  </a>
+                );
+              })}
             </div>
           )}
 
@@ -523,20 +544,22 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
                     <span>{(editName || 'Y').slice(0, 1).toUpperCase()}</span>
                   )}
                 </div>
-                <div className="flex flex-col gap-2">
-                  <p className="text-[14px] font-semibold text-[var(--yc-text)]">{editName || 'Usuário'}</p>
-                  {editPhoto ? (
-                    <button
-                      type="button"
-                      onClick={() => setEditPhoto('')}
-                      className="inline-flex h-9 items-center justify-center gap-1.5 rounded-full yc-surface px-4 text-[12.5px] font-medium text-rose-400 hover:bg-rose-500/10 transition"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      <span>Remover foto atual</span>
-                    </button>
-                  ) : (
-                    <p className="text-[12.5px] yc-muted">Exibindo inicial do nome no círculo</p>
-                  )}
+                <div className="flex flex-wrap gap-2">
+                  {AVATAR_PRESETS.map((preset) => {
+                    const selected = editPhoto === preset.url;
+                    return (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => setEditPhoto(preset.url)}
+                        className={`h-9 rounded-full px-3.5 text-[12.5px] font-medium transition ${
+                          selected ? 'bg-violet-600 text-white' : 'yc-surface text-[var(--yc-text)]'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
