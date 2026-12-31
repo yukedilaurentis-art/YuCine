@@ -87,31 +87,123 @@ function parsePdfStringAt(text: string, start: number): { value: string; end: nu
 }
 
 function inflateStream(data: Buffer): Buffer | null {
-  for (const fn of [zlib.inflateSync, zlib.inflateRawSync]) {
+  for (const fn of [zlib.inflateSync, zlib.inflateRawSync, zlib.gunzipSync]) {
     try { return fn(data); } catch { /* tenta o outro */ }
   }
   return null;
 }
 
-/** Chunks de texto do PDF: corpo cru + cada stream (inflado quando dá). */
-function pdfChunks(buffer: Buffer): string[] {
-  const chunks: string[] = [buffer.toString('latin1')];
-  const raw = chunks[0];
-  const streamRe = /stream(?:\r\n|\n|\r)/g;
+function decodeAsciiHex(data: Buffer): Buffer {
+  const hex = data.toString('latin1').split('>')[0].replace(/[^0-9a-fA-F]/g, '');
+  return Buffer.from(hex.length % 2 ? `${hex}0` : hex, 'hex');
+}
+
+function decodeAscii85(data: Buffer): Buffer {
+  const text = data.toString('latin1').replace(/^<~/, '').split('~>')[0].replace(/\s+/g, '');
+  const out: number[] = [];
+  let group: number[] = [];
+  const flush = (count = group.length) => {
+    const padded = [...group, ...Array(5 - group.length).fill(84)];
+    let value = 0;
+    for (const digit of padded) value = value * 85 + digit;
+    const bytes = [(value >>> 24) & 255, (value >>> 16) & 255, (value >>> 8) & 255, value & 255];
+    out.push(...bytes.slice(0, Math.max(0, count - 1)));
+    group = [];
+  };
+  for (const ch of text) {
+    if (ch === 'z' && !group.length) { out.push(0, 0, 0, 0); continue; }
+    const digit = ch.charCodeAt(0) - 33;
+    if (digit < 0 || digit > 84) continue;
+    group.push(digit);
+    if (group.length === 5) flush(5);
+  }
+  if (group.length > 1) flush(group.length);
+  return Buffer.from(out);
+}
+
+function decodeRunLength(data: Buffer): Buffer {
+  const out: number[] = [];
+  for (let i = 0; i < data.length;) {
+    const length = data[i++];
+    if (length === 128) break;
+    if (length < 128) {
+      out.push(...data.subarray(i, i + length + 1));
+      i += length + 1;
+    } else if (i < data.length) {
+      out.push(...Array(257 - length).fill(data[i++]));
+    }
+  }
+  return Buffer.from(out);
+}
+
+function decodePdfStream(data: Buffer, dictionary: string): Buffer {
+  let current = data;
+  const filters = [...dictionary.matchAll(/\/(FlateDecode|Fl|ASCIIHexDecode|AHx|ASCII85Decode|A85|RunLengthDecode|RL|LZWDecode|LZW)\b/g)]
+    .map((m) => m[1]);
+  // Sem /Filter declarado, tenta os formatos mesmo assim: PDF gerado por
+  // ferramenta estranha não pode virar "não consegui ler".
+  const attempts = filters.length ? filters : ['FlateDecode', 'ASCII85Decode', 'ASCIIHexDecode'];
+  for (const filter of attempts) {
+    try {
+      if (/Flate|^Fl$/.test(filter)) current = inflateStream(current) || current;
+      else if (/ASCIIHex|AHx/.test(filter)) current = decodeAsciiHex(current);
+      else if (/ASCII85|A85/.test(filter)) current = decodeAscii85(current);
+      else if (/RunLength|^RL$/.test(filter)) current = decodeRunLength(current);
+      // LZW sem decodificador próprio: o corpo cru continua nos chunks e
+      // qualquer URL/anotação fora do stream ainda é lida.
+    } catch { /* mantém o que já tinha */ }
+  }
+  return current;
+}
+
+/** Chunks de texto do PDF: corpo cru + cada stream decodificado. */
+function pdfChunks(buffer: Buffer): { all: string[]; text: string[] } {
+  const raw = buffer.toString('latin1');
+  const chunks: string[] = [raw];
+  const textChunks: string[] = [];
+  const streamRanges: Array<[number, number]> = [];
+  // Strings UTF-16 soltas (anotação/link sem texto visível) também entram.
+  try { chunks.push(buffer.toString('utf16le')); } catch { /* opcional */ }
+  try {
+    const swapped = Buffer.alloc(buffer.length - (buffer.length % 2));
+    for (let i = 0; i + 1 < buffer.length; i += 2) {
+      swapped[i] = buffer[i + 1];
+      swapped[i + 1] = buffer[i];
+    }
+    chunks.push(swapped.toString('utf16le'));
+  } catch { /* opcional */ }
+  const streamRe = /stream(?:\r\n|\n|\r|\s)/g;
   let m: RegExpExecArray | null;
   while ((m = streamRe.exec(raw))) {
     const start = m.index + m[0].length;
-    const end = raw.indexOf('endstream', start);
+    const dictionary = raw.slice(Math.max(0, m.index - 3000), m.index);
+    const lengthMatch = /\/Length\s+(\d+)\b(?!\s+\d+\s+R)/.exec(dictionary.split('obj').pop() || '');
+    let end = raw.indexOf('endstream', start);
+    if (lengthMatch) {
+      const declaredEnd = start + Number(lengthMatch[1]);
+      if (declaredEnd > start && declaredEnd <= buffer.length) end = declaredEnd;
+    }
     if (end < 0) break;
     let data = buffer.subarray(start, end);
-    // Tira a quebra de linha que antecede endstream.
-    if (data.length && data[data.length - 1] === 0x0a) data = data.subarray(0, data.length - 1);
-    if (data.length && data[data.length - 1] === 0x0d) data = data.subarray(0, data.length - 1);
-    const inflated = inflateStream(data);
-    chunks.push((inflated || data).toString('latin1'));
-    streamRe.lastIndex = end + 'endstream'.length;
+    if (!lengthMatch) {
+      if (data.length && data[data.length - 1] === 0x0a) data = data.subarray(0, data.length - 1);
+      if (data.length && data[data.length - 1] === 0x0d) data = data.subarray(0, data.length - 1);
+    }
+    streamRanges.push([start, end]);
+    const decoded = decodePdfStream(data, dictionary);
+    chunks.push(decoded.toString('latin1'));
+    textChunks.push(decoded.toString('latin1'));
+    try { chunks.push(decoded.toString('utf16le')); } catch { /* opcional */ }
+    streamRe.lastIndex = Math.max(end, start) + 'endstream'.length;
   }
-  return chunks;
+  let rawWithoutStreams = '';
+  let cursor = 0;
+  for (const [start, end] of streamRanges) {
+    rawWithoutStreams += `${raw.slice(cursor, start)} `;
+    cursor = Math.max(cursor, end);
+  }
+  rawWithoutStreams += raw.slice(cursor);
+  return { all: chunks, text: [rawWithoutStreams, ...textChunks] };
 }
 
 // ToUnicode CMap: PDF de Canva/Google Docs costuma gravar o texto como
@@ -342,17 +434,24 @@ function extractUriAnnotations(chunks: string[], cmap: Map<number, string>): Uri
   const seen = new Set<string>();
   let order = 0;
   for (const chunk of chunks) {
-    const uriRe = /\/URI\s*(?=\(|<|\d+\s+\d+\s+R)/g;
+    const uriRe = /\/(?:URI|URL|F|Link)\s*(?=\(|<|\d+\s+\d+\s+R)/g;
     let m: RegExpExecArray | null;
     while ((m = uriRe.exec(chunk))) {
       const start = m.index + m[0].length;
       const parsed = resolvePdfStringValue(chunks, chunk, start, cmap);
       if (!parsed) continue;
-      let url = parsed.value.trim().replace(/\s+/g, '');
-      try { url = decodeURIComponent(url); } catch { /* cru */ }
-      if (/^(?:\/\/)?(?:drive|docs)\.google\.com\//i.test(url)) url = `https://${url.replace(/^\/\//, '')}`;
-      else if (/^www\./i.test(url)) url = `https://${url}`;
-      if (!/^https?:\/\//i.test(url)) continue;
+      let url = parsed.value.trim().replace(/\s+/g, '')
+        .replace(/\\\//g, '/').replace(/\\u0026/gi, '&').replace(/&amp;/gi, '&');
+      for (let i = 0; i < 3; i++) {
+        try {
+          const next = decodeURIComponent(url);
+          if (next === url) break;
+          url = next;
+        } catch { break; }
+      }
+      if (/^\/\//.test(url)) url = `https:${url}`;
+      else if (/^[a-z0-9-]+(?:\.[a-z0-9-]+)+\//i.test(url)) url = `https://${url}`;
+      if (!/^(?:https?:\/\/|\/)/i.test(url)) continue;
       // Rect/Contents do mesmo dicionário de anotação, ao redor do /URI.
       const aroundStart = Math.max(0, m.index - 900);
       const around = chunk.slice(aroundStart, Math.min(chunk.length, parsed.end + 900));
@@ -389,19 +488,21 @@ const GENERIC_LINE_RE =
 
 function isTitleLine(text: string): boolean {
   const line = cleanLine(text);
-  return line.length >= 2 && !GENERIC_LINE_RE.test(line) && !/^https?:\/\//i.test(line)
-    && !/^(www\.|drive\.google|docs\.google)/i.test(line);
+  return line.length >= 2 && !GENERIC_LINE_RE.test(line)
+    && !/(?:https?:\/\/|\/\/|(?:[a-z0-9-]+\.)+[a-z]{2,}\/)/i.test(line)
+    && !/\.(mp4|mkv|webm|mov|m3u8|mpd)(?:[?#]|$)/i.test(line);
 }
 
 export function parsePdf(buffer: Buffer): PdfDocument {
-  const chunks = pdfChunks(buffer);
-  const cmap = parseToUnicode(chunks);
-  const lines = extractTextLines(chunks, cmap);
+  const chunkSets = pdfChunks(buffer);
+  const chunks = chunkSets.all;
+  const cmap = parseToUnicode(chunkSets.text);
+  const lines = extractTextLines(chunkSets.text, cmap);
   const annotations = extractUriAnnotations(chunks, cmap);
 
   // Título do documento: /Title dos metadados ou primeira linha forte.
   let docTitle = '';
-  for (const chunk of chunks) {
+  for (const chunk of chunkSets.text) {
     const at = chunk.search(/\/Title\s*(?=\(|<|\d+\s+\d+\s+R)/);
     if (at < 0) continue;
     const afterKey = chunk.slice(at).match(/^\/Title\s*/)?.[0].length || 0;
@@ -419,7 +520,14 @@ export function parsePdf(buffer: Buffer): PdfDocument {
 
   const addLink = (url: string, title: string, context: string) => {
     let cleanUrl = url.trim().replace(/\s+/g, '').replace(/[),.;]+$/, '')
+
       .replace(/\\\//g, '/').replace(/\\u0026/gi, '&').replace(/&amp;/gi, '&');
+    // Linhas vizinhas só com links não viram um link gigante colado.
+    const pathAt = cleanUrl.indexOf('/', cleanUrl.indexOf('://') + 3);
+    if (pathAt > 0) {
+      const secondAt = cleanUrl.slice(pathAt + 1).search(/https?:\/\/|drive\.google\.com\/|docs\.google\.com\//i);
+      if (secondAt >= 0) cleanUrl = cleanUrl.slice(0, pathAt + 1 + secondAt);
+    }
     for (let i = 0; i < 2; i++) {
       try {
         const next = decodeURIComponent(cleanUrl);
@@ -427,8 +535,8 @@ export function parsePdf(buffer: Buffer): PdfDocument {
         cleanUrl = next;
       } catch { break; }
     }
-    if (/^(?:\/\/)?(?:drive|docs)\.google\.com\//i.test(cleanUrl)) cleanUrl = `https://${cleanUrl.replace(/^\/\//, '')}`;
-    else if (/^www\./i.test(cleanUrl)) cleanUrl = `https://${cleanUrl}`;
+    if (/^\/\//.test(cleanUrl)) cleanUrl = `https:${cleanUrl}`;
+    else if (/^[a-z0-9-]+(?:\.[a-z0-9-]+)+\//i.test(cleanUrl)) cleanUrl = `https://${cleanUrl}`;
     // Redirecionador do Google dentro do PDF: vale o destino, não a
     // página genérica do Google/Drive.
     try {
@@ -438,7 +546,7 @@ export function parsePdf(buffer: Buffer): PdfDocument {
         if (target) cleanUrl = target;
       }
     } catch { /* segue com o texto cru */ }
-    if (!/^https?:\/\//i.test(cleanUrl)) return;
+    if (!/^(?:https?:\/\/|\/)/i.test(cleanUrl)) return;
     const cleanTitle = cleanLine(title).slice(0, 300);
     const existing = byUrl.get(cleanUrl);
     if (existing) {
@@ -488,7 +596,7 @@ export function parsePdf(buffer: Buffer): PdfDocument {
   // 2) URL escrita no texto: título é o texto antes dela na linha ou a
   //    linha anterior (título antes do link).
   lines.forEach((line, index) => {
-    for (const m of line.text.matchAll(/(?:https?:\/\/|(?:drive|docs)\.google\.com\/|www\.)[^\s<>"']+/gi)) {
+    for (const m of line.text.matchAll(/(?:https?:\/\/|\/\/|(?:[a-z0-9-]+\.)+[a-z]{2,}\/)[^\s<>"']+/gi)) {
       const before = cleanLine(line.text.slice(0, m.index || 0).replace(/[-–—:·|]+$/, ''));
       let title = isTitleLine(before) ? before : '';
       if (!title) {
@@ -504,7 +612,7 @@ export function parsePdf(buffer: Buffer): PdfDocument {
   // linhas sem espaço só para achar o link inteiro do Drive/vídeo; o
   // título é a linha de obra mais perto antes dele na ordem do texto.
   const joinedLines = lines.map((l) => l.text).join('');
-  for (const m of joinedLines.matchAll(/(?:https?:\/\/|(?:drive|docs)\.google\.com\/|www\.)[^\s<>"']+/gi)) {
+  for (const m of joinedLines.matchAll(/(?:https?:\/\/|\/\/|(?:[a-z0-9-]+\.)+[a-z]{2,}\/)[^\s<>"']+/gi)) {
     const beforeText = joinedLines.slice(Math.max(0, (m.index || 0) - 600), m.index || 0);
     const title = [...titleLines].reverse().find((l) => beforeText.includes(l.text))?.text || '';
     addLink(m[0], title, `${docTitle} ${title}`.trim());
@@ -515,7 +623,7 @@ export function parsePdf(buffer: Buffer): PdfDocument {
   // object stream guardam o /URI assim, e era aí que link sumia.
   for (const chunk of chunks) {
     const decoded = chunk.replace(/\\\//g, '/').replace(/\\u0026/gi, '&');
-    for (const m of decoded.matchAll(/(?:https?:\/\/|(?:drive|docs)\.google\.com\/|www\.)[^\s<>"'\\()]+/gi)) {
+    for (const m of decoded.matchAll(/(?:https?:\/\/|\/\/|(?:[a-z0-9-]+\.)+[a-z]{2,}\/)[^\s<>"'\\()]+/gi)) {
       addLink(m[0], '', docTitle);
     }
     let i = 0;
@@ -524,7 +632,7 @@ export function parsePdf(buffer: Buffer): PdfDocument {
         const parsed = parsePdfStringAt(chunk, i);
         if (parsed) {
           const value = parsed.value.trim();
-          if (/^(?:https?:\/\/|(?:drive|docs)\.google\.com\/|www\.)/i.test(value)) {
+          if (/^(?:https?:\/\/|\/\/|(?:[a-z0-9-]+\.)+[a-z]{2,}\/|\/)/i.test(value)) {
             addLink(value, '', docTitle);
           }
           i = Math.max(parsed.end, i + 1);
@@ -535,9 +643,22 @@ export function parsePdf(buffer: Buffer): PdfDocument {
     }
   }
 
+  // Link guardado codificado em base64 dentro do PDF também é link.
+  for (const chunk of chunks) {
+    for (const m of chunk.matchAll(/[A-Za-z0-9+/=_-]{24,}/g)) {
+      try {
+        const decoded = Buffer.from(m[0].replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
+        for (const url of decoded.matchAll(/(?:https?:\/\/|\/\/|(?:[a-z0-9-]+\.)+[a-z]{2,}\/)[^\s<>"']+/gi)) {
+          addLink(url[0], '', docTitle);
+        }
+      } catch { /* token qualquer */ }
+    }
+  }
+
   return { title: docTitle, links, textLines: lines.map((l) => l.text) };
 }
 
 export function isPdfBuffer(buffer: Buffer): boolean {
-  return buffer.subarray(0, 1024).toString('latin1').includes('%PDF-');
+  // Alguns geradores põem lixo/assinatura antes do cabeçalho.
+  return buffer.subarray(0, Math.min(buffer.length, 1024 * 1024)).toString('latin1').includes('%PDF-');
 }

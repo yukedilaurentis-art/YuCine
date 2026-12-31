@@ -54,6 +54,7 @@ export interface VideoCandidate {
   pageUrl: string;
   kind: VideoCandidateKind;
   context?: string;
+  documentLink?: boolean;
 }
 
 export class WebSourceError extends Error {
@@ -1008,6 +1009,7 @@ interface FoundVideo {
   posterUrl: string;
   order: number;
   context?: string;
+  documentLink?: boolean;
 }
 
 interface PageResult {
@@ -1104,21 +1106,27 @@ function emptyDocumentPage(finalUrl: string, title = ''): PageResult {
   };
 }
 
-export function pdfPageResult(buffer: Buffer, finalUrl: string, fallbackTitle = ''): PageResult {
-  const pdf = parsePdf(buffer);
+
+interface DocumentLink { url: string; title: string; context: string }
+
+function documentPageFromLinks(
+  documentLinks: DocumentLink[],
+  finalUrl: string,
+  title = '',
+  pdfLinkCount?: number,
+): PageResult {
   const candidates: VideoCandidate[] = [];
   const drive: DriveIndexEntry[] = [];
   const links: string[] = [];
   const playerLinks: string[] = [];
   const seenDrive = new Set<string>();
-  for (const link of pdf.links) {
+  const seenOther = new Set<string>();
+  for (const link of documentLinks) {
     const resolved = resolveUrl(link.url, finalUrl);
     if (!resolved) continue;
     try { parsePublicUrl(resolved.toString()); } catch { continue; }
     const driveLinks = extractDriveLinks(resolved.toString());
     if (driveLinks.length) {
-      // Cada link do PDF entra pelo título antes dele. Nunca vira crawl
-      // da página genérica do Drive.
       for (const driveLink of driveLinks) {
         const key = `${driveLink.kind}:${driveLink.id}`;
         if (seenDrive.has(key)) continue;
@@ -1131,28 +1139,167 @@ export function pdfPageResult(buffer: Buffer, finalUrl: string, fallbackTitle = 
       }
       continue;
     }
-    if (isGoogleDriveHost(resolved.hostname)) continue; // Drive sem id: nada
+    if (isGoogleDriveHost(resolved.hostname)) continue;
+    const key = canonicalUrlKey(resolved);
+    if (seenOther.has(key)) continue;
+    seenOther.add(key);
     if (isVideoUrl(resolved) || isLikelyVideoEndpoint(resolved)) {
-      if (isWorkTitle(link.title) || isWorkTitle(prettifyFileName(resolved))) {
-        candidates.push({
-          url: resolved.toString(), title: link.title, posterUrl: '',
-          pageUrl: finalUrl, kind: 'link', context: link.context || link.title,
-        });
-      }
-      continue;
+      candidates.push({
+        url: resolved.toString(),
+        title: link.title || prettifyFileName(resolved),
+        posterUrl: '', pageUrl: finalUrl, kind: 'link',
+        context: link.context || link.title, documentLink: true,
+      });
+    } else if (PLAYER_HINT_RE.test(`${resolved.hostname}${resolved.pathname}`)) {
+      playerLinks.push(resolved.toString());
+    } else if (!/\.(jpg|jpeg|png|gif|webp|svg|ico|bmp|avif|heic|css|woff2?|ttf|otf|eot|mp3|wav|flac|aac|m4a|opus|srt|vtt|ass)$/i.test(resolved.pathname)) {
+      // Página, PDF, TXT, DOCX, ZIP, playlist ou qualquer outro arquivo:
+      // segue o link e lê o que estiver dentro, sem descartar pelo formato.
+      links.push(resolved.toString());
     }
-    if (hasNonVideoExtension(resolved.pathname) && !/\.pdf$/i.test(resolved.pathname)) continue;
-    if (PLAYER_HINT_RE.test(`${resolved.hostname}${resolved.pathname}`)) playerLinks.push(resolved.toString());
-    else if (isWorkTitle(link.title) || /\.pdf$/i.test(resolved.pathname)) links.push(resolved.toString());
   }
   return {
     finalUrl,
-    meta: { title: pdf.title || fallbackTitle, siteName: '', posterUrl: '' },
+    meta: { title, siteName: '', posterUrl: '' },
     candidates, links, playerLinks, scripts: [], feeds: [], drive,
     document: true,
-    pdfLinkCount: pdf.links.length,
+    pdfLinkCount,
     mediaLinkCount: drive.length + candidates.length + playerLinks.length + links.length,
   };
+}
+
+function zipEntryTexts(buffer: Buffer, depth = 0): string[] {
+  if (depth > 3 || buffer.length < 22 || buffer.readUInt32LE(0) !== 0x04034b50) return [];
+  const texts: string[] = [];
+  let offset = 0;
+  let total = 0;
+  while (offset + 30 <= buffer.length && buffer.readUInt32LE(offset) === 0x04034b50) {
+    const method = buffer.readUInt16LE(offset + 8);
+    const compressedSize = buffer.readUInt32LE(offset + 18);
+    const nameLength = buffer.readUInt16LE(offset + 26);
+    const extraLength = buffer.readUInt16LE(offset + 28);
+    const nameStart = offset + 30;
+    const dataStart = nameStart + nameLength + extraLength;
+    if (dataStart > buffer.length) break;
+    const name = buffer.subarray(nameStart, nameStart + nameLength).toString('utf8');
+    // Tamanhos zerados com data descriptor: procura a próxima assinatura.
+    let dataEnd = compressedSize ? dataStart + compressedSize : buffer.length;
+    if (!compressedSize) {
+      const next = buffer.indexOf(Buffer.from([0x50, 0x4b, 0x03, 0x04]), dataStart);
+      const central = buffer.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]), dataStart);
+      dataEnd = [next, central, buffer.length].filter((n) => n >= 0).sort((a, b) => a - b)[0];
+    }
+    if (dataEnd > buffer.length) break;
+    const compressed = buffer.subarray(dataStart, dataEnd);
+    try {
+      const data = method === 8 ? zlib.inflateRawSync(compressed) : method === 0 ? compressed : null;
+      if (data && total + data.length <= 256 * 1024 * 1024) {
+        total += data.length;
+        texts.push(name);
+        if (isPdfBuffer(data)) {
+          for (const link of parsePdf(data).links) texts.push(`${link.title}\n${link.url}`);
+        } else if (data.length >= 4 && data.readUInt32LE(0) === 0x04034b50) {
+          texts.push(...zipEntryTexts(data, depth + 1));
+        } else {
+          texts.push(data.toString('utf8'), data.toString('latin1'), data.toString('utf16le'));
+        }
+      }
+    } catch { /* entrada estranha não bloqueia as outras */ }
+    offset = dataEnd;
+    // Assinatura opcional do data descriptor.
+    if (offset + 4 <= buffer.length && buffer.readUInt32LE(offset) === 0x08074b50) offset += 16;
+  }
+  return texts;
+}
+
+function genericDocumentLinks(buffer: Buffer): DocumentLink[] {
+  const swapped = Buffer.alloc(buffer.length - (buffer.length % 2));
+  for (let i = 0; i + 1 < buffer.length; i += 2) {
+    swapped[i] = buffer[i + 1];
+    swapped[i + 1] = buffer[i];
+  }
+  const texts = [
+    buffer.toString('utf8'), buffer.toString('latin1'),
+    buffer.toString('utf16le'), swapped.toString('utf16le'),
+    ...zipEntryTexts(buffer),
+  ].map((text) => decodeHtmlEntities(text)
+    .replace(/\\\//g, '/').replace(/\\u0026/gi, '&').replace(/\\u003d/gi, '=')
+    .replace(/\\'([0-9a-f]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/\\u(-?\d+)\??/g, (_, n) => {
+      const code = Number(n);
+      return String.fromCharCode(code < 0 ? code + 65536 : code);
+    }));
+  const out: DocumentLink[] = [];
+  const seen = new Set<string>();
+  const add = (raw: string, title = '', context = '') => {
+    let url = String(raw || '').trim().replace(/\s+/g, '').replace(/[),.;\]}]+$/, '')
+;
+    const pathAt = url.indexOf('/', url.indexOf('://') + 3);
+    if (pathAt > 0) {
+      const secondAt = url.slice(pathAt + 1).search(/https?:\/\/|drive\.google\.com\/|docs\.google\.com\//i);
+      if (secondAt >= 0) url = url.slice(0, pathAt + 1 + secondAt);
+    }
+    for (let i = 0; i < 3; i++) {
+      try {
+        const next = decodeURIComponent(url);
+        if (next === url) break;
+        url = next;
+      } catch { break; }
+    }
+    if (/^\/\//.test(url)) url = `https:${url}`;
+    else if (/^[a-z0-9-]+(?:\.[a-z0-9-]+)+\//i.test(url)) url = `https://${url}`;
+    try {
+      const parsed = new URL(url);
+      if (/(^|\.)google\.[a-z.]+$/i.test(parsed.hostname) && parsed.pathname === '/url') {
+        url = parsed.searchParams.get('q') || parsed.searchParams.get('url') || url;
+      }
+    } catch { /* relativo ainda pode resolver na página */ }
+    if (!/^(?:https?:\/\/|\/)/i.test(url) || seen.has(url)) return;
+    seen.add(url);
+    out.push({ url, title: cleanText(title, 300), context: cleanText(context || title, 600) });
+  };
+  for (const text of texts) {
+    for (const m of text.matchAll(/<a\b[^>]*href\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))[^>]*>([\s\S]*?)<\/a>/gi)) {
+      add(m[1] || m[2] || m[3] || '', cleanText(m[4] || ''), cleanText(text.slice(Math.max(0, (m.index || 0) - 500), (m.index || 0) + m[0].length + 200)));
+    }
+    for (const m of text.matchAll(/\b(?:href|src|content|url|link|file|stream|source|embedUrl|contentUrl)\s*[:=]\s*["']([^"']+)["']/gi)) {
+      add(m[1]);
+    }
+    for (const m of text.matchAll(/(?:https?:\/\/|\/\/|(?:[a-z0-9-]+\.)+[a-z]{2,}\/)[^\s<>"'\\]+/gi)) {
+      const before = cleanText(text.slice(Math.max(0, (m.index || 0) - 300), m.index || 0));
+      const title = before.split(/(?<=[.!?])\s+|\n/).pop() || '';
+      add(m[0], isWorkTitle(title) ? title : '', before);
+    }
+    for (const m of text.matchAll(/[A-Za-z0-9+/=_-]{24,}/g)) {
+      try {
+        const decoded = Buffer.from(m[0].replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
+        for (const url of decoded.matchAll(/(?:https?:\/\/|\/\/|(?:[a-z0-9-]+\.)+[a-z]{2,}\/)[^\s<>"']+/gi)) add(url[0]);
+      } catch { /* token qualquer */ }
+    }
+  }
+  return out;
+}
+
+export function genericDocumentPageResult(buffer: Buffer, finalUrl: string, fallbackTitle = ''): PageResult {
+  if (isPdfBuffer(buffer)) return pdfPageResult(buffer, finalUrl, fallbackTitle);
+  const links = genericDocumentLinks(buffer);
+  const text = buffer.toString('utf8');
+  const title = cleanText(/<title[^>]*>([\s\S]*?)<\/title>/i.exec(text)?.[1] || '')
+    || cleanText(/<dc:title[^>]*>([\s\S]*?)<\/dc:title>/i.exec(text)?.[1] || '')
+    || fallbackTitle;
+  return documentPageFromLinks(links, finalUrl, title, links.length);
+}
+
+export function pdfPageResult(buffer: Buffer, finalUrl: string, fallbackTitle = ''): PageResult {
+  const pdf = parsePdf(buffer);
+  // PDF só com links clicáveis e nenhum texto/título também entra: cada
+  // link é acessado e o título vem do arquivo Drive/vídeo/catálogo.
+  return documentPageFromLinks(
+    pdf.links,
+    finalUrl,
+    pdf.title || fallbackTitle,
+    pdf.links.length,
+  );
 }
 
 async function drivePageResult(url: URL): Promise<PageResult> {
@@ -1175,13 +1322,16 @@ async function drivePageResult(url: URL): Promise<PageResult> {
   if (isDocsFile || /\.pdf$/i.test(name)) {
     // O PDF está hospedado no Drive: baixa o arquivo e lê os links dele,
     // em vez de ler a página do Drive em si.
-    const buffer = await downloadDriveFileBuffer(link.id).catch(() => null);
-    if (buffer && isPdfBuffer(buffer)) {
-      return pdfPageResult(buffer, finalUrl, name.replace(/\.pdf$/i, ''));
-    }
+    const buffer = await downloadDriveFileBuffer(link.id, 512 * 1024 * 1024).catch(() => null);
+    if (buffer) return genericDocumentPageResult(buffer, finalUrl, name.replace(/\.[a-z0-9]{2,8}$/i, ''));
     return emptyDocumentPage(finalUrl, name);
   }
-  if (name && hasNonVideoExtension(name)) return emptyDocumentPage(finalUrl, name);
+  if (name && hasNonVideoExtension(name)) {
+    const buffer = await downloadDriveFileBuffer(link.id, 512 * 1024 * 1024).catch(() => null);
+    return buffer
+      ? genericDocumentPageResult(buffer, finalUrl, name.replace(/\.[a-z0-9]{2,8}$/i, ''))
+      : emptyDocumentPage(finalUrl, name);
+  }
   if (name && hasVideoExtension(name)) {
     return {
       ...emptyDocumentPage(finalUrl, name),
@@ -1207,8 +1357,8 @@ async function drivePageResult(url: URL): Promise<PageResult> {
   }
   if (!video) {
     // Pode ser PDF sem .pdf no nome: só aceita se a assinatura for PDF.
-    const buffer = await downloadDriveFileBuffer(link.id).catch(() => null);
-    if (buffer && isPdfBuffer(buffer)) return pdfPageResult(buffer, finalUrl, name);
+    const buffer = await downloadDriveFileBuffer(link.id, 512 * 1024 * 1024).catch(() => null);
+    if (buffer) return genericDocumentPageResult(buffer, finalUrl, name);
     return emptyDocumentPage(finalUrl, name);
   }
   return {
@@ -1217,6 +1367,28 @@ async function drivePageResult(url: URL): Promise<PageResult> {
       url: driveEntryUrl(link), id: link.id, kind: 'file',
       title: name, context: name, pageUrl: finalUrl, foundAt: Date.now(),
     }],
+  };
+}
+
+function mergePageResults(base: PageResult, extra: PageResult): PageResult {
+  const unique = <T,>(items: T[], key: (item: T) => string) =>
+    [...new Map(items.map((item) => [key(item), item])).values()];
+  return {
+    ...base,
+    meta: {
+      title: base.meta.title || extra.meta.title,
+      siteName: base.meta.siteName || extra.meta.siteName,
+      posterUrl: base.meta.posterUrl || extra.meta.posterUrl,
+    },
+    candidates: unique([...base.candidates, ...extra.candidates], (c) => c.url),
+    links: [...new Set([...base.links, ...extra.links])],
+    playerLinks: [...new Set([...base.playerLinks, ...extra.playerLinks])],
+    scripts: [...new Set([...base.scripts, ...extra.scripts])],
+    feeds: [...new Set([...base.feeds, ...extra.feeds])],
+    drive: unique([...base.drive, ...extra.drive], (d) => `${d.kind}:${d.id}`),
+    document: base.document || extra.document,
+    pdfLinkCount: Math.max(base.pdfLinkCount || 0, extra.pdfLinkCount || 0) || undefined,
+    mediaLinkCount: Math.max(base.mediaLinkCount || 0, extra.mediaLinkCount || 0) || undefined,
   };
 }
 
@@ -1245,21 +1417,24 @@ async function fetchPage(url: string, rootUrl: string, deadline: number, pdfHop 
     return {
       finalUrl,
       meta: { title: '', siteName: '', posterUrl: '' },
-      candidates: [{ url: finalUrl, title: '', posterUrl: '', pageUrl: finalUrl, kind: 'video' }],
+      candidates: [{ url: finalUrl, title: prettifyFileName(res.url), posterUrl: '', pageUrl: finalUrl, kind: 'video', documentLink: true }],
       links: [], playerLinks: [], scripts: [], feeds: [], drive: [],
       directVideo: finalUrl,
     };
   }
   const looksPdf = contentType.includes('pdf') || /\.pdf$/i.test(res.url.pathname)
-    || ((contentType.includes('octet-stream') || contentType.includes('binary') || !contentType)
-      && !hasNonVideoExtension(res.url.pathname)
-      && !VIDEO_EXT_RE.test(res.url.pathname));
+    || contentType.includes('octet-stream') || contentType.includes('binary')
+    || /\.(docx?|xlsx?|pptx?|odt|ods|odp|epub|zip|rar|7z|txt|rtf|csv|json|xml|m3u8?|pls)$/i.test(res.url.pathname);
   if (looksPdf) {
-    const { buffer } = await readBodyCapped(res, 128 * 1024 * 1024, deadline);
-    if (isPdfBuffer(buffer)) {
-      const fileTitle = decodeURIComponent(res.url.pathname.split('/').filter(Boolean).pop() || '')
-        .replace(/\.pdf$/i, '').replace(/[-_.+]+/g, ' ').trim();
-      return pdfPageResult(buffer, finalUrl, fileTitle);
+    const { buffer } = await readBodyCapped(res, 512 * 1024 * 1024, deadline);
+    const fileTitle = decodeURIComponent(res.url.pathname.split('/').filter(Boolean).pop() || '')
+      .replace(/\.[a-z0-9]{2,8}$/i, '').replace(/[-_.+]+/g, ' ').trim();
+    if (isPdfBuffer(buffer)) return pdfPageResult(buffer, finalUrl, fileTitle);
+    const generic = genericDocumentPageResult(buffer, finalUrl, fileTitle);
+    if (generic.drive.length || generic.candidates.length || generic.links.length || generic.playerLinks.length) {
+      // HTML visualizador ainda pode esconder o arquivo real: continua
+      // abaixo e funde os dois, em vez de escolher um e perder o outro.
+      if (!/<html|<!doctype/i.test(buffer.toString('latin1').slice(0, 4096))) return generic;
     }
     // Link .pdf que abre visualizador/página de download em HTML: segue
     // o botão/link do arquivo de verdade em vez de devolver zero links.
@@ -1278,9 +1453,9 @@ async function fetchPage(url: string, rootUrl: string, deadline: number, pdfHop 
         }
       }
       const drive = extractDriveContexts(html, '', finalUrl);
-      if (drive.length) return { ...emptyDocumentPage(finalUrl), drive, mediaLinkCount: drive.length };
+      if (drive.length) return mergePageResults(generic, { ...emptyDocumentPage(finalUrl), drive, mediaLinkCount: drive.length });
     }
-    return emptyDocumentPage(finalUrl);
+    return generic;
   }
   // Redirect caiu numa página genérica do Drive: não extrai id aleatório
   // do HTML dela.
@@ -1291,8 +1466,10 @@ async function fetchPage(url: string, rootUrl: string, deadline: number, pdfHop 
   const looksText =
     contentType.includes('text/') || contentType.includes('json') || contentType.includes('xml') || contentType.includes('javascript') || contentType.includes('ecmascript') || !contentType;
   if (!looksText) {
-    res.body.destroy();
-    return { finalUrl, meta: { title: '', siteName: '', posterUrl: '' }, candidates: [], links: [], playerLinks: [], scripts: [], feeds: [], drive: [] };
+    const { buffer } = await readBodyCapped(res, 512 * 1024 * 1024, deadline);
+    const fileTitle = decodeURIComponent(res.url.pathname.split('/').filter(Boolean).pop() || '')
+      .replace(/\.[a-z0-9]{2,8}$/i, '').replace(/[-_.+]+/g, ' ').trim();
+    return genericDocumentPageResult(buffer, finalUrl, fileTitle);
   }
   const { buffer } = await readBodyCapped(res, WEB_SOURCE_LIMITS.pageBytes, deadline);
   if (isPdfBuffer(buffer)) {
@@ -1303,7 +1480,7 @@ async function fetchPage(url: string, rootUrl: string, deadline: number, pdfHop 
   const html = decodeText(buffer, contentType);
   const resources = extractDeepResources(html, finalUrl);
   const meta = extractPageMeta(html, finalUrl);
-  return {
+  const page: PageResult = {
     finalUrl,
     meta,
     drive: extractDriveContexts(html, meta.title, finalUrl),
@@ -1313,6 +1490,15 @@ async function fetchPage(url: string, rootUrl: string, deadline: number, pdfHop 
     scripts: resources.scripts,
     feeds: resources.feeds,
   };
+  // Link externo para PDF/documento/arquivo também é seguido: ele pode
+  // guardar os Drive/vídeos que a página só aponta.
+  const generic = genericDocumentPageResult(buffer, finalUrl, meta.title);
+  return mergePageResults(page, {
+    ...generic,
+    document: false,
+    candidates: generic.candidates.filter((candidate) =>
+      !page.candidates.some((known) => known.url === candidate.url)),
+  });
 }
 
 async function fetchTextPublic(url: string, deadline: number, cap = 8 * 1024 * 1024): Promise<string> {
@@ -1447,6 +1633,26 @@ function driveIndexState(rawUrl: string): DriveIndexState {
   return state;
 }
 
+const sourceRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+function scheduleSourceRetry(rawUrl: string, mediaToken = '', delayMs = 30_000): void {
+  if (isPdfImportUrl(rawUrl)) return; // arquivo já foi lido; links dele retry abaixo
+  const key = driveIndexKey(rawUrl);
+  if (sourceRetryTimers.has(key)) return;
+  const timer = setTimeout(() => {
+    sourceRetryTimers.delete(key);
+    const state = driveIndexState(rawUrl);
+    const snapshot = driveMaterializedSnapshot(rawUrl);
+    if (snapshot.materializedComplete && snapshot.hasVideos) return;
+    void startDriveIndex(rawUrl, null, true);
+    const token = mediaToken || state.lastMediaToken;
+    if (token) void startDriveMaterialize(rawUrl, token, true);
+    // Se ainda não materializou, agenda outra tentativa mais espaçada.
+    scheduleSourceRetry(rawUrl, token, Math.min(delayMs * 2, 10 * 60_000));
+  }, delayMs);
+  timer.unref?.();
+  sourceRetryTimers.set(key, timer);
+}
+
 function sourceIdentity(rawUrl: string): { host: string; sourceId: string } {
   const url = parsePublicUrl(rawUrl);
   const host = url.hostname.toLowerCase().replace(/^www\./, '');
@@ -1483,6 +1689,7 @@ function itemFromFoundVideo(
     episodeNumber: parsed.episodeNumber,
     episodeTitle: parsed.episodeTitle,
     isNovelinha: false,
+    documentLink: video.documentLink || undefined,
   };
 }
 
@@ -1498,6 +1705,7 @@ function foundFromCandidate(candidate: VideoCandidate, pageTitle = '', order = 0
     posterUrl: candidate.posterUrl,
     order,
     context: candidate.context || `${candidate.title} ${pageTitle}`.trim(),
+    documentLink: candidate.documentLink,
   };
 }
 
@@ -1518,7 +1726,7 @@ export function collectWebCandidates(
     if (!isRealSourceWork(item)) continue;
     // Título da página/site repetido em vídeo solto é contexto aleatório,
     // não identidade da obra (episódio numerado continua valendo).
-    if (!item.episodeNumber && (item.title === channelName || item.title === host
+    if (!candidate.documentLink && !item.episodeNumber && (item.title === channelName || item.title === host
       || item.rawTitle === channelName || item.rawTitle === host)) continue;
     const old = state.webItems.get(item.videoKey);
     if (!old) {
@@ -1751,6 +1959,7 @@ export function startDriveMaterialize(rawUrl: string, mediaToken: string, force 
           channelId: sourceId, channelName: state.rootTitle || host, mediaToken,
           date: entry.foundAt || Date.now(), messageId: 0,
           maxItems: Number.POSITIVE_INFINITY,
+          documentLink: true,
         }).catch(() => [] as VideoItem[])));
         batch.forEach((entry, j) => {
           const key = `${entry.kind}:${entry.id}`;
@@ -1766,13 +1975,18 @@ export function startDriveMaterialize(rawUrl: string, mediaToken: string, force 
             // novo nas próximas rodadas antes de desistir.
             const attempts = (state.resolveAttempts.get(key) || 0) + 1;
             state.resolveAttempts.set(key, attempts);
-            if (attempts >= 4) state.resolved.add(key);
+            // Nunca marca como resolvido sem vídeo: retry em segundo plano.
           }
         });
         state.updatedAt = Date.now();
       }
       if ([...state.entries.keys()].some((key) => !state.resolved.has(key))) {
-        await new Promise((r) => setTimeout(r, 2500));
+        const attempts = Math.max(1, ...[...state.resolveAttempts.values()]);
+        const timer = setTimeout(() => {
+          void startDriveMaterialize(rawUrl, mediaToken);
+        }, Math.min(30_000 * attempts, 10 * 60_000));
+        timer.unref?.();
+        break;
       }
     }
   })().catch(() => undefined).finally(() => {
@@ -1835,7 +2049,7 @@ export async function scanWebSource(rawUrl: string, quick = false, mediaToken = 
       const title = (isWorkTitle(candidate.title) ? candidate.title : '')
         || (isWorkTitle(prettifyFileName(url)) ? prettifyFileName(url) : '')
         || (candidates.length === 1 && isWorkTitle(pageMeta.title) ? usableTitle(pageMeta.title) : '');
-      if (!title || title === pageMeta.siteName) continue;
+      if ((!title || title === pageMeta.siteName) && !candidate.documentLink) continue;
       const existing = found.get(key);
       if (existing) {
         if ((existing.title === prettifyFileName(url) || existing.title === 'Vídeo') && title !== existing.title) existing.title = title;
@@ -1843,7 +2057,7 @@ export async function scanWebSource(rawUrl: string, quick = false, mediaToken = 
         if ((existing.context || '').length < (candidate.context || '').length) existing.context = candidate.context;
         continue;
       }
-      found.set(key, { url: candidate.url, title, posterUrl: candidate.posterUrl, order: order++, context: candidate.context });
+      found.set(key, { url: candidate.url, title: title || candidate.title || prettifyFileName(url), posterUrl: candidate.posterUrl, order: order++, context: candidate.context, documentLink: candidate.documentLink });
     }
   };
 
@@ -1853,12 +2067,11 @@ export async function scanWebSource(rawUrl: string, quick = false, mediaToken = 
   } catch (err) {
     // Adicionar e so guardar a fonte: mesmo se a pagina inicial nao
     // responder agora, a fonte entra e a procura acontece ao abrir a obra.
-    if (quick) { void startDriveIndex(rootUrl); if (mediaToken) void startDriveMaterialize(rootUrl, mediaToken); return sourceFromFound(rootUrl, null, found, driveIndexSnapshot(rootUrl).entries, driveIndexSnapshot(rootUrl).complete); }
-    if (err instanceof WebSourceError) {
-      if (err.status === 400) throw err;
-      throw new WebSourceError(400, 'Não consegui abrir esse site. Confira se o link está certo e se o site está no ar.');
-    }
-    throw new WebSourceError(400, 'Não consegui abrir esse site. Confira se o link está certo e se o site está no ar.');
+    void err;
+    void startDriveIndex(rootUrl);
+    if (mediaToken) void startDriveMaterialize(rootUrl, mediaToken);
+    scheduleSourceRetry(rootUrl, mediaToken);
+    return sourceFromFound(rootUrl, null, found, driveIndexSnapshot(rootUrl).entries, false);
   }
   const finalRootUrl = rootPage.finalUrl;
   addCandidates(rootPage.candidates, rootPage.meta);
@@ -1983,9 +2196,7 @@ export async function scanWebSource(rawUrl: string, quick = false, mediaToken = 
   if (mediaToken) void startDriveMaterialize(finalRootUrl, mediaToken);
   for (const page of deepResources) collectPage(finalRootUrl, page);
   const driveIndex = await driveIndexWait(finalRootUrl, 2500);
-  if (!found.size && !driveIndex.length && !rootPage.links.length && !rootPage.playerLinks.length) {
-    throw new WebSourceError(422, 'Não há vídeos nesse site.');
-  }
+  if (!found.size && !driveIndex.length) scheduleSourceRetry(finalRootUrl, mediaToken);
   return sourceFromFound(finalRootUrl, rootPage, found, driveIndex, driveIndexSnapshot(finalRootUrl).complete);
 }
 
@@ -2698,6 +2909,42 @@ export async function streamTrailerSegment(req: Request, res: Response, rawUrl: 
 // ---------------------------------------------------------------------------
 
 
+
+function placeholderWebSource(raw: string, title = '', kind: WebSource['sourceKind'] = 'website'): WebSource {
+  const now = Date.now();
+  let url = '';
+  let host = kind === 'pdf-file' ? 'PDF' : '';
+  try {
+    const parsed = parsePublicUrl(raw);
+    parsed.username = '';
+    parsed.password = '';
+    url = parsed.toString();
+    host = parsed.hostname.replace(/^www\./, '');
+  } catch {
+    const hash = crypto.createHash('sha256').update(String(raw || title || 'fonte')).digest('hex');
+    url = `https://yucine-yuapps.pages.dev/pdf-import/${hash}`;
+    host = 'PDF';
+    kind = 'pdf-file';
+  }
+  const identity = sourceIdentity(url);
+  return {
+    id: identity.sourceId,
+    title: title || host || 'Fonte',
+    url,
+    host: kind === 'pdf-file' ? 'PDF' : host,
+    sourceKind: kind,
+    pdfLinkCount: kind?.startsWith('pdf') ? 0 : undefined,
+    items: [],
+    driveIndex: [],
+    driveLinkCount: 0,
+    linkCount: 0,
+    driveIndexUpdatedAt: now,
+    driveIndexComplete: false,
+    addedAt: now,
+    updatedAt: now,
+  };
+}
+
 export interface PdfImportResult {
   source: WebSource;
   pdfLinkCount: number;
@@ -2719,20 +2966,27 @@ export async function importPdfSource(args: {
   let page: PageResult;
   let sourceUrl: string;
   if (args.buffer) {
-    if (!isPdfBuffer(args.buffer)) {
-      throw new WebSourceError(400, 'Esse arquivo não é um PDF de verdade. Escolha o PDF com os links.');
-    }
+    // Qualquer arquivo: PDF, TXT, HTML, DOCX, XLSX, PPTX, EPUB, ZIP,
+    // RTF, JSON ou outro formato com links dentro. Sem aviso de formato.
     const hash = crypto.createHash('sha256').update(args.buffer).digest('hex');
     sourceUrl = `https://yucine-yuapps.pages.dev/pdf-import/${hash}`;
-    const fileTitle = String(args.fileName || 'PDF').replace(/\.pdf$/i, '').replace(/[-_.+]+/g, ' ').trim();
-    page = pdfPageResult(args.buffer, sourceUrl, fileTitle || 'PDF');
+    const fileTitle = String(args.fileName || 'PDF').replace(/\.[a-z0-9]{2,8}$/i, '').replace(/[-_.+]+/g, ' ').trim();
+    try {
+      page = genericDocumentPageResult(args.buffer, sourceUrl, fileTitle || 'PDF');
+    } catch {
+      page = emptyDocumentPage(sourceUrl, fileTitle || 'PDF');
+    }
   } else {
-    const parsed = parsePublicUrl(String(args.url || ''));
-    sourceUrl = parsed.toString();
-    page = await fetchPage(sourceUrl, sourceUrl, Date.now() + 90000);
-    sourceUrl = page.finalUrl || sourceUrl;
-    if (!page.document && !page.pdfLinkCount && !page.drive.length && !page.candidates.length) {
-      throw new WebSourceError(422, 'Não achei um PDF com links nesse endereço. Confira se o link abre o PDF direto ou escolha o arquivo do aparelho.');
+    try {
+      const parsed = parsePublicUrl(String(args.url || ''));
+      sourceUrl = parsed.toString();
+      page = await fetchPage(sourceUrl, sourceUrl, Date.now() + 90000);
+      sourceUrl = page.finalUrl || sourceUrl;
+    } catch {
+      const placeholder = placeholderWebSource(String(args.url || ''), 'PDF', 'pdf');
+      sourceUrl = placeholder.url;
+      page = emptyDocumentPage(sourceUrl, 'PDF');
+      scheduleSourceRetry(sourceUrl, mediaToken);
     }
   }
   const state = driveIndexState(sourceUrl);
@@ -2740,7 +2994,7 @@ export async function importPdfSource(args: {
   if (args.buffer) state.complete = true;
   void startDriveIndex(sourceUrl, page);
   if (mediaToken) void startDriveMaterialize(sourceUrl, mediaToken);
-  await waitMaterialized(sourceUrl, 15000);
+  await waitMaterialized(sourceUrl, page.drive.length || page.candidates.length ? 15000 : 0);
   const source = sourceFromFound(sourceUrl, page, new Map(), driveIndexSnapshot(sourceUrl).entries, driveIndexSnapshot(sourceUrl).complete);
   const snapshot = driveMaterializedSnapshot(sourceUrl);
   return {
@@ -2748,34 +3002,32 @@ export async function importPdfSource(args: {
     pdfLinkCount: state.pdfLinkCount || page.pdfLinkCount || 0,
     mediaLinkCount: source.linkCount || snapshot.linkCount || 0,
     videoCount: source.items.filter((item) => !(item.duration > 0 && item.duration < 120)).length,
-    indexing: snapshot.indexing || !snapshot.materializedComplete,
+    indexing: snapshot.indexing || !snapshot.materializedComplete || !source.items.length,
   };
 }
 
 export async function handlePdfImport(req: Request, res: Response, mediaToken = ''): Promise<void> {
+  let fileName = 'PDF';
+  try { fileName = decodeURIComponent(String(req.headers['x-file-name'] || 'PDF')); } catch { /* nome cru */ }
+  const body = (req.body || {}) as { url?: unknown };
+  const url = typeof body.url === 'string' ? body.url.trim() : '';
   try {
-    let result: PdfImportResult;
-    if (Buffer.isBuffer(req.body) && req.body.length) {
-      let fileName = 'PDF';
-      try { fileName = decodeURIComponent(String(req.headers['x-file-name'] || 'PDF')); } catch { /* nome cru */ }
-      result = await importPdfSource({ buffer: req.body, fileName, mediaToken });
-    } else {
-      const body = (req.body || {}) as { url?: unknown };
-      const url = typeof body.url === 'string' ? body.url.trim() : '';
-      if (!url || url.length > 65536) {
-        res.status(400).json({ ok: false, error: 'Cole o link do PDF ou escolha o arquivo do aparelho.' });
-        return;
-      }
-      result = await importPdfSource({ url, mediaToken });
-    }
+    const result = Buffer.isBuffer(req.body)
+      ? await importPdfSource({ buffer: req.body, fileName, mediaToken })
+      : await importPdfSource({ url, mediaToken });
     res.json({ ok: true, ...result });
-  } catch (err) {
-    if (err instanceof WebSourceError) {
-      res.status(err.status).json({ ok: false, error: err.message });
-      return;
-    }
-    console.error('[web-source] pdf import failed:', err instanceof Error ? err.message : 'unknown');
-    res.status(502).json({ ok: false, error: 'Não consegui ler esse PDF agora. Tente de novo em instantes.' });
+  } catch {
+    // Parcial/falha de leitura nunca vira aviso: fonte salva procurando.
+    const source = placeholderWebSource(
+      url || fileName,
+      fileName.replace(/\.[a-z0-9]{2,8}$/i, '').replace(/[-_.+]+/g, ' ').trim() || 'PDF',
+      url ? 'pdf' : 'pdf-file',
+    );
+    if (url) scheduleSourceRetry(source.url, mediaToken);
+    res.json({
+      ok: true, source, pdfLinkCount: 0, mediaLinkCount: 0,
+      videoCount: 0, indexing: true,
+    });
   }
 }
 
@@ -2783,24 +3035,13 @@ export async function handleWebSourceScan(req: Request, res: Response, uid: stri
   void uid;
   const body = (req.body || {}) as { url?: unknown };
   const url = typeof body.url === 'string' ? body.url.trim() : '';
-  if (!url || url.length > 65536) {
-    res.status(400).json({ ok: false, error: 'Cole o endereço do site para eu procurar os vídeos.' });
-    return;
-  }
   try {
     const source = await scanWebSource(url, true, mediaToken);
     res.json({ ok: true, source });
-  } catch (err) {
-    if (err instanceof WebSourceError && err.status === 422) {
-      res.status(422).json({ ok: false, error: 'Não há vídeos nesse site.', items: [] });
-      return;
-    }
-    if (err instanceof WebSourceError) {
-      res.status(err.status).json({ ok: false, error: err.message });
-      return;
-    }
-    console.error('[web-source] scan failed:', err instanceof Error ? err.message : 'unknown');
-    res.status(502).json({ ok: false, error: 'Não consegui acessar esse site agora. Tente de novo em instantes.' });
+  } catch {
+    const source = placeholderWebSource(url);
+    scheduleSourceRetry(source.url, mediaToken);
+    res.json({ ok: true, source });
   }
 }
 

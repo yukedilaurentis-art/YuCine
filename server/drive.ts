@@ -291,6 +291,7 @@ function driveVideoItem(args: {
   fileId: string; fileName: string; captionTitle: string; caption: string;
   channelId: string; channelName: string; mediaToken: string; date: number; messageId: number;
   telegramKind?: TelegramSourceKind;
+  documentLink?: boolean;
   folderId?: string; folderName?: string; folderSeason?: number; folderIndex?: number;
 }): VideoItem {
   const captionIsWork = isWorkTitle(args.captionTitle);
@@ -337,6 +338,7 @@ function driveVideoItem(args: {
     episodeTitle: parsed.episodeTitle,
     folderName: folderTitle || undefined,
     isNovelinha: false,
+    documentLink: args.documentLink || undefined,
   };
 }
 
@@ -347,6 +349,7 @@ export async function driveItemsFromLinks(args: {
   links: DriveLink[]; caption: string; channelId: string; channelName: string;
   mediaToken: string; date: number; messageId: number; query?: string; maxItems?: number;
   telegramKind?: TelegramSourceKind;
+  documentLink?: boolean;
 }): Promise<VideoItem[]> {
   const max = args.maxItems ?? Number.POSITIVE_INFINITY;
   const captionTitle = (args.caption || '').split(/\r?\n/)[0]?.trim()
@@ -365,6 +368,7 @@ export async function driveItemsFromLinks(args: {
       caption: args.caption, channelId: args.channelId, channelName: args.channelName,
       mediaToken: args.mediaToken, date: args.date, messageId: args.messageId,
       telegramKind: args.telegramKind,
+      documentLink: args.documentLink,
       folderId: folder?.id, folderName: folder?.name,
       folderSeason: folder?.season, folderIndex: folder?.index,
     }));
