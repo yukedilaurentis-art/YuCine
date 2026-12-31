@@ -14,6 +14,7 @@ import {
   importPdfSource,
   isPrivateIp,
   pdfPageResult,
+  genericDocumentPageResult,
   mergeDriveIndexEntries,
   parsePublicUrl,
   rewriteDashManifest,
@@ -461,6 +462,83 @@ assert.equal(sourceOnly.length, 1);
 assert.equal(sourceOnly[0].title, 'Lucinda');
 assert.equal(sourceOnly[0].hasSource, true);
 ok('PDF/site Drive: acessar link, título antes dele, vincular nome/ano sem duplicar');
+
+
+// --- PDF só links acessíveis, sem texto nenhum ---
+function makeLinksOnlyPdf() {
+  const annot = (rect, uri) =>
+    `<< /Type /Annot /Subtype /Link /Rect [${rect}] /Border [0 0 0] /A << /S /URI /URI (${uri}) >> >>`;
+  // Anotações dentro de object stream comprimido, como gerador moderno faz.
+  const objects = [
+    annot('72 700 300 720', 'https://drive.google.com/file/d/SOLINKFILE12345678/view'),
+    annot('72 660 300 680', 'drive.google.com/drive/folders/SOLINKFOLDER123456'),
+    annot('72 620 300 640', 'https://cdn.exemplo.com/arquivo-generico-123456.mp4'),
+  ];
+  let header = '';
+  let body = '';
+  objects.forEach((object, index) => {
+    header += `${10 + index} ${body.length} `;
+    body += object;
+  });
+  const objectStream = zlib.deflateSync(Buffer.from(header + body, 'latin1'));
+  return Buffer.concat([
+    Buffer.from('%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'latin1'),
+    Buffer.from(`3 0 obj\n<< /Type /ObjStm /N 3 /First ${header.length} /Length ${objectStream.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'),
+    objectStream,
+    Buffer.from('\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n', 'latin1'),
+  ]);
+}
+const linksOnlyPdf = parsePdf(makeLinksOnlyPdf());
+assert.equal(linksOnlyPdf.links.length, 3, 'PDF só links: lê os 3 links clicáveis');
+assert.ok(linksOnlyPdf.links.every((link) => !link.title), 'PDF só links: nenhum título inventado');
+const linksOnlyPage = pdfPageResult(makeLinksOnlyPdf(), 'https://exemplo.com/links.pdf', 'Links');
+assert.equal(linksOnlyPage.drive.length, 2, 'PDF só links: Drive arquivo+pasta para acessar');
+assert.equal(linksOnlyPage.candidates.length, 1, 'PDF só links: vídeo direto sem título entra');
+assert.equal(linksOnlyPage.candidates[0].documentLink, true);
+const linksOnlyImported = await importPdfSource({
+  buffer: makeLinksOnlyPdf(), fileName: 'links.pdf', mediaToken: '',
+});
+assert.equal(linksOnlyImported.pdfLinkCount, 3);
+assert.equal(linksOnlyImported.mediaLinkCount, 3);
+assert.equal((linksOnlyImported.source.driveIndex || []).length, 2);
+assert.equal(linksOnlyImported.source.items.length, 1, 'vídeo sem título materializa na fonte');
+assert.equal(linksOnlyImported.source.items[0].documentLink, true);
+assert.equal(isRealSourceWork(linksOnlyImported.source.items[0]), true,
+  'vídeo real importado sem título não some no filtro');
+ok('PDF só links acessíveis, sem texto: lê, acessa e materializa');
+
+// --- Qualquer arquivo com links: TXT e DOCX/ZIP ---
+const txtImported = await importPdfSource({
+  buffer: Buffer.from('https://drive.google.com/file/d/TXTFILE12345678901/view\nhttps://cdn.exemplo.com/filme-txt.mp4'),
+  fileName: 'links.txt', mediaToken: '',
+});
+assert.equal(txtImported.pdfLinkCount, 2);
+assert.equal((txtImported.source.driveIndex || []).length, 1);
+assert.equal(txtImported.source.items.length, 1);
+function makeStoredZip(name, content) {
+  const nameBuffer = Buffer.from(name);
+  const data = Buffer.from(content);
+  const header = Buffer.alloc(30);
+  header.writeUInt32LE(0x04034b50, 0);
+  header.writeUInt16LE(20, 4);
+  header.writeUInt32LE(data.length, 18);
+  header.writeUInt32LE(data.length, 22);
+  header.writeUInt16LE(nameBuffer.length, 26);
+  return Buffer.concat([header, nameBuffer, data]);
+}
+const docxPage = genericDocumentPageResult(
+  makeStoredZip('word/document.xml',
+    '<w:document><w:hyperlink r:id="rId1"><w:t>Filme Docx</w:t></w:hyperlink></w:document>'),
+  'https://exemplo.com/links.docx', 'Links',
+);
+assert.equal(docxPage.document, true, 'DOCX/ZIP abre como documento, sem erro de formato');
+const docxImported = await importPdfSource({
+  buffer: makeStoredZip('word/_rels/document.xml.rels',
+    '<Relationships><Relationship Target="https://drive.google.com/file/d/DOCXFILE1234567890/view"/></Relationships>'),
+  fileName: 'links.docx', mediaToken: '',
+});
+assert.equal((docxImported.source.driveIndex || []).length, 1, 'link dentro do DOCX entra');
+ok('qualquer arquivo com links: TXT e DOCX/ZIP sem aviso de formato');
 
 
 console.log(`\n${passed} grupos de teste passaram.`);
