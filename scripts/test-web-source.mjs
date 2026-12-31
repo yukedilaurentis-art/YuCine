@@ -1,6 +1,7 @@
 // Teste local do backend de fonte por URL (sem rede).
 // Rodar: npx tsx scripts/test-web-source.mjs
 import assert from 'node:assert/strict';
+import zlib from 'node:zlib';
 import {
   collectWebCandidates,
   driveMaterializedSnapshot,
@@ -17,6 +18,8 @@ import {
   validatePublicUrl,
 } from '../server/webSource.ts';
 import { cleanPtOverview, franchiseSearchTerms, officialPtTitle, titleAliases } from '../shared/ptTitles.ts';
+import { parsePdf } from '../server/pdfSource.ts';
+import { isRealSourceWork, isWorkTitle } from '../shared/workFilter.ts';
 
 let passed = 0;
 const ok = (name) => { passed += 1; console.log(`ok - ${name}`); };
@@ -233,5 +236,75 @@ assert.equal(
   'Esqueceram de Mim é um filme de comédia.'
 );
 ok('PT-BR oficial: Esqueceram de Mim, Uma Noite de Crime e sinopse limpa');
+
+
+
+// --- Só filme/série real: arquivo aleatório/não-vídeo fora ---
+const junkHtml = `
+  <h2>Foto da capa</h2><a href="https://cdn.exemplo.com/capa.jpg">Abrir</a>
+  <h2>Documento</h2><a href="https://cdn.exemplo.com/roteiro.pdf">Abrir</a>
+  <h2>Trilha</h2><a href="https://cdn.exemplo.com/tema.mp3">Ouvir</a>
+  <h2>Pacote</h2><a href="https://cdn.exemplo.com/filme.zip">Baixar</a>
+  <h2>Programa</h2><a href="https://cdn.exemplo.com/instalar.exe">Baixar</a>
+  <a href="https://cdn.exemplo.com/a8f3c91d77e24b10.mp4">Assistir</a>
+  <a href="https://cdn.exemplo.com/seg12.ts">Assistir</a>
+  <a href="https://cdn.exemplo.com/video123.mp4">Assistir</a>
+  <div data-video-src="/download/arquivo?id=9"></div>
+  <h2>Filme de Verdade (2024)</h2>
+  <a href="https://cdn.exemplo.com/filme-de-verdade.mkv">Assistir</a>`;
+const junk = extractVideoCandidates(junkHtml, 'https://fonte.exemplo/catalogo');
+assert.deepEqual(junk.map((c) => c.url), ['https://cdn.exemplo.com/filme-de-verdade.mkv'],
+  'só o filme real entra; imagem/PDF/áudio/zip/exe/hash/segmento fora');
+assert.equal(isWorkTitle('Esqueceram de Mim'), true);
+assert.equal(isWorkTitle('a8f3c91d77e24b10'), false);
+assert.equal(isWorkTitle('Episódio 3'), false);
+assert.equal(isRealSourceWork({ title: 'Foto', mimeType: 'image/jpeg', streamUrl: '/api/web-source/stream?url=https%3A%2F%2Fx.exemplo%2Ffoto.jpg' }), false);
+assert.equal(isRealSourceWork({ title: 'Filme de Verdade', mimeType: 'video/mp4', streamUrl: '/api/web-source/stream?url=https%3A%2F%2Fx.exemplo%2Ffilme.mp4' }), true);
+const junkSource = 'https://fonte-lixo.exemplo/catalogo';
+collectWebCandidates(junkSource, junk);
+assert.equal(driveMaterializedSnapshot(junkSource).items.length, 1, 'materialização só com obra real');
+ok('filtro obra real: não-vídeo e aleatório fora, filme/série dentro');
+
+// --- Fonte PDF: links com título antes/perto, stream comprimido ---
+function makePdf() {
+  const content = [
+    'BT /F1 18 Tf 72 720 Td (Catalogo de Filmes) Tj ET',
+    'BT /F1 14 Tf 1 0 0 1 72 680 Tm (Esqueceram de Mim) Tj ET',
+    'BT /F1 12 Tf 1 0 0 1 72 660 Tm (Assistir) Tj ET',
+    'BT /F1 14 Tf 1 0 0 1 72 620 Tm (Harry Potter e a Pedra Filosofal) Tj ET',
+    'BT /F1 12 Tf 1 0 0 1 72 600 Tm (Assistir) Tj ET',
+    'BT /F1 14 Tf 1 0 0 1 72 560 Tm (Uma Noite de Crime) Tj ET',
+    'BT /F1 10 Tf 1 0 0 1 72 540 Tm (https://cdn.exemplo.com/uma-noite-de-crime.mp4) Tj ET',
+    'BT /F1 14 Tf 1 0 0 1 72 500 Tm (Foto do Filme) Tj ET',
+    'BT /F1 12 Tf 1 0 0 1 72 480 Tm (Abrir) Tj ET',
+  ].join('\n');
+  const compressed = zlib.deflateSync(Buffer.from(content, 'latin1'));
+  const annot = (rect, uri) =>
+    `<< /Type /Annot /Subtype /Link /Rect [${rect}] /Border [0 0 0] /A << /S /URI /URI (${uri}) >> >>`;
+  const parts = [
+    Buffer.from('%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'latin1'),
+    Buffer.from(`3 0 obj\n<< /Length ${compressed.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'),
+    compressed,
+    Buffer.from('\nendstream\nendobj\n', 'latin1'),
+    Buffer.from(`4 0 obj\n${annot('72 655 160 672', 'https://drive.google.com/file/d/ESQUECERAM123456789/view')}\nendobj\n`, 'latin1'),
+    Buffer.from(`5 0 obj\n${annot('72 595 160 612', 'https://drive.google.com/drive/folders/HARRYPOTTER123456789')}\nendobj\n`, 'latin1'),
+    Buffer.from(`6 0 obj\n${annot('72 475 160 492', 'https://cdn.exemplo.com/foto-do-filme.jpg')}\nendobj\n`, 'latin1'),
+    Buffer.from('7 0 obj\n<< /Title (Catalogo de Filmes) >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n', 'latin1'),
+  ];
+  return Buffer.concat(parts);
+}
+const pdf = parsePdf(makePdf());
+assert.equal(pdf.title, 'Catalogo de Filmes');
+const pdfByUrl = new Map(pdf.links.map((l) => [l.url, l]));
+assert.equal(
+  pdfByUrl.get('https://drive.google.com/file/d/ESQUECERAM123456789/view')?.title,
+  'Esqueceram de Mim', 'PDF: título antes do link Drive (arquivo)');
+assert.equal(
+  pdfByUrl.get('https://drive.google.com/drive/folders/HARRYPOTTER123456789')?.title,
+  'Harry Potter e a Pedra Filosofal', 'PDF: título antes do link Drive (pasta)');
+assert.equal(
+  pdfByUrl.get('https://cdn.exemplo.com/uma-noite-de-crime.mp4')?.title,
+  'Uma Noite de Crime', 'PDF: URL no texto com título na linha anterior');
+ok('fonte PDF: texto comprimido, anotações URI e título antes de cada link');
 
 console.log(`\n${passed} grupos de teste passaram.`);
