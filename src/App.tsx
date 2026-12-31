@@ -1025,7 +1025,12 @@ function YuCineApp() {
         if (canTelegram || webSources.length) {
           setCatalogSearchingSource(true);
           try {
-            const terms = catalogSearchTerms(linked, overrides);
+            const baseTerms = catalogSearchTerms(linked, overrides);
+            const translated = await Promise.all(baseTerms.slice(0, 2).flatMap((term) => [
+              fetch(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(term)}&langpair=en|pt-BR`).then((r) => r.json()).then((d) => d?.responseData?.translatedText || '').catch(() => ''),
+              fetch(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(term)}&langpair=pt-BR|en`).then((r) => r.json()).then((d) => d?.responseData?.translatedText || '').catch(() => ''),
+            ]));
+            const terms = [...new Set([...baseTerms, ...translated.filter(Boolean)])].slice(0, 8);
             const overrideChannels = overrideChannelsForCatalog(linked, overrides)
               .filter((entry) => !hiddenIdsRef.current.has(entry.channelId));
             const [searched, channelItems, webFound] = await Promise.all([
