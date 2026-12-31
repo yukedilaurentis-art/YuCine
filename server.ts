@@ -34,7 +34,7 @@ import {
   transcodeTelegramVideo,
 } from './server/telegram.js';
 import { isDriveId, proxyDrivePoster, streamDriveVideo } from './server/drive.js';
-import { handleWebSourceScan, streamWebSource } from './server/webSource.js';
+import { handleWebSourceFind, handleWebSourceScan, streamDailymotionTrailer, streamTrailerSegment, streamWebSource } from './server/webSource.js';
 
 const PORT = Number(process.env.PORT || 3000);
 // Canal numerico, grupo basico (chat_123) ou Mensagens salvas (saved).
@@ -263,6 +263,18 @@ async function bootstrap() {
   // local sem nenhuma conta nao (seria proxy publico). Stream so com token.
   app.post('/api/web-source/scan', requireFirebaseAuth, async (req: AuthedRequest, res) => {
     await handleWebSourceScan(req, res, req.user!.uid);
+  });
+
+  app.post('/api/web-source/find', requireFirebaseAuth, async (req: AuthedRequest, res) => {
+    await handleWebSourceFind(req, res);
+  });
+
+  app.get('/api/trailer/dailymotion/:id', async (req, res) => {
+    await streamDailymotionTrailer(req, res, String(req.params.id || ''));
+  });
+
+  app.get('/api/trailer/stream', async (req, res) => {
+    await streamTrailerSegment(req, res, String(req.query.url || ''));
   });
 
   app.get('/api/web-source/stream', async (req, res) => {
