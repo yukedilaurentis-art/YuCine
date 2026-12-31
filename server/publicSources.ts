@@ -53,18 +53,10 @@ export function isAllowedPublicUrl(rawUrl: string): URL | null {
 }
 
 export function getPublicSourceChannels(): ChannelItem[] {
-  const sources: ChannelItem[] = [
-    { id: 'archive', title: 'Internet Archive', source: 'archive', photoUrl: '' },
-    { id: 'wikimedia', title: 'Wikimedia Commons', source: 'wikimedia', photoUrl: '' },
-    { id: 'nasa', title: 'NASA Vídeo', source: 'nasa', photoUrl: '' },
-  ];
-  if (process.env.PEXELS_API_KEY?.trim()) {
-    sources.push({ id: 'pexels', title: 'Pexels Vídeo', source: 'pexels', photoUrl: '' });
-  }
-  if (process.env.PIXABAY_API_KEY?.trim()) {
-    sources.push({ id: 'pixabay', title: 'Pixabay Vídeo', source: 'pixabay', photoUrl: '' });
-  }
-  return sources;
+  // NASA, Wikimedia, Internet Archive, Pexels e Pixabay foram removidas.
+  // Nenhuma fonte publica substituta com API sem chave e video reproduzivel
+  // foi confirmada; a home e do Telegram do proprio usuario.
+  return [];
 }
 
 function sanitizeKey(prefix: string, id: string): string {
