@@ -474,7 +474,7 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
                 {selectedEpisodeData && (
                   <button
                     type="button"
-                    onClick={() => selectedEpisodeSource ? onWatch(selectedEpisodeSource, sourceQueue, resumeEpisode?.videoKey === selectedEpisodeSource.videoKey ? playStartAt : undefined) : item.trailerUrl ? openTrailer() : undefined}
+                    onClick={() => { if (selectedEpisodeSource) onWatch(selectedEpisodeSource, sourceQueue, resumeEpisode?.videoKey === selectedEpisodeSource.videoKey ? playStartAt : undefined); }}
                     className="flex w-full items-center gap-3.5 rounded-3xl yc-surface p-3 text-left transition hover:opacity-90"
                   >
                     <span className="relative aspect-video w-[132px] shrink-0 overflow-hidden rounded-2xl border border-[var(--yc-border)]">
