@@ -11,7 +11,7 @@ export default defineConfig(() => {
       react(),
       tailwindcss(),
       VitePWA({
-        registerType: 'autoUpdate',
+        registerType: 'prompt', // sem reload automatico: atualiza na proxima abertura
         includeAssets: [
           'apple-touch-icon.png',
           'favicon-32x32.png',
@@ -53,6 +53,8 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          skipWaiting: false,
+          clientsClaim: false,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,webp,jpg,woff,woff2}'],
           navigateFallbackDenylist: [/^\/api\//],
@@ -86,7 +88,7 @@ export default defineConfig(() => {
               },
             },
             {
-              urlPattern: /^\/api\/(public\/poster|telegram\/poster|telegram\/channel-photo)/i,
+              urlPattern: /\/api\/(public\/poster|telegram\/poster|telegram\/channel-photo)\//i,
               handler: 'StaleWhileRevalidate',
               options: {
                 cacheName: 'yucine-posters-cache',
@@ -97,6 +99,8 @@ export default defineConfig(() => {
                 cacheableResponse: {
                   statuses: [0, 200],
                 },
+                // Token mt muda na URL, mas a capa e a mesma: casa sem query.
+                matchOptions: { ignoreSearch: true },
               },
             },
           ],
