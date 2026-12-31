@@ -122,6 +122,7 @@ export interface SourceWorkLike {
   source?: string;
   titleIsCustom?: boolean;
   channelName?: string;
+  description?: string;
   duration?: number;
   catalogOnly?: boolean;
   episodes?: SourceWorkLike[];
@@ -185,7 +186,11 @@ export function isRealSourceWork(item: SourceWorkLike): boolean {
     || (folder && isWorkTitle(folder))
     || (series && series.toLowerCase() === channel && isWorkTitle(series)))) return true;
   if (folder && isWorkTitle(folder) && item.episodeNumber) return true;
-  return isWorkTitle(item.title) || isWorkTitle(item.rawTitle);
+  if (isWorkTitle(item.title) || isWorkTitle(item.rawTitle)) return true;
+  // Título antes do link guardado na descrição (PDF/site): arquivo com
+  // nome genérico continua sendo a obra titulada, não some da fonte.
+  const contextTitle = String(item.description || '').split('\n')[0]?.trim() || '';
+  return contextTitle.length <= 120 && isWorkTitle(contextTitle);
 }
 
 export function onlyRealSourceWorks<T extends SourceWorkLike>(items: T[] | undefined | null): T[] {
