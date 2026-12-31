@@ -22,7 +22,7 @@ export function longEnoughVideo(item: VideoItem): boolean {
 export function isDisplayableSourceItem(item: VideoItem): boolean {
   if (!item) return false;
   if (item.episodes?.length) return item.episodes.some(isDisplayableSourceItem);
-  if (item.source === 'catalog' && !item.videoKey.includes('_fonte_')) return true;
+  if (item.source === 'catalog' && !(item.videoKey || '').includes('_fonte_')) return true;
   return isRealSourceWork(enrichEpisodeItem(item));
 }
 
@@ -50,7 +50,7 @@ export function withoutTooShortVideos(
     const linkedSource = item.linkedSource
       ? withoutTooShortVideos([item.linkedSource], { requireVisibleSource: true })[0]
       : undefined;
-    const sourceOnlyCard = item.videoKey.includes('_fonte_');
+    const sourceOnlyCard = (item.videoKey || '').includes('_fonte_');
     const genuineCatalog = (item.source === 'catalog' || item.catalogOnly) && !sourceOnlyCard;
     // Purga de exibição: fonte que não é vídeo real de filme/série não
     // aparece em Home/busca/detalhe/listas, mesmo vinda de cache antigo.
@@ -400,7 +400,7 @@ function normalizeSeriesItem(item: VideoItem): VideoItem {
   return {
     ...item,
     // Arquivo "01.mp4" numa pasta de serie: card mostra o nome da serie.
-    title: item.folderName && /^\d+$/.test(item.title.trim()) ? clean.title : item.title,
+    title: item.folderName && /^\d+$/.test((item.title || '').trim()) ? clean.title : item.title,
     seriesTitle: clean.title,
     seriesKey: normalizeSeriesKey(clean.title),
     folderName: item.folderName ? clean.title : item.folderName,

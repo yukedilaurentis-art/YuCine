@@ -718,7 +718,7 @@ export function sourceCardsFromLibraryItems(items: VideoItem[]): VideoItem[] {
 
 export function catalogCardsFromLibraryItems(items: VideoItem[]): VideoItem[] {
   return items
-    .filter((item) => item.source === 'catalog' && !item.videoKey.includes('_fonte_'))
+    .filter((item) => item.source === 'catalog' && !(item.videoKey || '').includes('_fonte_'))
     .map((item) => ({
       ...item,
       hasSource: false,

@@ -30,7 +30,7 @@ export function channelDisplayVideos(
     });
   const shownLinked = linkedVideos.map((item) => {
     const rawName = (item.linkedSource?.rawTitle || item.rawTitle || '').trim();
-    return item.videoKey.includes('_fonte_') && rawName && /[a-zà-ÿ0-9]/i.test(rawName)
+    return (item.videoKey || '').includes('_fonte_') && rawName && /[a-zà-ÿ0-9]/i.test(rawName)
       && (item.title === item.channelName || item.title === channelTitle)
       ? { ...item, title: rawName.replace(/\s+/g, ' ').slice(0, 90) }
       : item;

@@ -1420,10 +1420,10 @@ export function mergeCatalogSearchResults(items: VideoItem[]): VideoItem[] {
       .flatMap((title) => titleAliases(title as string))
       .map((title) => normalizeTitleKey(title))
       .filter(Boolean))];
-    const qid = item.videoKey.match(/wikidata_(Q\d+)$/)?.[1];
+    const qid = (item.videoKey || '').match(/wikidata_(Q\d+)$/)?.[1];
     const group = groups.find((candidate) => {
       const first = candidate.items[0];
-      if (qid && candidate.items.some((entry) => entry.videoKey.endsWith(`wikidata_${qid}`))) return true;
+      if (qid && candidate.items.some((entry) => (entry.videoKey || '').endsWith(`wikidata_${qid}`))) return true;
       return (first.catalogKind || 'movie') === (item.catalogKind || 'movie')
         && aliases.some((alias) => candidate.aliases.has(alias))
         && (!first.year || !item.year || first.year === item.year
@@ -1837,7 +1837,7 @@ export async function enrichCatalogItem(item: VideoItem): Promise<VideoItem> {
 // cada episódio separado, com nome, data e capa do episódio.
 export async function fetchCatalogEpisodes(item: VideoItem): Promise<CatalogEpisode[]> {
   let showId: number | null = null;
-  const fromKey = item.videoKey.match(/catalog_series_tvmaze_(\d+)/);
+  const fromKey = (item.videoKey || '').match(/catalog_series_tvmaze_(\d+)/);
   if (fromKey) showId = Number(fromKey[1]);
   if (!showId) {
     for (const term of [item.posterSearchTitle, item.rawTitle, item.title]) {
