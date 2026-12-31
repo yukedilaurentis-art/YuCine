@@ -139,6 +139,30 @@ export function parseEpisodeMetadata(rawText: string): {
     }
   }
 
+  // Episodio 1 da Temporada 13 / EP01 T13 (ordem invertida na legenda)
+  if (!episodeNumber) {
+    const reverseMatch = source.match(
+      /\b(?:ep(?:is[oó]dio)?|cap(?:[ií]tulo)?)\.?\s*[-:#]?\s*0*(\d{1,4})\b[\s._\-–—:|]*(?:da\s+|de\s+)?(?:temporada|season|temp|t)\.?\s*0*(\d{1,2})\b/i
+    );
+    if (reverseMatch) {
+      episodeNumber = Number.parseInt(reverseMatch[1], 10);
+      seasonNumber = Number.parseInt(reverseMatch[2], 10);
+      matchedToken = reverseMatch[0];
+    }
+  }
+
+  // 13a temporada, episodio 1
+  if (!episodeNumber) {
+    const ordinalMatch = source.match(
+      /\b0*(\d{1,2})\s*[ªa]?\s*(?:temporada|season)\b[\s._\-–—:|]*(?:ep(?:is[oó]dio)?|cap(?:[ií]tulo)?|e)\.?\s*[-:#]?\s*0*(\d{1,4})\b/i
+    );
+    if (ordinalMatch) {
+      seasonNumber = Number.parseInt(ordinalMatch[1], 10);
+      episodeNumber = Number.parseInt(ordinalMatch[2], 10);
+      matchedToken = ordinalMatch[0];
+    }
+  }
+
   // Ep 01, EP.02, Episódio 03, Capítulo 04, Cap 5, Parte 6
   if (!episodeNumber) {
     const epMatch = source.match(
@@ -186,9 +210,14 @@ export function parseEpisodeMetadata(rawText: string): {
     .replace(/\s+/g, ' ')
     .trim();
 
-  if (seriesPart.length < 2) return {};
+  // Legenda so com o marcador ("13x1", "Temporada 13 Ep 1"): temporada e
+  // episodio valem mesmo sem nome da serie na legenda. Quem chama vincula
+  // ao canal (e a pessoa pode renomear a serie depois).
+  if (seriesPart.length < 2) {
+    return { seasonNumber: seasonNumber || 1, episodeNumber };
+  }
   const seriesKey = normalizeSeriesKey(seriesPart);
-  if (!seriesKey) return {};
+  if (!seriesKey) return { seasonNumber: seasonNumber || 1, episodeNumber };
 
   return {
     seriesTitle: seriesPart.slice(0, 90),
@@ -202,7 +231,14 @@ export function parseCleanMediaTitle(rawTitle: string, rawContext = ''): ParsedT
   const combined = `${rawTitle || ''} ${rawContext || ''}`.trim();
   const audioType = detectAudioType(combined);
   const fromTitle = parseEpisodeMetadata(rawTitle);
-  const episodeInfo = fromTitle.seriesKey ? fromTitle : parseEpisodeMetadata(rawContext);
+  const fromContext = parseEpisodeMetadata(rawContext);
+  // Legenda "13x1" + nome do arquivo com a serie: junta os dois. Sem nome
+  // em lugar nenhum, temporada/episodio continuam valendo (vinculo ao canal).
+  const episodeInfo = fromTitle.seriesKey
+    ? fromTitle
+    : fromContext.seriesKey
+      ? { ...fromContext, seasonNumber: fromTitle.seasonNumber || fromContext.seasonNumber, episodeNumber: fromTitle.episodeNumber || fromContext.episodeNumber }
+      : (fromTitle.episodeNumber ? fromTitle : fromContext);
 
   let text = (rawTitle || '')
     .replace(/https?:\/\/\S+/gi, ' ')
@@ -262,6 +298,6 @@ export function parseCleanMediaTitle(rawTitle: string, rawContext = ''): ParsedT
     displayTitle,
     audioType,
     canonicalKey,
-    ...(episodeInfo.seriesKey ? episodeInfo : {}),
+    ...(episodeInfo.episodeNumber ? episodeInfo : {}),
   };
 }

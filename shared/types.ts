@@ -68,6 +68,7 @@ export interface VideoItem {
   episodeNumber?: number;
   isNovelinha?: boolean;
   folderName?: string;
+  posterIsCustom?: boolean;
   // Card de serie: episodios ordenados dentro de um card so.
   episodes?: VideoItem[];
   qualities?: { label: string; url: string }[];
@@ -103,9 +104,16 @@ export interface HiddenChannel {
   source: VideoSource;
 }
 
+export interface SeriesOverride {
+  id: string;
+  title?: string;
+  posterUrl?: string;
+}
+
 export interface UserPreferences {
   hiddenChannels: HiddenChannel[];
   telegramSources: TelegramSourcePrefs;
+  seriesOverrides: SeriesOverride[];
   theme: ThemeMode;
   accentColor: AccentColor;
   autoNextEpisode: boolean;
