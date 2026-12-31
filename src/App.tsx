@@ -43,7 +43,7 @@ import {
   submitTelegramSignIn,
   withFreshMediaToken,
 } from './lib/api';
-import { canonicalSeriesKey, canonicalSeriesTitle, enrichEpisodeItem, getSeriesOverride, groupDuplicateVideos, normalizeMediaKey, setSeriesOverrides } from './lib/dedupe';
+import { canonicalSeriesKey, canonicalSeriesTitle, enrichEpisodeItem, getSeriesOverride, groupDuplicateVideos, groupSeriesVideos, normalizeMediaKey, seriesBaseKey, seriesBaseTitle, setSeriesOverrides } from './lib/dedupe';
 import {
   DEFAULT_PREFERENCES,
   addFavoriteToCloud,
@@ -214,6 +214,7 @@ function YuCineApp() {
   const telegramSourcesRef = useRef<TelegramSourcePrefs>(getInitialTelegramSources());
   const hydratedUidRef = useRef<string>('');
   const featuredRef = useRef<VideoItem | null>(null);
+  const seriesBackfillRef = useRef<Set<string>>(new Set());
   const [activeTab, setActiveTab] = useState<AppTab>('home');
   const [libraryTab, setLibraryTab] = useState<LibraryTab>('favorites');
   const [settingsOpen, setSettingsOpen] = useState<SettingsPage | null>(null);
@@ -558,39 +559,32 @@ function YuCineApp() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [homeCombined.length > 0]);
 
-  // Group multi-episode short dramas/series ("Novelinhas") from user's own followed Telegram channels
+  // Novelinhas agrupam pela mesma regra das series (canal inteiro de uma
+  // serie so, temporadas fundidas, nome editado funde, capa automatica).
   const novelinhaGroups = useMemo<NovelinhaGroup[]>(() => {
-    const bySeries = new Map<string, VideoItem[]>();
+    const items: VideoItem[] = [];
     for (const rawItem of homeTgVideos) {
       const item = enrichEpisodeItem(rawItem);
       if (hiddenIds.has(item.channelId)) continue;
       if (!sourceKindEnabled(kindOfItem(item), telegramSources)) continue;
       if ((!item.seriesKey && !item.folderName) || !item.episodeNumber) continue;
       if (!(item.duration >= 60 && item.duration <= 15 * 60)) continue; // novelinha so ate 15 minutos
-      const key = canonicalSeriesKey(item);
-      if (!key) continue;
-      const list = bySeries.get(key) || [];
-      list.push(item);
-      bySeries.set(key, list);
+      items.push(item);
     }
-
-    const groups: NovelinhaGroup[] = [];
-    for (const [seriesKey, items] of bySeries) {
-      if (items.length < 1) continue;
-
-      const sorted = [...items].sort((a, b) => {
-        const sa = a.seasonNumber || 1;
-        const sb = b.seasonNumber || 1;
-        if (sa !== sb) return sa - sb;
-        return (a.episodeNumber || 0) - (b.episodeNumber || 0);
-      });
-
-      const override = getSeriesOverride(seriesKey) || getSeriesOverride(seriesKey.replace(/_t\d+$/, ''));
-      const title = override?.title?.trim() || canonicalSeriesTitle(sorted[0]);
-      const posterUrl = override?.posterUrl || sorted.find((it) => it.posterUrl)?.posterUrl || '';
-      const audioType = sorted.find((it) => it.audioType)?.audioType;
-      groups.push({ seriesKey, title, posterUrl, posterIsCustom: Boolean(override?.posterUrl), audioType, episodes: sorted });
-    }
+    const groups: NovelinhaGroup[] = groupSeriesVideos(items).map((card) => {
+      const episodes = card.episodes?.length ? card.episodes : [card];
+      const seriesKey = card.seriesKey || canonicalSeriesKey(card);
+      const override = getSeriesOverride(seriesKey);
+      return {
+        seriesKey,
+        title: card.episodes?.length ? card.title : seriesBaseTitle(override?.title || canonicalSeriesTitle(card)),
+        posterUrl: card.posterUrl || episodes.find((it) => it.posterUrl)?.posterUrl || '',
+        posterIsCustom: Boolean(card.posterIsCustom),
+        posterSearchTitle: card.posterSearchTitle,
+        audioType: card.audioType || episodes.find((it) => it.audioType)?.audioType,
+        episodes,
+      };
+    }).filter((group) => group.seriesKey && group.episodes.length > 0);
     return groups.sort((a, b) => Number(Boolean(b.posterUrl)) - Number(Boolean(a.posterUrl)) || b.episodes.length - a.episodes.length);
   }, [homeTgVideos, hiddenIds, telegramSources, prefs.seriesOverrides]);
 
@@ -666,12 +660,75 @@ function YuCineApp() {
     [telegramStatus.connected, user, tgChannels]
   );
 
+
+  // Serie com muita temporada: o card da home/busca so traz os episodios
+  // recentes e pode comecar na temporada 6. Ao abrir, busca os antigos no
+  // canal (pesquisa pelo nome + paginas anteriores) ate a temporada 1,
+  // em silencio, e a lista se completa sozinha.
+  const completeSeriesFromSeasonOne = useCallback(async (video: VideoItem) => {
+    const episodes = video.episodes || [];
+    if (!episodes.length) return;
+    const earliest = [...episodes].sort((a, b) =>
+      (a.seasonNumber || 1) - (b.seasonNumber || 1) || (a.episodeNumber || 0) - (b.episodeNumber || 0))[0];
+    if ((earliest.seasonNumber || 1) <= 1 && (earliest.episodeNumber || 1) <= 1) return;
+    const channelIds = [...new Set(episodes
+      .filter((e) => e.source === 'telegram' || e.source === 'drive')
+      .map((e) => e.channelId))];
+    if (!channelIds.length) return;
+    const backfillKey = `${video.seriesKey || video.title}:${channelIds.join(',')}`;
+    if (seriesBackfillRef.current.has(backfillKey)) return;
+    seriesBackfillRef.current.add(backfillKey);
+    try {
+      const fetched: VideoItem[] = [];
+      const searchTitle = video.posterSearchTitle || (video.title !== video.channelName ? video.title : '');
+      for (const channelId of channelIds) {
+        if (searchTitle) {
+          fetched.push(...await searchTelegramApi(searchTitle, channelId).catch(() => []));
+        }
+        let offsetId = 0;
+        for (let page = 0; page < 8; page++) {
+          const res = await fetchTelegramChannelVideos(channelId, offsetId, 150).catch(() => ({ items: [], nextOffsetId: 0 }));
+          if (!res.items.length) break;
+          fetched.push(...res.items);
+          const foundStart = res.items.some((raw) => {
+            const item = enrichEpisodeItem(raw);
+            return (item.seasonNumber || 1) <= 1 && (item.episodeNumber || 0) === 1 &&
+              (item.channelId === channelId);
+          });
+          if (foundStart || !res.nextOffsetId) break;
+          offsetId = res.nextOffsetId;
+        }
+      }
+      if (!fetched.length) return;
+      const originalKeys = new Set(episodes.map((e) => e.videoKey));
+      const grouped = groupDuplicateVideos([...episodes, ...fetched.filter(longEnough)]);
+      const completed = grouped
+        .filter((card) => card.episodes?.length)
+        .sort((a, b) =>
+          (b.episodes || []).filter((e) => originalKeys.has(e.videoKey)).length -
+          (a.episodes || []).filter((e) => originalKeys.has(e.videoKey)).length)[0];
+      if (!completed?.episodes || completed.episodes.length <= episodes.length) return;
+      setOpenSeries((prev) => {
+        if (!prev || (prev.seriesKey !== video.seriesKey && prev.title !== video.title)) return prev;
+        return {
+          ...completed,
+          title: prev.title,
+          seriesTitle: prev.title,
+          posterUrl: prev.posterIsCustom ? prev.posterUrl : completed.posterUrl || prev.posterUrl,
+          posterIsCustom: prev.posterIsCustom,
+          posterSearchTitle: completed.posterSearchTitle || prev.posterSearchTitle,
+        };
+      });
+    } catch { /* silencio: fica a lista que ja estava */ }
+  }, []);
+
   // Direct streaming player launcher (uses cached mediaToken synchronously to preserve user gesture)
   const handlePlayVideo = useCallback(
     async (video: VideoItem, queue?: VideoItem[], startAt?: number, expand = true) => {
       // Card de serie: tocar abre os episodios ordenados, nao toca direto.
       if (video.episodes && video.episodes.length >= 1) {
         setOpenSeries(video);
+        void completeSeriesFromSeasonOne(video);
         return;
       }
       const savedProgress = history.find((h) => h.videoKey === video.videoKey);
@@ -722,7 +779,7 @@ function YuCineApp() {
       setPlayerStartAt(resumeAt);
       if (expand) setPlayerExpanded(true);
     },
-    [history, user]
+    [history, user, completeSeriesFromSeasonOne]
   );
 
   // Switch between alternative channels for the same movie while preserving current playback time
@@ -919,19 +976,21 @@ function YuCineApp() {
     const next = [...(prefs.seriesOverrides || []).filter((o) => o.id !== id), entry].slice(-60);
     setSeriesOverrides(next);
     await handleUpdatePrefs({ seriesOverrides: next });
+    const displayTitle = entry.title ? seriesBaseTitle(entry.title) : '';
     if (featuredRef.current && (featuredRef.current.seriesKey === id || canonicalSeriesKey(featuredRef.current) === id)) {
-      featuredRef.current = { ...featuredRef.current, title: entry.title || featuredRef.current.title, seriesTitle: entry.title || featuredRef.current.seriesTitle, posterUrl: entry.posterUrl || featuredRef.current.posterUrl, posterIsCustom: Boolean(entry.posterUrl) };
+      featuredRef.current = { ...featuredRef.current, title: displayTitle || featuredRef.current.title, seriesTitle: displayTitle || featuredRef.current.seriesTitle, posterUrl: entry.posterUrl || featuredRef.current.posterUrl, posterIsCustom: Boolean(entry.posterUrl) };
     }
     setOpenSeries((prev) => prev ? {
       ...prev,
-      title: entry.title || prev.title,
-      seriesTitle: entry.title || prev.seriesTitle,
+      title: displayTitle || prev.title,
+      seriesTitle: displayTitle || prev.seriesTitle,
       posterUrl: entry.posterUrl || prev.posterUrl,
       posterIsCustom: Boolean(entry.posterUrl),
-      episodes: prev.episodes?.map((e) => ({ ...e, seriesTitle: entry.title || e.seriesTitle, ...(entry.posterUrl ? { posterUrl: entry.posterUrl, posterIsCustom: true } : {}) })),
+      episodes: prev.episodes?.map((e) => ({ ...e, seriesTitle: displayTitle || e.seriesTitle, ...(entry.posterUrl ? { posterUrl: entry.posterUrl, posterIsCustom: true } : {}) })),
     } : prev);
-    // Favoritos/listas da serie acompanham nome/capa novos.
-    setFavorites((prev) => prev.map((fav) => fav.seriesKey === id || fav.videoKey === `serie_${id.replace(/[^a-zA-Z0-9_-]/g, '_')}` ? { ...fav, title: entry.title || fav.title, posterUrl: entry.posterUrl || fav.posterUrl, posterIsCustom: Boolean(entry.posterUrl) } : fav));
+    // Favoritos da serie (inclusive temporada que fundiu pelo nome)
+    // acompanham nome/capa novos.
+    setFavorites((prev) => prev.map((fav) => fav.seriesKey === id || fav.videoKey === `serie_${id.replace(/[^a-zA-Z0-9_-]/g, '_')}` || (entry.title && fav.seriesKey && seriesBaseKey(fav.title) === seriesBaseKey(entry.title)) ? { ...fav, title: displayTitle || fav.title, posterUrl: entry.posterUrl || fav.posterUrl, posterIsCustom: Boolean(entry.posterUrl) } : fav));
     // Resultados ja na tela reagrupam com nome/capa novos.
     setSearchResults((prev) => prev.length
       ? groupDuplicateVideos(prev.flatMap((v) => v.episodes?.length ? v.episodes : [v]))
