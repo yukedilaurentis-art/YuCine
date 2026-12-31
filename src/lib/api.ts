@@ -205,8 +205,9 @@ export async function fetchTelegramChannelVideos(
   channelId: string,
   offsetId = 0,
   limit = 24,
-  fast = false
-): Promise<{ items: VideoItem[]; nextOffsetId: number; channel?: ChannelItem }> {
+  fast = false,
+  retryEmpty = false
+): Promise<{ items: VideoItem[]; nextOffsetId: number; channel?: ChannelItem; error?: boolean }> {
   const params = new URLSearchParams({
     offsetId: String(offsetId),
     limit: String(limit),
@@ -214,20 +215,27 @@ export async function fetchTelegramChannelVideos(
   // fast=1 (home): servidor devolve Telegram + Drive ja em cache na hora e
   // varre o Drive em segundo plano, sem travar a abertura.
   if (fast) params.set('fast', '1');
-  let res: Response;
-  try {
-    res = await fetchWithRetry(
-      `/api/telegram/channels/${encodeURIComponent(channelId)}/videos?${params.toString()}`,
-      { headers: await authHeaders() },
-      2
-    );
-  } catch {
-    return { items: [], nextOffsetId: 0 };
+  const url = `/api/telegram/channels/${encodeURIComponent(channelId)}/videos?${params.toString()}`;
+  // Pagina do canal: servidor reiniciando/atualizando ou token vencido nao
+  // pode virar "sem videos". Tenta de novo com login renovado; vazio de
+  // verdade (sem error) so repete quando quem chamou pediu retryEmpty.
+  const attempts = retryEmpty ? 3 : 2;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    try {
+      const res = await fetch(url, { headers: await authHeaders(attempt > 0) });
+      if (res.ok) {
+        const data = (await res.json()) as { items: VideoItem[]; nextOffsetId: number; channel?: ChannelItem; error?: boolean };
+        if (data.items[0]?.streamUrl) captureTokenFromUrl(data.items[0].streamUrl);
+        if (!data.error && (data.items.length > 0 || !retryEmpty || attempt === attempts - 1)) return data;
+      } else if (res.status !== 401 && res.status < 500) {
+        return { items: [], nextOffsetId: 0, error: true };
+      }
+    } catch {
+      // rede/servidor no meio da atualizacao: espera e tenta de novo
+    }
+    if (attempt < attempts - 1) await sleep(900 * (attempt + 1));
   }
-  if (!res.ok) return { items: [], nextOffsetId: 0 };
-  const data = (await res.json()) as { items: VideoItem[]; nextOffsetId: number; channel?: ChannelItem };
-  if (data.items[0]?.streamUrl) captureTokenFromUrl(data.items[0].streamUrl);
-  return data;
+  return { items: [], nextOffsetId: 0, error: true };
 }
 
 export async function searchTelegramApi(
