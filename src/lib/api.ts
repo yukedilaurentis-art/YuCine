@@ -431,12 +431,10 @@ export async function scanWebSource(url: string): Promise<
     }
     return {
       ok: false,
-      error: data?.error || (res.status === 422
-        ? 'Não há vídeos nesse site.'
-        : 'Não foi possível ler esse site agora.'),
+      error: 'procurando',
     };
   } catch {
-    return { ok: false, error: 'Não foi possível ler esse site agora.' };
+    return { ok: false, error: 'procurando' };
   }
 }
 
@@ -531,7 +529,7 @@ export async function importPdfSource(
         },
       };
     }
-    return { ok: false as const, error: d?.error || 'Não consegui ler esse PDF agora.' };
+    return { ok: false as const, error: 'procurando' };
   };
   try {
     if (input.file) {
@@ -540,7 +538,7 @@ export async function importPdfSource(
       return await new Promise((resolve) => {
         const xhr = new XMLHttpRequest();
         xhr.open('POST', '/api/web-source/import-pdf');
-        xhr.setRequestHeader('Content-Type', 'application/pdf');
+        xhr.setRequestHeader('Content-Type', 'application/octet-stream');
         xhr.setRequestHeader('X-File-Name', encodeURIComponent(input.file!.name || 'PDF'));
         if (headers.Authorization) xhr.setRequestHeader('Authorization', headers.Authorization);
         xhr.upload.onprogress = (event) => {
@@ -554,7 +552,7 @@ export async function importPdfSource(
           try { data = JSON.parse(xhr.responseText || 'null'); } catch { /* erro abaixo */ }
           resolve(parse(data, xhr.status));
         };
-        xhr.onerror = () => resolve({ ok: false, error: 'Não consegui enviar esse PDF agora.' });
+        xhr.onerror = () => resolve({ ok: false, error: 'procurando' });
         xhr.send(input.file);
       });
     }
@@ -566,6 +564,6 @@ export async function importPdfSource(
     });
     return parse(await res.json().catch(() => null), res.status);
   } catch {
-    return { ok: false, error: 'Não consegui ler esse PDF agora.' };
+    return { ok: false, error: 'procurando' };
   }
 }

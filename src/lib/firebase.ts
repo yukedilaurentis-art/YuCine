@@ -358,6 +358,7 @@ export function normalizeWebSources(raw: unknown): WebSource[] {
           source: item.source === 'drive' ? 'drive' : 'website',
           title: titleIsCustom ? itemTitle : officialPtTitle(itemTitle),
           titleIsCustom: titleIsCustom || undefined,
+          documentLink: item.documentLink === true || undefined,
           posterIsCustom: item.posterIsCustom === true || undefined,
           rawTitle: String(item.rawTitle || itemTitle).slice(0, 300),
           description: String(item.description || '').slice(0, 600) || undefined,
