@@ -1764,7 +1764,17 @@ async function translatePt(text: string): Promise<string> {
       `https://api.mymemory.translated.net/get?q=${encodeURIComponent(chunk)}&langpair=en|pt-BR`,
       6000
     ) as { responseData?: { translatedText?: string } } | null;
-    return data?.responseData?.translatedText || chunk;
+    const first = data?.responseData?.translatedText || '';
+    if (first && looksPortuguese(first)) return first;
+    // MyMemory sem cota devolve o texto em ingles: segunda via gratuita.
+    const gtx = await fetchJson(
+      `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=pt-BR&dt=t&q=${encodeURIComponent(chunk)}`,
+      6000
+    ) as unknown[][] | null;
+    const parts = Array.isArray(gtx?.[0])
+      ? (gtx[0] as unknown[][]).map((part) => String(part?.[0] || '')).join('')
+      : '';
+    return parts || first || chunk;
   }));
   return translated.join(' ').replace(/\s+/g, ' ').trim();
 }
@@ -1806,8 +1816,8 @@ export async function enrichCatalogItem(item: VideoItem): Promise<VideoItem> {
   const original = item.rawTitle || item.posterSearchTitle || originalTitleForPt(ptTitle) || item.title;
   const overviewCandidates = [wikiPtMatch?.overview, match?.overview, item.overview, wiki?.overview]
     .filter(Boolean) as string[];
-  const ptOverviewRaw = overviewCandidates.find((text) => looksPortuguese(text))
-    || await translatePt(overviewCandidates[0] || '');
+  const ptOverviewRaw = overviewCandidates.find((text) => looksPortuguese(text) && text.length > 40)
+    || await translatePt([...overviewCandidates].sort((a, b) => b.length - a.length)[0] || '');
   return localizeCatalogItem({
     ...item,
     title: ptTitle,
