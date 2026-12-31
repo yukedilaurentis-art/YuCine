@@ -55,7 +55,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
             year={item.year}
             customPoster={item.posterIsCustom}
             preferWebPoster={!item.posterIsCustom}
-            officialPosterOnly
+            officialPosterOnly={item.source === 'catalog'}
             directPosterIsOfficial={item.source === 'catalog'}
             webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title}
             aspect="poster"
@@ -65,7 +65,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
         <p className="yc-card-title text-[13.5px] font-semibold text-[var(--yc-text)]">{item.title}</p>
         <div className="yc-card-sub flex items-center gap-1.5 text-[12px] yc-muted">
           <span className="truncate">
-            {[item.year, item.catalogKind === 'series' ? 'Série' : 'Filme', item.genre]
+            {[item.year, item.source !== 'catalog' ? item.channelName : item.catalogKind === 'series' ? 'Série' : 'Filme', item.genre]
               .filter(Boolean)
               .join(' · ')}
           </span>

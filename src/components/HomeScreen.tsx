@@ -27,6 +27,10 @@ interface HomeScreenProps {
   favorites: VideoItem[];
   ratings: Record<string, UserRatingRecord>;
   channels: ChannelItem[];
+  sourceItems?: VideoItem[];
+  sourcesRefreshing?: boolean;
+  sourcesUpdatedAt?: number;
+  sourcesRefreshError?: boolean;
   // Catálogo público: lançamentos, novidades, filmes e séries do mundo.
   // Home não foca em item bruto da fonte; fonte só libera Assistir.
   catalogReleases?: VideoItem[];
@@ -195,7 +199,7 @@ const VideoCard: React.FC<{
             year={item.year}
             customPoster={item.posterIsCustom}
             preferWebPoster={!item.posterIsCustom}
-            officialPosterOnly
+            officialPosterOnly={item.source === 'catalog'}
             directPosterIsOfficial={item.source === 'catalog'}
             webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title}
             aspect="poster"
@@ -229,6 +233,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   continueItems,
   favorites,
   channels,
+  sourceItems = [],
+  sourcesRefreshing = false,
+  sourcesUpdatedAt = 0,
+  sourcesRefreshError = false,
   catalogReleases = [],
   catalogHighlights = [],
   catalogNews = [],
@@ -525,6 +533,19 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             })}
           </HorizontalRow>
         )}
+
+        {(sourcesRefreshing || sourcesUpdatedAt > 0 || sourcesRefreshError) && (
+          <p className="px-5 sm:px-7 text-[12.5px] yc-muted" role="status">
+            {sourcesRefreshing
+              ? 'Procurando atualizações nas suas fontes…'
+              : sourcesRefreshError
+                ? 'Não consegui atualizar as fontes agora, vou tentar de novo sozinho'
+                : `Fontes atualizadas às ${new Date(sourcesUpdatedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`}
+          </p>
+        )}
+
+        {/* Midia das fontes da pessoa, visivel na Home */}
+        {activeFilter === 'all' && renderRow('Suas fontes', sourceItems.slice(0, 24), 4)}
 
         {/* 2. Para voce */}
         {renderRow('Para você', homeRows.paraVoce, 4)}

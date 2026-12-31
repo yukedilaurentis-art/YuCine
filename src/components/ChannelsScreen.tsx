@@ -14,6 +14,10 @@ interface ChannelsScreenProps {
   channels: ChannelItem[];
   publicSources: ChannelItem[];
   telegramConnected: boolean;
+  sourcesRefreshing?: boolean;
+  sourcesUpdatedAt?: number;
+  seedVideos?: VideoItem[];
+  onRefreshSources?: () => void;
   isGuest: boolean;
   selectedChannel: ChannelItem | null;
   onSelectChannel: (channel: ChannelItem | null) => void;
@@ -30,6 +34,10 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
   channels,
   publicSources,
   telegramConnected,
+  sourcesRefreshing = false,
+  sourcesUpdatedAt = 0,
+  seedVideos = [],
+  onRefreshSources,
   isGuest,
   selectedChannel,
   onSelectChannel,
@@ -60,25 +68,37 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
     }));
   };
   const [nextOffsetId, setNextOffsetId] = useState(0);
+  const [channelError, setChannelError] = useState(false);
   const [loadingChannelId, setLoadingChannelId] = useState('');
   const loading = Boolean(selectedChannel && loadingChannelId === selectedChannel.id);
   const [loadingMore, setLoadingMore] = useState(false);
   const autoPagesRef = useRef(0);
+  const lastChannelIdRef = useRef('');
 
   useEffect(() => {
     if (!selectedChannel) return;
     let active = true;
-    autoPagesRef.current = 0;
+    const channelChanged = lastChannelIdRef.current !== selectedChannel.id;
+    lastChannelIdRef.current = selectedChannel.id;
+    if (channelChanged) autoPagesRef.current = 0;
     setLoadingChannelId(selectedChannel.id);
-    setChannelVideos({ channelId: selectedChannel.id, items: [] });
+    setChannelError(false);
+    // Midia ja carregada na Home aparece na hora, sem esperar a rede.
+    setChannelVideos({ channelId: selectedChannel.id, items: seedVideos.filter((v) => v.channelId === selectedChannel.id) });
     setNextOffsetId(0);
-    window.scrollTo({ top: 0 });
+    if (channelChanged) window.scrollTo({ top: 0 });
 
     const load = async () => {
       if (selectedChannel.source === 'telegram') {
-        const res = await fetchTelegramChannelVideos(selectedChannel.id, 0, 200, false, true);
+        const res = await fetchTelegramChannelVideos(selectedChannel.id, 0, 200, false, true, true);
         if (!active) return;
-        setVideos(res.items);
+        setChannelError(Boolean(res.error));
+        if (res.items.length) {
+          setVideos((prev) => {
+            const seen = new Set(res.items.map((v) => v.videoKey));
+            return [...res.items, ...prev.filter((v) => !seen.has(v.videoKey))];
+          });
+        }
         setNextOffsetId(res.nextOffsetId);
       } else {
         const items = await fetchPublicCatalog('', selectedChannel.id, 24);
@@ -93,7 +113,8 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
     return () => {
       active = false;
     };
-  }, [selectedChannel]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedChannel?.id, sourcesUpdatedAt]);
 
   // Nome/capa automaticos chegando: reagrupa para trocar na hora.
   const [autoArtNonce, setAutoArtNonce] = useState(0);
@@ -109,7 +130,7 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
 
   // Serie do canal vira um card so, com os episodios dentro.
   const groupedVideos = useMemo(
-    () => groupDuplicateVideos(videos),
+    () => groupDuplicateVideos(videos, true),
     [videos, seriesOverrides, autoArtNonce]
   );
   // Cada coisa do canal entra vinculada ao filme/serie da biblioteca;
@@ -199,7 +220,7 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
         </header>
 
         <div className="mx-auto max-w-6xl px-5 sm:px-7 pt-4 space-y-5">
-          {loading ? (
+          {loading && displayVideos.length === 0 ? (
             <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 items-start">
               {Array.from({ length: 8 }).map((_, i) => (
                 <div key={i} className="yc-skeleton aspect-[3/4] rounded-2xl" />
@@ -208,7 +229,14 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
           ) : displayVideos.length === 0 && !nextOffsetId ? (
             <div className="flex flex-col items-center justify-center py-20 text-center">
               <Tv className="h-9 w-9 yc-muted opacity-50 mb-3" />
-              <p className="font-display text-[16px] font-medium text-[var(--yc-text)]">Sem vídeos disponíveis</p>
+              <p className="font-display text-[16px] font-medium text-[var(--yc-text)]">
+                {sourcesRefreshing || channelError ? 'Procurando vídeos deste canal…' : 'Sem vídeos disponíveis'}
+              </p>
+              {(sourcesRefreshing || channelError) && onRefreshSources && (
+                <button type="button" onClick={onRefreshSources} className="mt-4 h-10 rounded-full yc-surface px-5 text-[13.5px] font-medium text-[var(--yc-text)]">
+                  Procurar de novo
+                </button>
+              )}
             </div>
           ) : (
             <>
@@ -275,7 +303,14 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
 
       <div className="mx-auto max-w-6xl space-y-7 px-5 sm:px-7 pt-3">
         <div className="flex items-center justify-between">
-          <h1 className="font-display text-[26px] font-bold tracking-tight text-[var(--yc-text)]">Canais</h1>
+          <div>
+            <h1 className="font-display text-[26px] font-bold tracking-tight text-[var(--yc-text)]">Canais</h1>
+            {(sourcesRefreshing || sourcesUpdatedAt > 0) && (
+              <p className="text-[12.5px] yc-muted" role="status">
+                {sourcesRefreshing ? 'Procurando atualizações…' : `Atualizado às ${new Date(sourcesUpdatedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`}
+              </p>
+            )}
+          </div>
           {!isGuest && !telegramConnected && (
             <button
               type="button"

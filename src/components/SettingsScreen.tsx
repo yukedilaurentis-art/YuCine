@@ -84,6 +84,9 @@ interface SettingsScreenProps {
   channels?: ChannelItem[];
   webSources?: WebSource[];
   driveIndexingIds?: Set<string>;
+  sourcesRefreshing?: boolean;
+  sourcesUpdatedAt?: number;
+  sourcesRefreshError?: boolean;
   onAddWebSource?: (url: string) => Promise<{ ok: boolean; error?: string; count?: number }>;
   onRemoveWebSource?: (sourceId: string) => void;
   onRefreshWebSource?: (source: WebSource) => Promise<{ ok: boolean; error?: string; count?: number }>;
@@ -120,6 +123,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   channels = [],
   webSources = [],
   driveIndexingIds = new Set(),
+  sourcesRefreshing = false,
+  sourcesUpdatedAt = 0,
+  sourcesRefreshError = false,
   onAddWebSource,
   onRemoveWebSource,
   onRefreshWebSource,
@@ -431,7 +437,18 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             </form>
 
             <section className="space-y-3">
-              <h2 className="font-display text-[17px] font-semibold text-[var(--yc-text)]">Suas fontes</h2>
+              <div>
+                <h2 className="font-display text-[17px] font-semibold text-[var(--yc-text)]">Suas fontes</h2>
+                <p className="text-[12.5px] yc-muted" role="status">
+                  {sourcesRefreshing
+                    ? 'Procurando atualizações…'
+                    : sourcesRefreshError
+                      ? 'Não consegui atualizar agora, vou tentar de novo sozinho'
+                      : sourcesUpdatedAt
+                        ? `Atualizadas às ${new Date(sourcesUpdatedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`
+                        : 'Atualizam sozinhas ao abrir o app'}
+                </p>
+              </div>
               <div className="overflow-hidden rounded-[26px] yc-glass-panel yc-divide-y">
                 <button
                   type="button"
@@ -469,7 +486,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                       <span className="block truncate text-[15px] font-semibold text-[var(--yc-text)]">{source.title}</span>
                       <span className="block truncate text-[12.5px] yc-muted">
                         {source.host}
-                        {` · ${source.driveLinkCount || source.driveIndex?.length || 0} links do Drive${driveIndexingIds.has(source.id) ? ' · procurando…' : ''}`}
+                        {` · ${source.driveLinkCount || source.driveIndex?.length || 0} links do Drive${driveIndexingIds.has(source.id) || sourcesRefreshing ? ' · procurando…' : source.driveIndexUpdatedAt ? ` · atualizado às ${new Date(source.driveIndexUpdatedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : ''}`}
                       </span>
                     </span>
                     <button
