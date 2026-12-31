@@ -47,6 +47,8 @@ import {
   DEFAULT_PREFERENCES,
   addFavoriteToCloud,
   addVideoToListInCloud,
+  checkUsernameAvailability,
+  claimUsername,
   auth,
   clearAllProgressFromCloud,
   createListInCloud,
@@ -139,7 +141,7 @@ function getInitialAccent(): AccentColor {
 
 const HOME_SNAPSHOT_KEY = 'yucine-home-snapshot-v1';
 const SESSION_HINT_KEY = 'yucine-session-hint';
-interface HomeSnapshot { uid?: string; name?: string; photo?: string; tgChannels: ChannelItem[]; homeTgVideos: VideoItem[]; publicSources: ChannelItem[]; homePublicVideos: VideoItem[]; favorites: VideoItem[]; history: WatchProgress[]; }
+interface HomeSnapshot { uid?: string; name?: string; username?: string; photo?: string; tgChannels: ChannelItem[]; homeTgVideos: VideoItem[]; publicSources: ChannelItem[]; homePublicVideos: VideoItem[]; favorites: VideoItem[]; history: WatchProgress[]; }
 function readHomeSnapshot(): HomeSnapshot | null {
   try { const v = JSON.parse(localStorage.getItem(HOME_SNAPSHOT_KEY) || 'null'); return v && Array.isArray(v.homeTgVideos) ? v : null; } catch { return null; }
 }
@@ -202,6 +204,7 @@ function YuCineApp() {
 
   const [profileDisplayName, setProfileDisplayName] = useState<string>(INITIAL_SNAPSHOT?.name || INITIAL_HINT?.name || '');
   const [profilePhotoUrl, setProfilePhotoUrl] = useState<string>(INITIAL_SNAPSHOT?.photo || INITIAL_HINT?.photo || '');
+  const [profileUsername, setProfileUsername] = useState<string>(INITIAL_SNAPSHOT?.username || '');
 
   // Player state
   const [activeVideo, setActiveVideo] = useState<VideoItem | null>(null);
@@ -225,10 +228,10 @@ function YuCineApp() {
   useEffect(() => {
     if (!tgChannels.length && !homeTgVideos.length) return;
     const t = window.setTimeout(() => {
-      try { localStorage.setItem(HOME_SNAPSHOT_KEY, JSON.stringify({ uid: user?.uid || INITIAL_HINT?.uid, name: profileDisplayName, photo: profilePhotoUrl, tgChannels, homeTgVideos: homeTgVideos.slice(0, 160), publicSources, homePublicVideos: homePublicVideos.slice(0, 40), favorites: favorites.slice(0, 80), history: history.slice(0, 80) })); } catch { /* quota */ }
+      try { localStorage.setItem(HOME_SNAPSHOT_KEY, JSON.stringify({ uid: user?.uid || INITIAL_HINT?.uid, name: profileDisplayName, username: profileUsername, photo: profilePhotoUrl, tgChannels, homeTgVideos: homeTgVideos.slice(0, 160), publicSources, homePublicVideos: homePublicVideos.slice(0, 40), favorites: favorites.slice(0, 80), history: history.slice(0, 80) })); } catch { /* quota */ }
     }, 250);
     return () => window.clearTimeout(t);
-  }, [user?.uid, tgChannels, homeTgVideos, publicSources, homePublicVideos, favorites, history, profileDisplayName, profilePhotoUrl]);
+  }, [user?.uid, tgChannels, homeTgVideos, publicSources, homePublicVideos, favorites, history, profileDisplayName, profileUsername, profilePhotoUrl]);
 
   // Listen to Firebase Auth state
   useEffect(() => {
@@ -372,11 +375,12 @@ function YuCineApp() {
         loadListsFromCloud(user.uid).catch((): UserWatchList[] => []),
         loadRatingsFromCloud(user.uid).catch((): Record<string, UserRatingRecord> => ({})),
         listProgressFromCloud(user.uid).catch((): WatchProgress[] => []),
-        loadUserProfileInfo(user.uid).catch(() => ({ displayName: '', photoUrl: '' })),
+        loadUserProfileInfo(user.uid).catch(() => ({ displayName: '', photoUrl: '', username: '' })),
       ]);
       if (cancelled) return;
       if (profileInfo.displayName) setProfileDisplayName(profileInfo.displayName);
       if (profileInfo.photoUrl) setProfilePhotoUrl(profileInfo.photoUrl);
+      setProfileUsername(profileInfo.username || '');
       // Escolha deste aparelho (tema/cor) manda e sincroniza na conta:
       // nunca volta branco sem escolha.
       const localTheme = getInitialTheme();
@@ -481,7 +485,7 @@ function YuCineApp() {
       }));
   }, [history]);
 
-  const featuredCandidate = homeCombined.find((v) => v.source === 'telegram' && v.posterUrl) || homeCombined.find((v) => v.posterUrl) || homeCombined[0] || null;
+  const featuredCandidate = homeCombined.find((v) => (v.source === 'telegram' || v.source === 'drive') && v.posterUrl) || homeCombined.find((v) => v.posterUrl) || homeCombined[0] || null;
   if (featuredCandidate && (!featuredRef.current || hiddenIds.has(featuredRef.current.channelId))) {
     featuredRef.current = featuredCandidate;
   }
@@ -619,9 +623,9 @@ function YuCineApp() {
       });
 
       const needsFreshMt =
-        video.source === 'telegram' ||
-        video.streamUrl.startsWith('/api/telegram/') ||
-        Boolean(video.alternatives?.some((alt) => alt.streamUrl.startsWith('/api/telegram/')));
+        video.source === 'telegram' || video.source === 'drive' ||
+        video.streamUrl.startsWith('/api/telegram/') || video.streamUrl.startsWith('/api/drive/') ||
+        Boolean(video.alternatives?.some((alt) => alt.streamUrl.startsWith('/api/telegram/') || alt.streamUrl.startsWith('/api/drive/')));
 
       const cachedMt = getCachedMediaToken();
       if (needsFreshMt && !cachedMt && user && !user.isAnonymous) {
@@ -982,6 +986,7 @@ function YuCineApp() {
         <ProfileScreen
           userName={userName}
           userEmail={user?.email || undefined}
+          username={profileUsername}
           userPhoto={userPhoto}
           isGuest={isGuestUser}
           hasPasswordProvider={hasPassword}
@@ -1039,6 +1044,7 @@ function YuCineApp() {
           onOpenSettings={() => setSettingsOpen('root')}
           onLogout={() => {
             setProfileDisplayName('');
+            setProfileUsername('');
             setProfilePhotoUrl('');
             try {
               localStorage.removeItem('yucine-local-guest'); localStorage.removeItem(HOME_SNAPSHOT_KEY); localStorage.removeItem(SESSION_HINT_KEY);
@@ -1057,6 +1063,7 @@ function YuCineApp() {
           userName={userName}
           userEmail={user?.email || undefined}
           userPhoto={userPhoto}
+          username={profileUsername}
           isGuest={isGuestUser}
           prefs={prefs}
           hiddenChannels={prefs.hiddenChannels || []}
@@ -1099,14 +1106,15 @@ function YuCineApp() {
             if (!user || user.isAnonymous) return { ok: false, error: 'Entre com sua conta para definir uma senha.' };
             return setOrUpdateAccountPassword(user, newPassword, currentPassword);
           }}
-          onUpdateName={async (name) => {
-            if (!user || user.isAnonymous) return { ok: false, error: 'Entre com sua conta para alterar o nome.' };
+          onCheckUsername={async (name) => checkUsernameAvailability(name, user?.uid)}
+          onUpdateUsername={async (name) => {
+            if (!user || user.isAnonymous) return { ok: false, error: 'Entre com sua conta para alterar o nome de usuário.' };
             try {
-              const res = await updateUserProfileInfo(user, name, userPhoto || '');
-              setProfileDisplayName(res.displayName);
-              return { ok: true };
-            } catch {
-              return { ok: false, error: 'Não foi possível salvar o nome.' };
+              const res = await claimUsername(user, name);
+              setProfileUsername(res.username);
+              return { ok: true, username: res.username };
+            } catch (err) {
+              return { ok: false, error: err instanceof Error ? err.message : 'Não foi possível salvar o nome de usuário.' };
             }
           }}
         />
