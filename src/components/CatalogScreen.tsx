@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, ChevronLeft, Clapperboard, Heart, ListPlus, Pencil, Play, Star } from 'lucide-react';
+import { Bookmark, Check, ChevronLeft, Clapperboard, Heart, Pencil, Play, Star } from 'lucide-react';
 import type { UserWatchList, VideoItem } from '../../shared/types';
 import { enrichCatalogItem, fetchCatalogEpisodes, type CatalogEpisode } from '../lib/catalog';
 import { sameWork } from '../lib/catalogLink';
@@ -20,6 +20,7 @@ interface CatalogScreenProps {
   userRating?: number;
   userRatingComment?: string;
   lists?: UserWatchList[];
+  recommendations?: VideoItem[];
   onBack: () => void;
   onWatch: (video: VideoItem, queue?: VideoItem[]) => void;
   onToggleFavorite?: (item: VideoItem) => void;
@@ -37,6 +38,7 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
   userRating = 0,
   userRatingComment = '',
   lists,
+  recommendations = [],
   onBack,
   onWatch,
   onToggleFavorite,
@@ -55,6 +57,7 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
   const [draftStars, setDraftStars] = useState(0);
   const [draftComment, setDraftComment] = useState('');
   const [newListName, setNewListName] = useState('');
+  const [selectedEpisode, setSelectedEpisode] = useState<number | null>(null);
   const trailerRef = useRef<HTMLVideoElement>(null);
 
   const isSeries = (item.catalogKind || item.kindOverride) === 'series';
@@ -78,6 +81,8 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
         hasSource: prev.hasSource,
         linkedSource: prev.linkedSource,
         episodes: prev.episodes,
+        backdropUrl: prev.backdropUrl || enriched.backdropUrl,
+        rating: prev.rating || enriched.rating,
       }));
     });
     if ((initialItem.catalogKind || initialItem.kindOverride) === 'series') {
@@ -142,76 +147,104 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
     window.setTimeout(() => { void trailerRef.current?.play().catch(() => undefined); }, 60);
   };
 
+  const recommendationItems = recommendations
+    .filter((candidate) => candidate.videoKey !== item.videoKey && !sameWork(candidate, item))
+    .slice(0, 12);
+  const selectedEpisodeData = visibleEpisodes.find((episode) => episode.episode === selectedEpisode) || visibleEpisodes[0];
+  const selectedEpisodeSource = selectedEpisodeData
+    ? sourceEpisodes.get(`${selectedEpisodeData.season}x${selectedEpisodeData.episode}`)
+    : undefined;
+
   return (
     <div className="fixed inset-0 z-[45] overflow-y-auto yc-bg-fixed pb-36">
-      <header className="sticky top-0 z-20 flex items-center gap-3 px-5 sm:px-7 py-3 pt-safe bg-[var(--yc-bg)]/90 backdrop-blur-xl border-b yc-divider">
-        <button type="button" aria-label="Voltar" onClick={onBack} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full yc-surface text-[var(--yc-text)]">
-          <ChevronLeft className="h-5 w-5" />
-        </button>
-        <h1 className="font-display text-[19px] font-semibold truncate text-[var(--yc-text)] flex-1">{item.title}</h1>
-        {onEdit && (
-          <button type="button" aria-label="Editar" onClick={() => onEdit(item)} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full yc-surface text-[var(--yc-text)]">
-            <Pencil className="h-4 w-4" />
+      <section className="relative aspect-[16/10] max-h-[460px] w-full overflow-hidden bg-black sm:aspect-[21/9]">
+        {item.backdropUrl ? (
+          <img src={item.backdropUrl} alt="" className="absolute inset-0 h-full w-full object-cover object-center" />
+        ) : (
+          <VideoPoster src={item.posterUrl} title={item.title} year={item.year} customPoster={item.posterIsCustom} officialPosterOnly directPosterIsOfficial={item.source === 'catalog'} aspect="hero" priority className="absolute inset-0 h-full w-full" />
+        )}
+        <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black via-black/20 to-black/35" />
+        <div className="absolute inset-x-0 top-0 z-10 flex items-center justify-between px-5 sm:px-7 pt-safe">
+          <button type="button" aria-label="Voltar" onClick={onBack} className="mt-3 flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/20 bg-black/35 text-white backdrop-blur-xl">
+            <ChevronLeft className="h-5 w-5" />
+          </button>
+          {onEdit && (
+            <button type="button" aria-label="Editar" onClick={() => onEdit(item)} className="mt-3 flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/20 bg-black/35 text-white backdrop-blur-xl">
+              <Pencil className="h-4 w-4" />
+            </button>
+          )}
+        </div>
+        {(canWatchMovie || firstSourceEpisode || item.trailerUrl) && (
+          <button
+            type="button"
+            aria-label={canWatchMovie || firstSourceEpisode ? 'Assistir' : 'Ver trailer'}
+            onClick={() => {
+              if (canWatchMovie && movieSource) onWatch(movieSource);
+              else if (firstSourceEpisode) onWatch(firstSourceEpisode, sourceQueue);
+              else openTrailer();
+            }}
+            className="absolute left-1/2 top-1/2 flex h-16 w-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-white/30 bg-black/45 text-white backdrop-blur-xl transition active:scale-95"
+          >
+            <Play className="ml-1 h-7 w-7 fill-current" />
           </button>
         )}
-      </header>
+      </section>
 
-      <div className="mx-auto max-w-3xl px-5 sm:px-7 pt-3 space-y-4">
-        <div className="flex items-start gap-4">
-          <div className="w-[118px] shrink-0 overflow-hidden rounded-2xl border border-[var(--yc-border)]">
-            <VideoPoster src={item.posterUrl} title={item.title} year={item.year} customPoster={item.posterIsCustom} officialPosterOnly directPosterIsOfficial={item.source === 'catalog'} aspect="poster" priority className="w-full" />
-          </div>
-          <div className="min-w-0 space-y-2 pt-0.5">
-            <h2 className="font-display text-[22px] font-bold leading-tight text-[var(--yc-text)]">{item.title}</h2>
-            <p className="text-[12.5px] yc-muted font-mono-num">
-              {[isSeries ? 'Série' : 'Filme', item.year, item.genre,
-                !isSeries && item.duration > 0 ? formatDuration(item.duration) : '',
-                isSeries && displayEpisodes.length ? `${displayEpisodes.length} episódios` : '']
-                .filter(Boolean).join(' · ')}
-            </p>
-            <div className="flex flex-wrap items-center gap-2">
-              {canWatchMovie && movieSource && (
-                <button type="button" onClick={() => onWatch(movieSource)} className="inline-flex h-10 shrink-0 items-center gap-2 rounded-full bg-white px-5 text-[14px] font-semibold text-black shadow-lg shadow-black/40 transition active:scale-95">
-                  <Play className="h-4 w-4 fill-current" /><span>Assistir</span>
-                </button>
-              )}
-              {isSeries && firstSourceEpisode && (
-                <button type="button" onClick={() => onWatch(firstSourceEpisode, sourceQueue)} className="inline-flex h-10 shrink-0 items-center gap-2 rounded-full bg-white px-5 text-[14px] font-semibold text-black shadow-lg shadow-black/40 transition active:scale-95">
-                  <Play className="h-4 w-4 fill-current" /><span>Assistir</span>
-                </button>
-              )}
-              {item.trailerUrl && (
-                <button type="button" onClick={openTrailer} className="inline-flex h-10 shrink-0 items-center gap-2 rounded-full yc-surface px-4 text-[13.5px] font-semibold text-[var(--yc-text)] transition active:scale-95">
-                  <Clapperboard className="h-4 w-4" /><span>Trailer</span>
-                </button>
-              )}
-              {(onToggleListVideo || onCreateListWithVideo) && (
-                <button type="button" aria-label="Adicionar à lista" onClick={() => setListOpen((v) => !v)} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full yc-surface text-[var(--yc-text)] transition active:scale-95">
-                  <ListPlus className="h-4 w-4" />
-                </button>
-              )}
-              {onToggleFavorite && (
-                <button type="button" aria-label={isFavorite ? 'Favoritado' : 'Favoritar'} onClick={() => onToggleFavorite(item)} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full yc-surface text-[var(--yc-text)] transition active:scale-95">
-                  <Heart className={`h-4 w-4 ${isFavorite ? 'fill-red-500 text-red-500' : ''}`} />
-                </button>
-              )}
-              {onRate && (
-                <button type="button" onClick={() => setRateOpen((v) => !v)} className={`inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full px-4 text-[13.5px] font-semibold transition active:scale-95 ${userRating > 0 ? 'bg-amber-500/20 border border-amber-400/40 text-amber-300' : 'yc-surface text-[var(--yc-text)]'}`}>
-                  <Star className={`h-4 w-4 ${userRating > 0 ? 'fill-current' : ''}`} />
-                  <span>{userRating > 0 ? `Nota ${userRating}` : 'Avaliar'}</span>
-                </button>
-              )}
-            </div>
-            {searchingSource && !effectiveSource && (
-              <p className="text-[12px] yc-muted">Procurando na sua fonte</p>
-            )}
-            {!searchingSource && !canWatchMovie && !firstSourceEpisode && (
-              <p className="text-[12px] yc-muted">
-                {isSeries ? 'Sem fonte para assistir' : 'Sem fonte para assistir, só trailer'}
-              </p>
-            )}
+      <div className="mx-auto max-w-3xl px-5 sm:px-7 pt-4 space-y-4">
+        <div className="flex items-center justify-center gap-5 sm:gap-8">
+          {item.trailerUrl && (
+            <button type="button" onClick={openTrailer} className="flex w-16 flex-col items-center gap-1.5 text-[11.5px] font-medium text-[var(--yc-text)]">
+              <span className="flex h-12 w-12 items-center justify-center rounded-full yc-surface"><Clapperboard className="h-5 w-5" /></span>
+              Trailer
+            </button>
+          )}
+          {onToggleFavorite && (
+            <button type="button" onClick={() => onToggleFavorite(item)} className="flex w-16 flex-col items-center gap-1.5 text-[11.5px] font-medium text-[var(--yc-text)]">
+              <span className="flex h-12 w-12 items-center justify-center rounded-full yc-surface"><Heart className={`h-5 w-5 ${isFavorite ? 'fill-red-500 text-red-500' : ''}`} /></span>
+              Favoritar
+            </button>
+          )}
+          {onRate && (
+            <button type="button" onClick={() => setRateOpen((value) => !value)} className="flex w-16 flex-col items-center gap-1.5 text-[11.5px] font-medium text-[var(--yc-text)]">
+              <span className="flex h-12 w-12 items-center justify-center rounded-full yc-surface"><Star className={`h-5 w-5 ${userRating > 0 ? 'fill-amber-400 text-amber-400' : ''}`} /></span>
+              {userRating > 0 ? `Nota ${userRating}` : 'Avaliar'}
+            </button>
+          )}
+          {onEdit && (
+            <button type="button" onClick={() => onEdit(item)} className="flex w-16 flex-col items-center gap-1.5 text-[11.5px] font-medium text-[var(--yc-text)]">
+              <span className="flex h-12 w-12 items-center justify-center rounded-full yc-surface"><Pencil className="h-5 w-5" /></span>
+              Editar
+            </button>
+          )}
+        </div>
+
+        <div>
+          <h2 className="font-display text-[30px] font-bold leading-tight text-[var(--yc-text)]">{item.title}</h2>
+          <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[12.5px] yc-muted font-mono-num">
+            <span>{[item.year, isSeries ? 'Série' : 'Filme', item.genre, !isSeries && item.duration > 0 ? formatDuration(item.duration) : '', isSeries && displayEpisodes.length ? `${displayEpisodes.length} episódios` : ''].filter(Boolean).join(' · ')}</span>
+            {item.rating ? <span className="inline-flex items-center gap-1 rounded-full border border-[var(--yc-border)] px-2 py-0.5 text-[var(--yc-text)]"><Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />{item.rating.toFixed(1).replace('.', ',')}</span> : null}
           </div>
         </div>
+
+        {canWatchMovie && movieSource && (
+          <button type="button" onClick={() => onWatch(movieSource)} className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-gradient-to-r from-white to-violet-200 text-[15px] font-bold text-black shadow-lg shadow-black/30 transition active:scale-[0.98]">
+            <Play className="h-5 w-5 fill-current" /><span>Assistir</span>
+          </button>
+        )}
+        {isSeries && firstSourceEpisode && (
+          <button type="button" onClick={() => onWatch(firstSourceEpisode, sourceQueue)} className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-gradient-to-r from-white to-violet-200 text-[15px] font-bold text-black shadow-lg shadow-black/30 transition active:scale-[0.98]">
+            <Play className="h-5 w-5 fill-current" /><span>Assistir</span>
+          </button>
+        )}
+        {(onToggleListVideo || onCreateListWithVideo) && (
+          <button type="button" onClick={() => setListOpen((value) => !value)} className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-gradient-to-r from-white to-violet-200 text-[15px] font-bold text-black shadow-lg shadow-black/30 transition active:scale-[0.98]">
+            <Bookmark className="h-5 w-5 fill-current" /><span>Lista</span>
+          </button>
+        )}
+        {searchingSource && !effectiveSource && <p className="text-[12px] yc-muted">Procurando na sua fonte</p>}
+        {!searchingSource && !canWatchMovie && !firstSourceEpisode && (
+          <p className="text-[12px] yc-muted">{isSeries ? 'Sem fonte para assistir' : 'Sem fonte para assistir, só trailer'}</p>
+        )}
 
         {trailerOpen && item.trailerUrl && (
           <div className="overflow-hidden rounded-3xl border border-[var(--yc-border)] bg-black">
@@ -288,67 +321,74 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
         )}
 
         {isSeries && (
-          <>
+          <section className="space-y-3 pt-2">
+            <h3 className="font-display text-[21px] font-semibold text-[var(--yc-text)]">Episódios</h3>
             {seasons.length > 1 && (
-              <div className="flex gap-2 overflow-x-auto pb-1 -mx-1 px-1">
+              <div className="no-scrollbar flex gap-2 overflow-x-auto pb-1">
                 {seasons.map((season) => (
-                  <button key={season} type="button" onClick={() => setSeasonFilter(season)} className={`shrink-0 rounded-full px-4 py-2 text-[13px] font-semibold transition ${selectedSeason === season ? 'bg-white text-black' : 'yc-surface text-[var(--yc-text)]'}`}>
+                  <button key={season} type="button" onClick={() => { setSeasonFilter(season); setSelectedEpisode(null); }} className={`shrink-0 rounded-full px-4 py-2.5 text-[13px] font-semibold transition ${selectedSeason === season ? 'bg-violet-500/45 border border-violet-300/70 text-white' : 'yc-surface text-[var(--yc-text)]'}`}>
                     Temporada {season}
                   </button>
                 ))}
               </div>
             )}
             {episodesLoading && displayEpisodes.length === 0 ? (
-              <div className="space-y-3">
-                {Array.from({ length: 5 }).map((_, i) => (
-                  <div key={i} className="flex items-center gap-3.5">
-                    <div className="yc-skeleton h-[72px] w-[54px] shrink-0 rounded-xl" />
-                    <div className="flex-1 space-y-2">
-                      <div className="yc-skeleton h-4 w-2/3 rounded" />
-                      <div className="yc-skeleton h-3 w-1/3 rounded" />
-                    </div>
-                  </div>
-                ))}
+              <div className="flex gap-2">
+                {Array.from({ length: 5 }).map((_, index) => <div key={index} className="yc-skeleton h-11 w-16 rounded-full" />)}
               </div>
             ) : (
-              <div className="yc-divide-y">
-                {visibleEpisodes.map((episode) => {
-                  const source = sourceEpisodes.get(`${episode.season}x${episode.episode}`);
-                  const row = (
-                    <>
-                      <span className="relative h-[72px] w-[54px] shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
-                        <VideoPoster src={item.posterUrl} title={item.title} year={item.year} customPoster={item.posterIsCustom} officialPosterOnly directPosterIsOfficial={item.source === 'catalog'} aspect="video" className="h-full w-full" />
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-[14.5px] font-semibold text-[var(--yc-text)]">
-                          {episode.name}
-                        </span>
-                        <span className="block truncate text-[12px] yc-muted font-mono-num">
-                          {[episode.airdate ? episode.airdate.split('-').reverse().join('/') : '',
-                            episode.runtime ? formatDuration(episode.runtime * 60) : '',
-                            source ? 'Na sua fonte' : 'Sem fonte']
-                            .filter(Boolean).join(' · ')}
-                        </span>
-                      </span>
-                      {source
-                        ? <Play className="h-4 w-4 shrink-0 text-[var(--yc-text)]" />
-                        : <span className="shrink-0 text-[11px] yc-muted">Trailer</span>}
-                    </>
-                  );
-                  // Episódio sem fonte não assiste: tocar abre o trailer.
-                  return source ? (
-                    <button key={`${episode.season}x${episode.episode}`} type="button" onClick={() => onWatch(source, sourceQueue)} className="flex w-full items-center gap-3.5 py-3 text-left hover:opacity-85 transition">
-                      {row}
+              <>
+                <div className="no-scrollbar flex gap-2 overflow-x-auto pb-1">
+                  {visibleEpisodes.map((episode) => (
+                    <button
+                      key={`${episode.season}x${episode.episode}`}
+                      type="button"
+                      onClick={() => setSelectedEpisode(episode.episode)}
+                      aria-pressed={selectedEpisodeData?.episode === episode.episode}
+                      className={`h-11 min-w-16 shrink-0 rounded-full px-4 text-[14px] font-semibold transition ${selectedEpisodeData?.episode === episode.episode ? 'bg-violet-500/55 border border-violet-300/70 text-white' : 'yc-surface text-[var(--yc-text)]'}`}
+                    >
+                      {episode.episode}
                     </button>
-                  ) : (
-                    <button key={`${episode.season}x${episode.episode}`} type="button" onClick={item.trailerUrl ? openTrailer : undefined} className="flex w-full items-center gap-3.5 py-3 text-left opacity-70 transition">
-                      {row}
-                    </button>
-                  );
-                })}
-              </div>
+                  ))}
+                </div>
+                {selectedEpisodeData && (
+                  <button
+                    type="button"
+                    onClick={() => selectedEpisodeSource ? onWatch(selectedEpisodeSource, sourceQueue) : item.trailerUrl ? openTrailer() : undefined}
+                    className="flex w-full items-center gap-3.5 rounded-3xl yc-surface p-3 text-left transition hover:opacity-90"
+                  >
+                    <span className="relative aspect-video w-[132px] shrink-0 overflow-hidden rounded-2xl border border-[var(--yc-border)]">
+                      <VideoPoster src={item.backdropUrl || item.posterUrl} title={item.title} year={item.year} customPoster={item.posterIsCustom} officialPosterOnly directPosterIsOfficial={item.source === 'catalog'} aspect="video" className="h-full w-full" />
+                      <span className="absolute inset-0 flex items-center justify-center bg-black/25 text-white"><Play className="h-6 w-6 fill-current" /></span>
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[15px] font-semibold text-[var(--yc-text)]">Episódio {selectedEpisodeData.episode}</span>
+                      <span className="mt-1 block text-[12px] yc-muted font-mono-num">
+                        {[selectedEpisodeData.airdate ? selectedEpisodeData.airdate.split('-').reverse().join('/') : '', selectedEpisodeData.runtime ? formatDuration(selectedEpisodeData.runtime * 60) : '', selectedEpisodeSource ? 'Na sua fonte' : 'Sem fonte'].filter(Boolean).join(' · ')}
+                      </span>
+                    </span>
+                  </button>
+                )}
+              </>
             )}
-          </>
+          </section>
+        )}
+
+        {recommendationItems.length > 0 && (
+          <section className="space-y-3 pt-2">
+            <h3 className="font-display text-[21px] font-semibold text-[var(--yc-text)]">Mais recomendações</h3>
+            <div className="grid grid-cols-3 gap-3 sm:grid-cols-4">
+              {recommendationItems.map((candidate) => (
+                <button key={candidate.videoKey} type="button" onClick={() => onWatch(candidate, recommendationItems)} className="min-w-0 text-left">
+                  <span className="block aspect-[3/4] overflow-hidden rounded-[16px] border border-[var(--yc-border)] bg-black/20">
+                    <VideoPoster src={candidate.posterUrl} title={candidate.title} year={candidate.year} officialPosterOnly directPosterIsOfficial={candidate.source === 'catalog'} webPosterTitle={candidate.posterSearchTitle || candidate.title} aspect="poster" className="h-full w-full" />
+                  </span>
+                  <span className="yc-card-title text-[12.5px] font-semibold text-[var(--yc-text)]">{candidate.title}</span>
+                  <span className="mt-0.5 block text-[11px] yc-muted">{candidate.year}</span>
+                </button>
+              ))}
+            </div>
+          </section>
         )}
       </div>
     </div>

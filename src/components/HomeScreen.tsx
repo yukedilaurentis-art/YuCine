@@ -30,6 +30,7 @@ interface HomeScreenProps {
   // Catálogo público: lançamentos, novidades, filmes e séries do mundo.
   // Home não foca em item bruto da fonte; fonte só libera Assistir.
   catalogReleases?: VideoItem[];
+  catalogHighlights?: VideoItem[];
   catalogNews?: VideoItem[];
   catalogMovies?: VideoItem[];
   catalogSeries?: VideoItem[];
@@ -229,6 +230,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   favorites,
   channels,
   catalogReleases = [],
+  catalogHighlights = [],
   catalogNews = [],
   catalogMovies = [],
   catalogSeries = [],
@@ -270,6 +272,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     // Destaque só lançamento real/popular do catálogo. Sem catálogo
     // ainda, fica o esqueleto: item bruto da fonte não vira destaque.
     const pool = [
+      ...filterList(catalogHighlights),
       ...filterList(catalogReleases),
       ...filterList(catalogNews),
     ];
@@ -283,7 +286,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       if (items.length >= 5) break;
     }
     return items;
-  }, [catalogNews, catalogReleases, filterList]);
+  }, [catalogHighlights, catalogNews, catalogReleases, filterList]);
   const heroItem = heroItems[Math.min(heroIndex, Math.max(0, heroItems.length - 1))] || null;
   const heroIsFavorite = heroItem
     ? favorites.some((favorite) => sameWork(favorite, heroItem))
@@ -335,7 +338,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     ];
     // Novidades reserva o recente/popular primeiro; Para você mostra
     // catálogo popular diferente, sem repetir novidade/destaque.
-    const novidades = take(filterList(catalogNews.length ? catalogNews : catalogReleases));
+    const novidades = take(filterList(catalogNews.length ? catalogNews : catalogReleases), 18);
     const paraVoce = take(filterList([...catalogPool].sort((a, b) =>
       (b.popularity || 0) - (a.popularity || 0))));
     const lancamentos = take(filterList(catalogReleases));
@@ -372,84 +375,32 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   );
 
   return (
-    <div className="min-h-screen pb-36 pt-safe">
-      <header className="flex items-center justify-between px-4 sm:px-7 pt-4 pb-2.5">
-        <YuCineLogo size="md" />
-        <div className="flex items-center gap-2.5">
-          <button
-            type="button"
-            onClick={onOpenSearch}
-            aria-label="Pesquisar"
-            className="flex h-10 w-10 items-center justify-center rounded-full yc-surface text-[var(--yc-text)] hover:border-white/25 transition shrink-0"
-          >
-            <Search className="h-[18px] w-[18px]" />
-          </button>
-          <button
-            type="button"
-            onClick={onOpenProfile}
-            aria-label="Perfil"
-            className="flex h-11 w-11 items-center justify-center overflow-hidden rounded-full yc-surface text-[14px] font-semibold text-[var(--yc-text)] shrink-0 ring-2 ring-violet-500/70 ring-offset-2 ring-offset-black"
-          >
-            {userPhoto ? (
-              <img
-                src={userPhoto}
-                alt={firstName}
-                referrerPolicy="no-referrer"
-                className="h-full w-full object-cover"
-              />
-            ) : (
-              <span>{firstName.slice(0, 1).toUpperCase()}</span>
-            )}
-          </button>
-        </div>
-      </header>
-
-      <div className="mx-auto max-w-6xl space-y-5 pt-1">
-        <div className="no-scrollbar flex items-center gap-2.5 overflow-x-auto px-4 sm:px-7 py-0.5">
-          {HOME_FILTERS.map((chip) => {
-            const active = activeFilter === chip.id;
-            return (
-              <button
-                key={chip.id}
-                type="button"
-                onClick={() => setActiveFilter(chip.id)}
-                aria-pressed={active}
-                className={`yc-chip h-10 shrink-0 rounded-full px-5 text-[13.5px] font-semibold transition whitespace-nowrap active:scale-95 ${
-                  active
-                    ? 'bg-violet-500/30 border border-violet-400/70 text-white backdrop-blur-xl'
-                    : 'yc-surface text-[var(--yc-text)] hover:border-white/20'
-                }`}
-              >
-                {chip.label}
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Destaque de lançamentos */}
+    <div className="min-h-screen pb-36">
+      {/* Destaques ocupando todo o topo, arte atrás do logo e filtros */}
+      <section className="relative min-h-[620px] overflow-hidden bg-black sm:min-h-[680px]" aria-label="Destaques">
         {heroItem ? (
-          <section className="px-4 sm:px-7" aria-label="Destaque de lançamentos">
-            <div
-              className="relative aspect-[16/10] touch-pan-y overflow-hidden rounded-[28px] border border-[var(--yc-border)] bg-black shadow-[0_24px_70px_rgba(0,0,0,0.45)] sm:aspect-[21/9]"
-              onTouchStart={(event) => { heroTouchX.current = event.touches[0]?.clientX ?? null; }}
-              onTouchEnd={(event) => {
-                const startX = heroTouchX.current;
-                heroTouchX.current = null;
-                if (startX === null || heroItems.length <= 1) return;
-                const delta = (event.changedTouches[0]?.clientX ?? startX) - startX;
-                if (Math.abs(delta) < 42) return;
-                heroSwipedAt.current = Date.now();
-                setHeroIndex((index) =>
-                  (index + (delta < 0 ? 1 : -1) + heroItems.length) % heroItems.length);
-              }}
-              onClickCapture={(event) => {
-                // Arrastou com o dedo: o toque que sobra nao abre nada.
-                if (Date.now() - heroSwipedAt.current < 350) {
-                  event.preventDefault();
-                  event.stopPropagation();
-                }
-              }}
-            >
+          <div
+            className="absolute inset-0 touch-pan-y"
+            onTouchStart={(event) => { heroTouchX.current = event.touches[0]?.clientX ?? null; }}
+            onTouchEnd={(event) => {
+              const startX = heroTouchX.current;
+              heroTouchX.current = null;
+              if (startX === null || heroItems.length <= 1) return;
+              const delta = (event.changedTouches[0]?.clientX ?? startX) - startX;
+              if (Math.abs(delta) < 42) return;
+              heroSwipedAt.current = Date.now();
+              setHeroIndex((index) => (index + (delta < 0 ? 1 : -1) + heroItems.length) % heroItems.length);
+            }}
+            onClickCapture={(event) => {
+              if (Date.now() - heroSwipedAt.current < 350) {
+                event.preventDefault();
+                event.stopPropagation();
+              }
+            }}
+          >
+            {heroItem.backdropUrl ? (
+              <img src={heroItem.backdropUrl} alt="" className="absolute inset-0 h-full w-full object-cover object-center" />
+            ) : (
               <VideoPoster
                 src={heroItem.posterUrl}
                 title={heroItem.title}
@@ -463,70 +414,69 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 priority
                 className="absolute inset-0 h-full w-full"
               />
-              <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/90 via-black/25 to-black/5" />
-              <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-black/55 via-transparent to-transparent" />
-              <div className="absolute inset-x-0 bottom-0 p-5 pr-16 sm:p-7 sm:pr-20">
-                <p className="text-[11px] font-bold uppercase tracking-[0.22em] text-violet-300">
-                  Lançamentos
-                </p>
-                <h2 className="mt-1.5 line-clamp-2 max-w-[88%] font-display text-[32px] font-bold leading-[0.98] tracking-tight text-white drop-shadow sm:text-[44px]">
-                  {heroItem.title}
-                </h2>
-                <p className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] font-medium text-white/85">
-                  {[heroItem.year, isSeriesItem(heroItem) ? 'Série' : 'Filme', heroItem.genre || heroItem.audioType]
-                    .filter(Boolean)
-                    .map((part, index) => (
-                      <React.Fragment key={`${part}-${index}`}>
-                        {index > 0 && <span aria-hidden="true" className="text-white/45">·</span>}
-                        <span>{part}</span>
-                      </React.Fragment>
-                    ))}
-                </p>
-                <div className="mt-4 flex items-center gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => onPlay(heroItem, heroItems)}
-                    className="inline-flex h-11 items-center gap-2 rounded-full bg-gradient-to-r from-white to-violet-200 px-5 text-[14px] font-bold text-black shadow-lg shadow-black/40 transition active:scale-95"
-                  >
-                    <Info className="h-4 w-4" />
-                    <span>Detalhes</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onToggleFavorite(heroItem)}
-                    aria-label={heroIsFavorite ? 'Remover dos favoritos' : 'Adicionar aos favoritos'}
-                    className="flex h-11 w-11 items-center justify-center rounded-full border border-white/25 bg-black/35 text-white backdrop-blur-xl transition active:scale-95"
-                  >
-                    {heroIsFavorite ? <Check className="h-5 w-5" /> : <Plus className="h-5 w-5" />}
-                  </button>
-                </div>
-              </div>
-              {heroItems.length > 1 && (
-                <div className="absolute bottom-5 right-5 flex items-center gap-1.5 sm:bottom-7 sm:right-7">
-                  {heroItems.map((item, index) => (
-                    <button
-                      key={item.videoKey}
-                      type="button"
-                      aria-label={`Destaque ${index + 1}`}
-                      aria-pressed={index === Math.min(heroIndex, heroItems.length - 1)}
-                      onClick={() => setHeroIndex(index)}
-                      className={`h-1.5 rounded-full transition-all ${
-                        index === Math.min(heroIndex, heroItems.length - 1)
-                          ? 'w-6 bg-violet-400'
-                          : 'w-1.5 bg-white/45'
-                      }`}
-                    />
-                  ))}
-                </div>
-              )}
-            </div>
-          </section>
-        ) : loading ? (
-          <section className="px-4 sm:px-7" aria-label="Carregando lançamentos">
-            <div className="yc-skeleton aspect-[16/10] w-full rounded-[28px] sm:aspect-[21/9]" />
-          </section>
-        ) : null}
+            )}
+            <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black via-black/35 to-black/25" />
+            <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-black/60 via-transparent to-transparent" />
+          </div>
+        ) : (
+          <div className="yc-skeleton absolute inset-0" />
+        )}
 
+        <header className="relative z-10 flex items-center justify-between px-4 sm:px-7 pt-safe">
+          <div className="pt-4"><YuCineLogo size="md" /></div>
+          <div className="flex items-center gap-2.5 pt-4">
+            <button type="button" onClick={onOpenSearch} aria-label="Pesquisar" className="flex h-10 w-10 items-center justify-center rounded-full border border-white/20 bg-black/35 text-white backdrop-blur-xl transition shrink-0">
+              <Search className="h-[18px] w-[18px]" />
+            </button>
+            <button type="button" onClick={onOpenProfile} aria-label="Perfil" className="flex h-11 w-11 items-center justify-center overflow-hidden rounded-full border border-white/20 bg-black/35 text-[14px] font-semibold text-white shrink-0 ring-2 ring-violet-500/80 ring-offset-2 ring-offset-black">
+              {userPhoto ? <img src={userPhoto} alt={firstName} referrerPolicy="no-referrer" className="h-full w-full object-cover" /> : <span>{firstName.slice(0, 1).toUpperCase()}</span>}
+            </button>
+          </div>
+        </header>
+
+        <div className="no-scrollbar relative z-10 flex items-center gap-2.5 overflow-x-auto px-4 sm:px-7 py-3">
+          {HOME_FILTERS.map((chip) => {
+            const active = activeFilter === chip.id;
+            return (
+              <button key={chip.id} type="button" onClick={() => setActiveFilter(chip.id)} aria-pressed={active} className={`h-10 shrink-0 rounded-full px-5 text-[13.5px] font-semibold transition whitespace-nowrap active:scale-95 backdrop-blur-xl ${active ? 'bg-violet-500/45 border border-violet-300/70 text-white' : 'border border-white/20 bg-black/30 text-white hover:border-white/35'}`}>
+                {chip.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {heroItem && (
+          <div className="absolute inset-x-0 bottom-0 z-10 px-4 pb-7 pr-16 sm:px-7 sm:pr-20">
+            <p className="text-[11px] font-bold uppercase tracking-[0.24em] text-violet-300">Destaques</p>
+            <h2 className="mt-1.5 line-clamp-2 max-w-[92%] font-display text-[38px] font-bold leading-[0.98] tracking-tight text-white drop-shadow sm:text-[54px]">{heroItem.title}</h2>
+            <p className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] font-medium text-white/90">
+              {[heroItem.year, isSeriesItem(heroItem) ? 'Série' : 'Filme', heroItem.genre || heroItem.audioType].filter(Boolean).map((part, index) => (
+                <React.Fragment key={`${part}-${index}`}>
+                  {index > 0 && <span aria-hidden="true" className="text-white/45">·</span>}
+                  <span>{part}</span>
+                </React.Fragment>
+              ))}
+            </p>
+            <div className="mt-4 flex items-center gap-2.5">
+              <button type="button" onClick={() => onPlay(heroItem, heroItems)} className="inline-flex h-11 items-center gap-2 rounded-full bg-gradient-to-r from-white to-violet-200 px-5 text-[14px] font-bold text-black shadow-lg shadow-black/40 transition active:scale-95">
+                <Info className="h-4 w-4" /><span>Detalhes</span>
+              </button>
+              <button type="button" onClick={() => onToggleFavorite(heroItem)} aria-label={heroIsFavorite ? 'Remover dos favoritos' : 'Adicionar aos favoritos'} className="flex h-11 w-11 items-center justify-center rounded-full border border-white/25 bg-black/35 text-white backdrop-blur-xl transition active:scale-95">
+                {heroIsFavorite ? <Check className="h-5 w-5" /> : <Plus className="h-5 w-5" />}
+              </button>
+            </div>
+            {heroItems.length > 1 && (
+              <div className="absolute bottom-8 right-5 flex items-center gap-1.5 sm:right-7">
+                {heroItems.map((item, index) => (
+                  <button key={item.videoKey} type="button" aria-label={`Destaque ${index + 1}`} aria-pressed={index === Math.min(heroIndex, heroItems.length - 1)} onClick={() => setHeroIndex(index)} className={`h-1.5 rounded-full transition-all ${index === Math.min(heroIndex, heroItems.length - 1) ? 'w-6 bg-violet-400' : 'w-1.5 bg-white/45'}`} />
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      <div className="mx-auto max-w-6xl space-y-7 pt-6">
         {/* 1. Continuar assistindo */}
         {filteredContinue.length > 0 && (
           <HorizontalRow
@@ -542,7 +492,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   key={entry.videoKey}
                   type="button"
                   onClick={() => onPlay(entry.video, [entry.video], entry.positionSec)}
-                  className="w-[248px] sm:w-[300px] shrink-0 snap-start yc-card group"
+                  className="w-[248px] sm:w-[300px] shrink-0 snap-start yc-card group text-left"
                 >
                   <div className="relative aspect-video overflow-hidden rounded-[20px] border border-[var(--yc-border)] bg-black/20">
                     <VideoPoster
@@ -558,17 +508,17 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                       priority={idx < 2}
                       className="h-full w-full transition-transform duration-300 group-hover:scale-[1.03]"
                     />
-                  </div>
-                  <p className="yc-card-title text-[13.5px] font-semibold text-[var(--yc-text)]">{progressDisplayTitle(entry)}</p>
-                  <div className="yc-card-sub flex items-center justify-between text-[11.5px] yc-muted font-mono-num">
-                    <span>{[entry.year, entry.video.audioType].filter(Boolean).join(' · ')}</span>
-                    {entry.durationSec > 0 && <span>{formatRemaining(entry.positionSec, entry.durationSec)}</span>}
-                  </div>
-                  <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-white/15">
-                    <div
-                      className="h-full rounded-full bg-gradient-to-r from-violet-500 to-blue-400"
-                      style={{ width: `${pct}%` }}
-                    />
+                    <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/90 via-black/15 to-transparent" />
+                    <div className="absolute inset-x-0 bottom-0 p-3">
+                      <p className="line-clamp-1 text-[13.5px] font-semibold text-white">{progressDisplayTitle(entry)}</p>
+                      <div className="mt-0.5 flex items-center justify-between text-[11.5px] text-white/75 font-mono-num">
+                        <span>{[entry.year, entry.video.audioType].filter(Boolean).join(' · ')}</span>
+                        {entry.durationSec > 0 && <span>{formatRemaining(entry.positionSec, entry.durationSec)}</span>}
+                      </div>
+                      <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-white/25">
+                        <div className="h-full rounded-full bg-gradient-to-r from-violet-500 to-blue-400" style={{ width: `${pct}%` }} />
+                      </div>
+                    </div>
                   </div>
                 </button>
               );
@@ -593,9 +543,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         ) : (
           renderRow('Novidades', homeRows.novidades, 4)
         )}
-
-        {/* 4. Lançamentos do catálogo */}
-        {renderRow('Lançamentos', homeRows.lancamentos)}
 
         {/* 5. Series (inclui novelinhas e catálogo) */}
         {renderRow('Séries', homeRows.series)}
