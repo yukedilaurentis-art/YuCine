@@ -712,8 +712,25 @@ export interface SiteFrameProbe {
   mode: 'iframe' | 'external';
 }
 
-// Só bloqueio real de frame (X-Frame-Options/CSP) libera o botão
-// "Abrir site". Erro de rede/anti-bot devolve frameBlocked false.
+// Navegador interno: site que bloqueia iframe abre pelo proxy do
+// servidor (mesmo media token das streams). Sem mensagem de bloqueio;
+// "Abrir site" fica só como botão no cabeçalho, último recurso.
+export async function fetchBrowserProxyUrl(url: string): Promise<string | null> {
+  try {
+    const target = new URL(url);
+    if (target.protocol !== 'http:' && target.protocol !== 'https:') return null;
+    const token = await refreshMediaToken();
+    if (!token) return null;
+    const host = target.port ? `${target.hostname}:${target.port}` : target.hostname;
+    return `/api/browser/${encodeURIComponent(token)}/${target.protocol.replace(':', '')}/${encodeURIComponent(host)}${target.pathname || '/'}${target.search}${target.hash}`;
+  } catch {
+    return null;
+  }
+}
+
+// Bloqueio real de frame (X-Frame-Options/CSP) troca o iframe direto
+// pelo proxy interno, sem tela de erro. Erro de rede/anti-bot devolve
+// frameBlocked false e o site continua tentando abrir direto.
 export async function fetchSiteFrameProbe(
   url: string,
   signal?: AbortSignal,
