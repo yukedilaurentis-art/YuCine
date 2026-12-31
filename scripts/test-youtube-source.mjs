@@ -5,15 +5,11 @@ import {
   parseYouTubeDurationText,
   parseYouTubeSourceUrl,
   parseYouTubePage,
-  scanYouTubeSource,
-  findInYouTubeSource,
-  findNativeYouTubeItems,
-  fetchYouTubeHomeMovies,
   browseYouTubeWorks,
   searchYouTubeWorks,
 } from '../server/youtubeSource.ts';
 import { isRealSourceWork } from '../shared/workFilter.ts';
-import { linkCatalogItems } from '../src/lib/catalogLink.ts';
+import { isYouTubeSourceItem, linkCatalogItems, linkSourceItems, withoutYouTubeSourceItems } from '../src/lib/catalogLink.ts';
 
 const page = (data, title = 'YouTube') =>
   `<html><head><title>${title} - YouTube</title></head><body><script>var ytInitialData = ${JSON.stringify(data)};</script></body></html>`;
@@ -103,109 +99,42 @@ for (const [url, title] of [
     channelId: '', channelName: 'Catálogo', posterUrl: 'https://exemplo.com/capa.jpg',
     streamUrl: '', duration: 5400, sizeBytes: 0, year: '2023', catalogKind: 'movie',
   };
+  // Catálogo normal (Home/busca/detalhe) nunca usa YouTube como fonte.
   const [linked] = linkCatalogItems([catalog], [sourceItem], []);
   assert.equal(linked.videoKey, 'catalogo_sereia');
   assert.equal(linked.posterUrl, 'https://exemplo.com/capa.jpg');
-  assert.equal(linked.linkedSource?.source, 'youtube');
-}
-
-// Scan com fetch de mentira: fonte YouTube, linkCount Drive = 0,
-// embed bloqueado pelo dono não entra.
-{
-  const html = page({
-    contents: [
-      renderer('abcdefghijk', 'Sereia (2023) Filme Completo Dublado', '1:30:00'),
-      renderer('bcdefghijkl', 'Lucinda (2024) Filme Completo Dublado', '1:40:00'),
-    ],
-  }, 'Canal Filmes');
-  const fetchImpl = async (input) => {
-    const url = String(input);
-    if (url.includes('/oembed')) {
-      return new Response('{}', { status: url.includes('bcdefghijkl') ? 401 : 200 });
-    }
-    return new Response(html, { status: 200, headers: { 'content-type': 'text/html' } });
-  };
-  const source = await scanYouTubeSource('https://www.youtube.com/@canalfilmes', fetchImpl);
-  assert.equal(source.sourceKind, 'youtube');
-  assert.equal(source.title, 'Canal Filmes');
-  assert.equal(source.linkCount, 0);
-  assert.deepEqual(source.items.map((item) => item.title), ['Sereia']);
-  const found = await findInYouTubeSource(source.url, ['Sereia'], fetchImpl);
-  assert.equal(found.length, 1);
-  assert.equal(found[0].source, 'youtube');
+  assert.equal(linked.linkedSource, undefined, 'catálogo normal sem fonte YouTube');
+  assert.equal(isYouTubeSourceItem(sourceItem), true);
+  assert.deepEqual(withoutYouTubeSourceItems([sourceItem]), []);
+  // Dentro da fonte oficial (Fontes), o card explícito mantém o vídeo
+  // e empresta nome/capa do catálogo sem duplicar.
+  const [fromSource] = linkSourceItems([sourceItem], [catalog], []);
+  assert.equal(fromSource.linkedSource?.source, 'youtube');
+  assert.equal(fromSource.posterUrl, 'https://exemplo.com/capa.jpg');
 }
 
 console.log('youtube-source: ok');
 
 
-// Nativo/interno: abrir a obra procura sozinho por nome PT/EN/ano, sem
-// colar link. Filme completo certo entra; trailer, ano errado e
-// episódio não entram como filme. A fonte mostrada é só "YouTube".
+// YouTube só em Fontes: nada de fileira da Home, busca geral ou
+// procura automática no detalhe do catálogo, nem rota no servidor.
 {
-  const html = page({
-    contents: [
-      renderer('abcdefghijk', 'Sereia (2023) Filme Completo Dublado', '1:30:00'),
-      renderer('bcdefghijkl', 'Sereia (1999) Filme Completo Dublado', '1:30:00'),
-      renderer('cdefghijklm', 'Sereia Trailer Oficial', '2:10'),
-      renderer('defghijklmn', 'Sereia Temporada 1 Episódio 1', '25:00'),
-      renderer('efghijklmno', 'YYJÁÉ a return a?a height', '1:30:00'),
-    ],
-  }, 'sereia filme completo');
-  const seenQueries = [];
-  const fetchImpl = async (input) => {
-    const url = String(input);
-    if (url.includes('/oembed')) return new Response('{}', { status: 200 });
-    seenQueries.push(decodeURIComponent(new URL(url).searchParams.get('search_query') || ''));
-    return new Response(html, { status: 200, headers: { 'content-type': 'text/html' } });
-  };
-  const found = await findNativeYouTubeItems(
-    { terms: ['Sereia', 'Mermaid'], year: '2023', kind: 'movie' },
-    fetchImpl,
-  );
-  assert.deepEqual(found.map((item) => item.title), ['Sereia']);
-  assert.equal(found[0].channelId, 'youtube');
-  assert.equal(found[0].channelName, 'YouTube');
-  assert.ok(seenQueries.some((query) => query.includes('Sereia 2023 filme completo')));
-}
-
-// Home nativa: fileira só de filmes completos reais, sem episódio,
-// trailer, curto ou nome aleatório, e sem duplicar a mesma obra.
-{
-  const html = page({
-    contents: [
-      renderer('klmnopqrstu', 'Sereia (2023) Filme Completo Dublado', '1:30:00'),
-      renderer('lmnopqrstuv', 'Lucinda (2024) Filme Completo Dublado', '1:40:00'),
-      renderer('mnopqrstuvw', 'Sereia (2023) Filme Completo Legendado', '1:31:00'),
-      renderer('defghijklmn', 'Luzia Temporada 2 Episódio 3', '25:00'),
-      renderer('efghijklmno', 'Filme Trailer Oficial', '2:10'),
-      renderer('fghijklmnop', 'YYJÁÉ a return a?a height', '1:30:00'),
-    ],
-  }, 'filme completo dublado');
-  const fetchImpl = async (input) => {
-    const url = String(input);
-    if (url.includes('/oembed')) return new Response('{}', { status: 200 });
-    return new Response(html, { status: 200, headers: { 'content-type': 'text/html' } });
-  };
-  const movies = await fetchYouTubeHomeMovies(fetchImpl, Date.now() + 60 * 60_000);
-  assert.deepEqual(movies.map((item) => item.title).sort(), ['Lucinda', 'Sereia']);
-  assert.ok(movies.every((item) => item.channelName === 'YouTube' && !item.episodeNumber));
-}
-
-// Sem colar link: Configurações não tem bloco/campo YouTube; Home tem a
-// fileira mais abaixo e o detalhe chama a busca nativa automaticamente.
-{
-  const settings = readFileSync(new URL('../src/components/SettingsScreen.tsx', import.meta.url), 'utf8');
-  const home = readFileSync(new URL('../src/components/HomeScreen.tsx', import.meta.url), 'utf8');
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
-  assert.equal(settings.includes('Adicionar YouTube'), false);
-  assert.equal(settings.includes('youtubeInput'), false);
-  assert.ok(home.includes('renderYouTubeRow()'));
-  assert.ok(home.includes('Procurando filmes completos no YouTube'));
+  const api = readFileSync(new URL('../src/lib/api.ts', import.meta.url), 'utf8');
+  const server = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
   const youtubeServer = readFileSync(new URL('../server/youtubeSource.ts', import.meta.url), 'utf8');
+  for (const banned of ['findNativeYouTubeItems', 'fetchYouTubeHomeMovies']) {
+    assert.equal(app.includes(banned), false, `App sem ${banned}`);
+    assert.equal(api.includes(banned), false, `api sem ${banned}`);
+  }
+  assert.equal(server.includes('/api/youtube/home'), false, 'sem rota Home YouTube');
+  assert.equal(server.includes('/api/youtube/find'), false, 'sem rota detalhe YouTube');
+  assert.ok(server.includes('/api/youtube/browse'), 'browse da fonte continua');
+  assert.ok(server.includes('/api/sources/browse'), 'browse oficial continua');
   assert.equal(youtubeServer.includes('iPhone; CPU iPhone OS'), false);
-  assert.ok(app.includes('yucine-youtube-home-v2'));
-  assert.ok(app.includes('findNativeYouTubeItems('));
-  assert.ok(app.includes('fetchYouTubeHomeMovies('));
+  assert.equal(app.includes('searchYouTubeWorks'), false, 'busca geral sem YouTube');
+  assert.ok(app.includes('youtubeMovies={[]}'), 'Home sem fileira YouTube');
+  assert.ok(app.includes('allowYouTubeSource: false'), 'busca/Home sem YouTube');
 }
 
 // ---------------------------------------------------------------------
@@ -343,8 +272,8 @@ const pageWithToken = (contents, token) => `<html><head><title>busca - YouTube</
   assert.deepEqual(celebrity.map((item) => item.title), ['Fulana Famosa'], 'obra fica, entrevista/trailer fora');
 }
 
-// Home ampla: fixture com 6 filmes por consulta passa de 60 itens
-// variados, só filme (sem episódio), sem duplicar.
+// Mesmo vídeo com títulos diferentes deduplica pelo ID, dentro da
+// página e entre páginas da rolagem (sessão do browse).
 {
   const fetchImpl = async (input) => {
     const url = String(input);
@@ -353,17 +282,22 @@ const pageWithToken = (contents, token) => `<html><head><title>busca - YouTube</
     const seed = hashText(query);
     const contents = [0, 1, 2, 3, 4, 5].map((i) =>
       renderer(vid(5000 + (seed % 900) * 10 + i), `${pairTitle(seed + i * 13, i)} (${2018 + (i % 7)}) Filme Completo Dublado`, '1:30:00'));
+    // Mesmo ID, outro nome: nunca entra duas vezes.
+    contents.push(renderer(vid(5000 + (seed % 900) * 10), 'Nome Completamente Diferente (2024) Filme Completo Dublado', '1:30:00'));
     contents.push(renderer(vid(4990), 'Luzia Temporada 2 Episódio 3', '25:00'));
     contents.push(renderer(vid(4991), 'Aurora Trailer Oficial', '2:10'));
     return new Response(page({ contents }, query), {
       status: 200, headers: { 'content-type': 'text/html' },
     });
   };
-  const movies = await fetchYouTubeHomeMovies(fetchImpl, Date.now() + 3 * 60 * 60_000);
-  assert.ok(movies.length >= 60, `home com 60+: ${movies.length}`);
-  assert.equal(new Set(movies.map((item) => item.videoKey)).size, movies.length, 'home sem duplicar');
-  assert.ok(movies.every((item) => !item.episodeNumber && !item.seriesTitle), 'home só filmes');
-  assert.ok(movies.every((item) => item.channelName === 'YouTube'));
+  const first = await browseYouTubeWorks('', '', fetchImpl);
+  const second = await browseYouTubeWorks('', first.nextCursor, fetchImpl);
+  const third = await browseYouTubeWorks('', second.nextCursor, fetchImpl);
+  const all = [...first.items, ...second.items, ...third.items];
+  assert.ok(all.length >= 50, `browse amplo: ${all.length}`);
+  assert.equal(new Set(all.map((item) => item.youtubeVideoId)).size, all.length,
+    'mesmo ID nunca repete, mesmo com título diferente');
+  assert.ok(all.every((item) => item.channelName === 'YouTube' && item.duration >= 120));
 }
 
-console.log('youtube-browse-busca-home: ok');
+console.log('youtube-browse-busca-fontes: ok');

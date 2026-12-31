@@ -227,6 +227,39 @@ const json = (data) => new Response(JSON.stringify(data), {
   assert.equal(official.includes('player.vimeo'), false, 'sem Vimeo fingido');
 }
 
+// Contrato da interface de Fontes/navegador interno.
+{
+  const readUi = (name) => readFileSync(new URL(`../src/components/${name}`, import.meta.url), 'utf8');
+  const sources = readUi('SourcesScreen.tsx');
+  const official = readUi('OfficialSourceScreen.tsx');
+  const webSource = readUi('WebSourceScreen.tsx');
+  const settings = readUi('SettingsScreen.tsx');
+  const channels = readUi('ChannelsScreen.tsx');
+  const profile = readUi('ProfileScreen.tsx');
+  const css = readFileSync(new URL('../src/index.css', import.meta.url), 'utf8');
+
+  for (const label of ['Favoritas', 'Adicionar fonte', 'Importar arquivo', 'Arquivo por link', 'Fonte interna', 'Fonte de fora', 'Seus canais', 'Fontes grátis', 'Ver todas', 'Abrir site']) {
+    assert.ok(sources.includes(label), `Fontes sem "${label}"`);
+  }
+  assert.ok(sources.includes('grid grid-cols-4'), 'favoritas/adicionar em 4 por linha');
+  assert.ok(sources.includes('Não carregou como fonte interna'), 'interna que falha não vira navegador');
+  assert.equal(/Resumo|4 opções|Conectar conta|Site oficial|Abrir fora/i.test(sources), false);
+  assert.equal(/Conectar conta|Site oficial|Abrir fora/i.test(official), false);
+  assert.ok(official.includes('yc-internal-browser-open'), 'navegador esconde a nav do app');
+  assert.ok(css.includes('body.yc-internal-browser-open .yc-bottom-nav'), 'CSS esconde a nav no navegador');
+  assert.ok(official.includes('Abrir site'), 'botão Abrir site no navegador');
+  assert.ok(official.includes('headerVisible'), 'cabeçalho mínimo que some e volta');
+  assert.ok(official.includes('allow="autoplay; fullscreen; encrypted-media; picture-in-picture'), 'vídeo dentro do site');
+  assert.equal(webSource.includes('onOpenSite({'), false, 'fonte interna sem saída para navegador');
+  assert.equal(/Assistir no site/i.test(webSource), false);
+  assert.ok(webSource.includes('Nenhum vídeo carregou nesta fonte'));
+  assert.equal(settings.includes("id: 'sources'"), false, 'sem Fontes em Configurações');
+  assert.equal(settings.includes('<SourcesScreen'), false, 'sem tela de Fontes em Configurações');
+  for (const [name, text] of [['Fontes', sources], ['Canais', channels], ['Perfil', profile], ['Configurações', settings]]) {
+    assert.ok(text.includes('<YuCineLogo size="sm"'), `${name} com logo pequena`);
+  }
+}
+
 console.log('official-sources: ok');
 
 // Fetch real opcional: só contagem, sem segredo/log de chave.

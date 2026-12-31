@@ -92,3 +92,52 @@ assert(controlsFs.includes('Sair da tela cheia') && controlsFs.includes('officia
   && controlsFs.includes('YuCineLogo') && !controlsFs.includes('Lock'),
   'controles fullscreen com logo YuCine e sem cadeado');
 console.log('ok - pseudo-fullscreen iPhone/PWA, embed oficial YouTube/Dailymotion/PeerTube, preconnect');
+
+// YouTube sincronizado pela API oficial + controles que somem certo.
+{
+  const slice = (from, to) => {
+    const start = overlay.indexOf(from);
+    assert(start >= 0, `trecho ${from} presente`);
+    const end = overlay.indexOf(to, start);
+    assert(end > start, `trecho ${to} depois de ${from}`);
+    return overlay.slice(start, end);
+  };
+  assert(overlay.includes('enablejsapi=1') && overlay.includes('controls=0') && overlay.includes('hl=pt-BR'),
+    'embed oficial YouTube com API, sem controles nativos, PT-BR');
+  assert(overlay.includes("JSON.stringify({ event: 'command', func, args })")
+    && overlay.includes("'https://www.youtube-nocookie.com'"),
+    'comandos play/pausa pela API oficial postMessage');
+  const toggle = slice('const togglePlay = () => {', 'const seekBy =');
+  assert(toggle.includes("youtubeCommand('pauseVideo')") && toggle.includes("youtubeCommand('playVideo')"),
+    'play/pausa do YuCine manda no YouTube');
+  assert(!toggle.includes('setPlaying('), 'sem estado otimista: ícone espera o estado real');
+  const messageHandler = slice("if (data.event === 'onReady')", 'window.addEventListener(\'message\', onMessage);');
+  assert(messageHandler.includes('state === 1') && messageHandler.includes('state === 2')
+    && messageHandler.includes('state === 3') && messageHandler.includes('setPlaying(true)')
+    && messageHandler.includes('setPlaying(false)'),
+    'estado real vem do onStateChange/infoDelivery');
+  const autoHide = slice('// Controles somem em 2,5s', '// Media Session');
+  assert(autoHide.includes('2500') && autoHide.includes('loadingMedia') && autoHide.includes('youtubeError')
+    && autoHide.includes('!playing'), 'auto-hide 2,5s só reproduzindo, nunca carregando/erro/pausado');
+  assert(!/\}, \[[^\]]*currentTime/.test(autoHide), 'timer do auto-hide não reseta com o tempo do vídeo');
+  const controlsNow = read('src/components/PlayerControls.tsx');
+  assert(controlsNow.includes('const shown = visible || !playing || loading || hasError'),
+    'controles visíveis pausado/carregando/erro');
+  assert(controlsNow.includes('if (playing && !loading && !hasError) onToggleControls?.()'),
+    'toque na área vazia alterna só reproduzindo');
+  assert(overlay.includes('onToggleControls={toggleControls}')
+    && overlay.includes('loading={loadingMedia}') && overlay.includes('hasError={youtubeError}'),
+    'overlay liga toggle/loading/erro nos controles');
+  const fullscreen = slice('const handleFullscreen = () => {', 'const handleFullscreenRef');
+  assert(!fullscreen.includes('playVideo') && !fullscreen.includes('attemptPlay')
+    && !fullscreen.includes('userPausedRef.current = false'),
+    'fullscreen preserva estado/posição, não força play');
+  assert(overlay.includes('key={`official-embed-${video.videoKey}`}') && overlay.includes('allowFullScreen'),
+    'fullscreen sem remontar o iframe do YouTube');
+  assert(overlay.includes('dedupeByYouTubeVideoId(') && overlay.includes('withoutTooShortVideos(queue'),
+    'fila deduplica youtubeVideoId e esconde <2min');
+  const dedupe = read('src/lib/dedupe.ts');
+  assert(dedupe.includes('MIN_VIDEO_DURATION_SEC = 120') && dedupe.includes('return dedupeByYouTubeVideoId(out)'),
+    'listas recebidas deduplicam pelo youtubeVideoId, <2min oculto');
+  console.log('ok - YouTube API oficial sincronizado, controles somem 2,5s, fullscreen preserva');
+}

@@ -5,6 +5,13 @@ import { rankCatalogSearchResults, mergeCatalogSearchResults } from '../src/lib/
 import { posterTitleMatchScore } from '../src/lib/webPoster.ts';
 import { episodeDisplayTitle, progressDisplayTitle } from '../shared/displayTitle.ts';
 import { channelDisplayVideos } from '../src/lib/channelDisplay.ts';
+import {
+  OFFICIAL_FREE_SITE_SOURCES,
+  frameBlockedByHeaders,
+  isProtectedOfficialHost,
+  probeOfficialSite,
+} from '../server/officialSources.ts';
+import { externalWebSource, isProtectedOfficialHost as webProtectedHost } from '../server/webSource.ts';
 
 const item = (patch) => ({
   videoKey: patch.videoKey || patch.title,
@@ -109,4 +116,76 @@ assert.equal(
 assert.equal(
   episodeDisplayTitle({ title: 'Historia Boa 2', episodeNumber: undefined }),
   'Historia Boa 2', 'filme com número continua filme');
-console.log('test-fontes-url: 8 grupos passaram');
+// Oficiais gratuitos (Fonte de fora): todos os pedidos presentes,
+// modo pelo bloqueio de frame testado, sem catálogo fingido.
+{
+  const byId = new Map(OFFICIAL_FREE_SITE_SOURCES.map((entry) => [entry.id, entry]));
+  for (const id of [
+    'rakuten-viki', 'iqiyi', 'wetv', 'kocowa', 'asiancrush', 'plex',
+    'filmzie', 'rakuten-tv', 'filmrise', 'tubi', 'pluto-tv',
+    'roku-channel', 'mercado-play', 'libreflix', 'bandplay',
+    'sesc-digital', 'cultura-play', 'spcine-play', 'vix', 'canela-tv',
+    'xumo-play', 'fawesome', 'retrocrush',
+  ]) assert.ok(byId.has(id), `oficial presente: ${id}`);
+  // Frame liberado na checagem: navegador interno.
+  for (const id of ['pluto-tv', 'rakuten-viki', 'iqiyi', 'kocowa', 'libreflix', 'bandplay', 'sesc-digital', 'cultura-play']) {
+    assert.equal(byId.get(id).mode, 'iframe', `${id} iframe`);
+  }
+  // Frame bloqueado (DENY/SAMEORIGIN/frame-ancestors): abre fora.
+  // Mercado Play incluso: manda DENY, iframe ficaria branco.
+  for (const id of ['mercado-play', 'wetv', 'asiancrush', 'plex', 'filmzie', 'rakuten-tv', 'filmrise', 'tubi', 'roku-channel', 'spcine-play', 'vix', 'canela-tv', 'xumo-play', 'fawesome', 'retrocrush']) {
+    assert.equal(byId.get(id).mode, 'external', `${id} external`);
+  }
+  assert.ok(OFFICIAL_FREE_SITE_SOURCES.every((entry) =>
+    entry.url.startsWith('https://') && entry.subtitle && entry.aliases.length));
+  // Pago/biblioteca estrangeira/marketing não entra como grátis.
+  for (const banned of ['kanopy', 'hoopla', 'samsung-tv-plus', 'crunchyroll', 'mubi']) {
+    assert.equal(byId.has(banned), false, `fora: ${banned}`);
+  }
+}
+
+// Probe de abertura/frame só pelos cabeçalhos, sem login nem extração.
+{
+  assert.equal(frameBlockedByHeaders(new Headers({ 'x-frame-options': 'DENY' })), true);
+  assert.equal(frameBlockedByHeaders(new Headers({ 'x-frame-options': 'SAMEORIGIN' })), true);
+  assert.equal(frameBlockedByHeaders(new Headers({ 'x-frame-options': 'allow-from file://*' })), false);
+  assert.equal(frameBlockedByHeaders(new Headers({
+    'content-security-policy': "frame-ancestors 'self' https://*.exemplo.com",
+  })), true);
+  assert.equal(frameBlockedByHeaders(new Headers({
+    'content-security-policy': 'frame-ancestors *',
+  })), false);
+  assert.equal(frameBlockedByHeaders(new Headers()), false);
+  const open = await probeOfficialSite('https://oficial.exemplo/', async () =>
+    new Response('<html></html>', { status: 200 }));
+  assert.deepEqual([open.ok, open.mode], [true, 'iframe']);
+  const blocked = await probeOfficialSite('https://oficial.exemplo/', async () =>
+    new Response('<html></html>', { status: 200, headers: { 'x-frame-options': 'DENY' } }));
+  assert.deepEqual([blocked.ok, blocked.mode], [true, 'external']);
+  const dead = await probeOfficialSite('https://oficial.exemplo/', async () => {
+    throw new Error('rede');
+  });
+  assert.equal(dead.ok, false);
+}
+
+// Protegido (login/DRM) nunca é varrido como Fonte interna; Libreflix
+// aberto pode tentar leitura interna de verdade.
+for (const host of ['www.viki.com', 'iq.com', 'wetv.vip', 'www.kocowa.com',
+  'watch.plex.tv', 'filmzie.com', 'www.rakuten.tv', 'tubitv.com',
+  'therokuchannel.roku.com', 'play.mercadolivre.com.br', 'pluto.tv']) {
+  assert.equal(isProtectedOfficialHost(host), true, host);
+  assert.equal(webProtectedHost(host), true, host);
+}
+assert.equal(isProtectedOfficialHost('libreflix.org'), false);
+assert.equal(isProtectedOfficialHost('site-da-pessoa.exemplo'), false);
+
+// Fonte de fora escolhida: casca sem itens/varredura, intenção no id.
+{
+  const external = externalWebSource('https://site.exemplo/filmes');
+  assert.equal(external.openMode, 'external');
+  assert.ok(external.id.startsWith('web_ext_'));
+  assert.deepEqual(external.items, []);
+  assert.deepEqual(external.driveIndex, []);
+}
+
+console.log('test-fontes-url: 11 grupos passaram');
