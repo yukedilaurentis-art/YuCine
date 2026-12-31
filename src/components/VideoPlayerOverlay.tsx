@@ -795,6 +795,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
               onCast={handleCast}
               onToggleLock={() => { setLocked((value) => !value); setLockVisible(true); setControlsVisible(true); }}
               onFullscreen={handleFullscreen}
+              onToggleControls={() => locked ? setLockVisible((value) => !value) : setControlsVisible((value) => !value)}
               extraRight={(
                 <>
                   {video.subtitleUrl && (

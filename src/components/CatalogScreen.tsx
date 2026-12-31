@@ -287,6 +287,7 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
               onCast={castTrailer}
               onToggleLock={() => { setLocked((value) => !value); setLockVisible(true); setControlsVisible(true); }}
               onFullscreen={fullscreenTrailer}
+              onToggleControls={() => locked ? setLockVisible((value) => !value) : setControlsVisible((value) => !value)}
             />
           </>
         ) : (

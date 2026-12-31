@@ -18,6 +18,7 @@ interface PlayerControlsProps {
   onCast: () => void;
   onToggleLock: () => void;
   onFullscreen: () => void;
+  onToggleControls?: () => void;
   extraRight?: React.ReactNode;
 }
 
@@ -39,11 +40,12 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
   onCast,
   onToggleLock,
   onFullscreen,
+  onToggleControls,
   extraRight,
 }) => {
   if (locked) {
     return lockVisible ? (
-      <div className="absolute inset-0 z-30" onClick={(e) => e.stopPropagation()}>
+      <div className="absolute inset-0 z-30" onClick={(e) => { e.stopPropagation(); if (!(e.target as HTMLElement).closest('button,input')) onToggleControls?.(); }}>
         <button
           type="button"
           aria-label="Desbloquear player"
@@ -60,7 +62,7 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
     <div
       className={`absolute inset-0 z-30 flex flex-col justify-between transition-opacity duration-200 ${visible || !playing ? 'opacity-100' : 'pointer-events-none opacity-0'}`}
       style={{ background: 'linear-gradient(180deg, rgba(0,0,0,0.55) 0%, rgba(0,0,0,0.08) 45%, rgba(0,0,0,0.72) 100%)' }}
-      onClick={(e) => e.stopPropagation()}
+      onClick={(e) => { e.stopPropagation(); if (!(e.target as HTMLElement).closest('button,input')) onToggleControls?.(); }}
     >
       <div className="relative flex items-start justify-between px-3 pt-3">
         <button type="button" aria-label="Minimizar" onClick={onMinimize} className={`${glass} h-11 w-11`}>
