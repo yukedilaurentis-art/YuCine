@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   isCompleteYouTubeWork,
   parseYouTubeDurationText,
@@ -6,6 +7,8 @@ import {
   parseYouTubePage,
   scanYouTubeSource,
   findInYouTubeSource,
+  findNativeYouTubeItems,
+  fetchYouTubeHomeMovies,
 } from '../server/youtubeSource.ts';
 import { isRealSourceWork } from '../shared/workFilter.ts';
 import { linkCatalogItems } from '../src/lib/catalogLink.ts';
@@ -57,7 +60,7 @@ assert.equal(isCompleteYouTubeWork('Luzia Episódio 3 trecho', 1500), false);
   assert.equal(parsed.items[0].title, 'Sereia');
   assert.equal(parsed.items[0].year, '2023');
   assert.equal(parsed.items[0].source, 'youtube');
-  assert.equal(parsed.items[0].channelName, 'YouTube · Canal Filmes');
+  assert.equal(parsed.items[0].channelName, 'YouTube');
   assert.match(parsed.items[0].streamUrl, /^https:\/\/www\.youtube-nocookie\.com\/embed\/abcdefghijk\?/);
   assert.equal(isRealSourceWork(parsed.items[0]), true);
   // Stream extraído/proxy nunca passa como YouTube.
@@ -131,3 +134,70 @@ for (const [url, title] of [
 }
 
 console.log('youtube-source: ok');
+
+
+// Nativo/interno: abrir a obra procura sozinho por nome PT/EN/ano, sem
+// colar link. Filme completo certo entra; trailer, ano errado e
+// episódio não entram como filme. A fonte mostrada é só "YouTube".
+{
+  const html = page({
+    contents: [
+      renderer('abcdefghijk', 'Sereia (2023) Filme Completo Dublado', '1:30:00'),
+      renderer('bcdefghijkl', 'Sereia (1999) Filme Completo Dublado', '1:30:00'),
+      renderer('cdefghijklm', 'Sereia Trailer Oficial', '2:10'),
+      renderer('defghijklmn', 'Sereia Temporada 1 Episódio 1', '25:00'),
+      renderer('efghijklmno', 'YYJÁÉ a return a?a height', '1:30:00'),
+    ],
+  }, 'sereia filme completo');
+  const seenQueries = [];
+  const fetchImpl = async (input) => {
+    const url = String(input);
+    if (url.includes('/oembed')) return new Response('{}', { status: 200 });
+    seenQueries.push(decodeURIComponent(new URL(url).searchParams.get('search_query') || ''));
+    return new Response(html, { status: 200, headers: { 'content-type': 'text/html' } });
+  };
+  const found = await findNativeYouTubeItems(
+    { terms: ['Sereia', 'Mermaid'], year: '2023', kind: 'movie' },
+    fetchImpl,
+  );
+  assert.deepEqual(found.map((item) => item.title), ['Sereia']);
+  assert.equal(found[0].channelId, 'youtube');
+  assert.equal(found[0].channelName, 'YouTube');
+  assert.ok(seenQueries.some((query) => query.includes('Sereia 2023 filme completo')));
+}
+
+// Home nativa: fileira só de filmes completos reais, sem episódio,
+// trailer, curto ou nome aleatório, e sem duplicar a mesma obra.
+{
+  const html = page({
+    contents: [
+      renderer('klmnopqrstu', 'Sereia (2023) Filme Completo Dublado', '1:30:00'),
+      renderer('lmnopqrstuv', 'Lucinda (2024) Filme Completo Dublado', '1:40:00'),
+      renderer('mnopqrstuvw', 'Sereia (2023) Filme Completo Legendado', '1:31:00'),
+      renderer('defghijklmn', 'Luzia Temporada 2 Episódio 3', '25:00'),
+      renderer('efghijklmno', 'Filme Trailer Oficial', '2:10'),
+      renderer('fghijklmnop', 'YYJÁÉ a return a?a height', '1:30:00'),
+    ],
+  }, 'filme completo dublado');
+  const fetchImpl = async (input) => {
+    const url = String(input);
+    if (url.includes('/oembed')) return new Response('{}', { status: 200 });
+    return new Response(html, { status: 200, headers: { 'content-type': 'text/html' } });
+  };
+  const movies = await fetchYouTubeHomeMovies(fetchImpl, Date.now() + 60 * 60_000);
+  assert.deepEqual(movies.map((item) => item.title).sort(), ['Lucinda', 'Sereia']);
+  assert.ok(movies.every((item) => item.channelName === 'YouTube' && !item.episodeNumber));
+}
+
+// Sem colar link: Configurações não tem bloco/campo YouTube; Home tem a
+// fileira mais abaixo e o detalhe chama a busca nativa automaticamente.
+{
+  const settings = readFileSync(new URL('../src/components/SettingsScreen.tsx', import.meta.url), 'utf8');
+  const home = readFileSync(new URL('../src/components/HomeScreen.tsx', import.meta.url), 'utf8');
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  assert.equal(settings.includes('Adicionar YouTube'), false);
+  assert.equal(settings.includes('youtubeInput'), false);
+  assert.ok(home.includes("renderRow('Filmes do YouTube'"));
+  assert.ok(app.includes('findNativeYouTubeItems('));
+  assert.ok(app.includes('fetchYouTubeHomeMovies('));
+}
