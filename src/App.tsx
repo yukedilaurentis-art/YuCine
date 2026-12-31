@@ -20,7 +20,6 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { HomeScreen, type NovelinhaGroup } from './components/HomeScreen';
 import { LibraryScreen, type LibraryTab } from './components/LibraryScreen';
 import { LoginScreen } from './components/LoginScreen';
-import { MiniPlayer } from './components/MiniPlayer';
 import { ProfileScreen } from './components/ProfileScreen';
 import { SearchScreen } from './components/SearchScreen';
 import { SettingsScreen, type SettingsPage } from './components/SettingsScreen';
@@ -213,9 +212,6 @@ function YuCineApp() {
   const [playerQueue, setPlayerQueue] = useState<VideoItem[]>([]);
   const [playerStartAt, setPlayerStartAt] = useState(0);
   const [playerExpanded, setPlayerExpanded] = useState(false);
-  const [miniPlaying, setMiniPlaying] = useState(false);
-  const [miniProgress, setMiniProgress] = useState(0);
-  const [toggleSignal, setToggleSignal] = useState(0);
 
   useEffect(() => {
     hiddenIdsRef.current = new Set((prefs.hiddenChannels || []).map((c) => c.id));
@@ -230,7 +226,7 @@ function YuCineApp() {
   useEffect(() => {
     if (!tgChannels.length && !homeTgVideos.length) return;
     const t = window.setTimeout(() => {
-      try { localStorage.setItem(HOME_SNAPSHOT_KEY, JSON.stringify({ uid: user?.uid || INITIAL_HINT?.uid, name: profileDisplayName, username: profileUsername, photo: profilePhotoUrl, tgChannels, homeTgVideos: homeTgVideos.slice(0, 160), publicSources, homePublicVideos: homePublicVideos.slice(0, 40), favorites: favorites.slice(0, 80), history: history.slice(0, 80) })); } catch { /* quota */ }
+      try { localStorage.setItem(HOME_SNAPSHOT_KEY, JSON.stringify({ uid: user?.uid || INITIAL_HINT?.uid, name: profileDisplayName, username: profileUsername, photo: profilePhotoUrl, tgChannels, homeTgVideos: homeTgVideos.slice(0, 400), publicSources, homePublicVideos: homePublicVideos.slice(0, 40), favorites: favorites.slice(0, 80), history: history.slice(0, 80) })); } catch { /* quota */ }
     }, 250);
     return () => window.clearTimeout(t);
   }, [user?.uid, tgChannels, homeTgVideos, publicSources, homePublicVideos, favorites, history, profileDisplayName, profileUsername, profilePhotoUrl]);
@@ -665,7 +661,6 @@ function YuCineApp() {
   const handleClosePlayer = () => {
     setActiveVideo(null);
     setPlayerExpanded(false);
-    setMiniPlaying(false);
   };
 
   // Toggle favorite
@@ -1117,18 +1112,6 @@ function YuCineApp() {
         />
       )}
 
-      {/* Floating MiniPlayer matching BottomNav width and frosted glass */}
-      {activeVideo && !playerExpanded && (
-        <MiniPlayer
-          video={activeVideo}
-          isPlaying={miniPlaying}
-          progressPct={miniProgress}
-          onExpand={() => setPlayerExpanded(true)}
-          onTogglePlay={() => setToggleSignal((n) => n + 1)}
-          onClose={handleClosePlayer}
-        />
-      )}
-
       {/* Floating Liquid Glass Bottom Nav */}
       <BottomNav
         activeTab={activeTab}
@@ -1152,6 +1135,7 @@ function YuCineApp() {
           startAt={playerStartAt}
           isExpanded={playerExpanded}
           onMinimize={() => setPlayerExpanded(false)}
+          onExpand={() => setPlayerExpanded(true)}
           onClose={handleClosePlayer}
           onToggleFavorite={() => void handleToggleFavorite(activeVideo)}
           onToggleListVideo={handleToggleListVideo}
@@ -1160,11 +1144,7 @@ function YuCineApp() {
           onSwitchSource={handleSwitchSource}
           onSelectVideo={(next) => void handlePlayVideo(next, playerQueue, 0, playerExpanded)}
           onProgress={(pos, dur) => void handleSaveProgress(pos, dur)}
-          onPlayStateChange={(isPlaying, pct) => {
-            setMiniPlaying(isPlaying);
-            setMiniProgress(pct);
-          }}
-          toggleSignal={toggleSignal}
+          onPlayStateChange={() => undefined}
         />
       )}
     </div>
