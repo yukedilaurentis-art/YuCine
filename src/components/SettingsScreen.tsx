@@ -83,6 +83,7 @@ interface SettingsScreenProps {
   onUpdateUsername?: (username: string) => Promise<{ ok: boolean; username?: string; error?: string }>;
   channels?: ChannelItem[];
   webSources?: WebSource[];
+  driveIndexingIds?: Set<string>;
   onAddWebSource?: (url: string) => Promise<{ ok: boolean; error?: string; count?: number }>;
   onRemoveWebSource?: (sourceId: string) => void;
   onRefreshWebSource?: (source: WebSource) => Promise<{ ok: boolean; error?: string; count?: number }>;
@@ -118,6 +119,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onUpdateUsername,
   channels = [],
   webSources = [],
+  driveIndexingIds = new Set(),
   onAddWebSource,
   onRemoveWebSource,
   onRefreshWebSource,
@@ -467,9 +469,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                       <span className="block truncate text-[15px] font-semibold text-[var(--yc-text)]">{source.title}</span>
                       <span className="block truncate text-[12.5px] yc-muted">
                         {source.host}
-                        {(source.driveLinkCount || source.driveIndex?.length)
-                          ? ` · ${source.driveLinkCount || source.driveIndex?.length} links do Drive`
-                          : ''}
+                        {` · ${source.driveLinkCount || source.driveIndex?.length || 0} links do Drive${driveIndexingIds.has(source.id) ? ' · procurando…' : ''}`}
                       </span>
                     </span>
                     <button
