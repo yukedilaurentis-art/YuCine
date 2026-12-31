@@ -14,6 +14,39 @@ export function isKnownTooShortDuration(duration?: number): boolean {
   return Number(duration) > 0 && Number(duration) < MIN_VIDEO_DURATION_SEC;
 }
 
+// Um vídeo só de 1h e tanto nunca é série de um episódio: é filme e
+// vincula como filme. Só vale quando a contagem é conhecida (um item
+// ou um episódio distinto); série com vários episódios longos continua.
+export function isSingleLongMovie(item: VideoItem): boolean {
+  if (!item || item.kindOverride === 'series') return false;
+  if (item.episodes?.length) {
+    const distinct = new Set(item.episodes.map((e) =>
+      e.episodeNumber ? `${e.seasonNumber || 1}x${e.episodeNumber}` : e.videoKey));
+    return distinct.size === 1 && item.episodes.some((e) => e.duration >= 60 * 60);
+  }
+  return Boolean(item.episodeNumber || item.seriesKey || item.folderName)
+    && item.duration >= 60 * 60;
+}
+
+export function asSingleLongMovie(item: VideoItem): VideoItem {
+  if (!isSingleLongMovie(item)) return item;
+  const only = item.episodes?.length ? item.episodes[0] : item;
+  return {
+    ...only,
+    title: item.titleIsCustom ? item.title : (item.seriesTitle && item.seriesTitle !== item.channelName ? item.seriesTitle : only.title),
+    titleIsCustom: item.titleIsCustom || only.titleIsCustom,
+    posterUrl: item.posterIsCustom ? item.posterUrl : only.posterUrl || item.posterUrl,
+    posterIsCustom: item.posterIsCustom || only.posterIsCustom,
+    year: item.year || only.year,
+    duration: only.duration || item.duration,
+    catalogKind: 'movie' as const,
+    kindOverride: item.kindOverride === 'movie' ? 'movie' as const : only.kindOverride,
+    seriesTitle: undefined, seriesKey: undefined, seasonNumber: undefined,
+    episodeNumber: undefined, episodeTitle: undefined, folderName: undefined,
+    isNovelinha: false, episodes: undefined,
+  };
+}
+
 export function longEnoughVideo(item: VideoItem): boolean {
   if (item.episodes?.length) return item.episodes.some(longEnoughVideo);
   return !isKnownTooShortDuration(item.duration);
@@ -332,7 +365,7 @@ export function groupDuplicateVideos(items: VideoItem[], preserveTooShort = fals
         duration: v.duration || primary.duration,
         sizeBytes: v.sizeBytes,
         telegramKind: v.telegramKind,
-        audioType: v.audioType,
+        audioType: v.audioType, mimeType: v.mimeType,
       });
     }
 
@@ -452,7 +485,7 @@ function dedupeEpisodes(items: VideoItem[]): VideoItem[] {
           channelName: v.channelName, channelPhotoUrl: v.channelPhotoUrl,
           posterUrl: v.posterUrl || primary.posterUrl, streamUrl: v.streamUrl,
           duration: v.duration || primary.duration, sizeBytes: v.sizeBytes,
-          telegramKind: v.telegramKind, audioType: v.audioType,
+          telegramKind: v.telegramKind, audioType: v.audioType, mimeType: v.mimeType,
         });
       }
     }
@@ -665,9 +698,9 @@ export function groupSeriesVideos(items: VideoItem[], preserveTooShort = false):
     // Nenhum episodio reconhecido fica solto como filme, mesmo se so um
     // carregou nesta lista (ingles S01E02/Season 1 Episode 2 inclusive).
     const explicitSeries = episodes.some((e) => Boolean(e.episodeNumber));
-    // Um episodio so com mais de 1h30 nao e serie: e filme (salva como
+    // Um episodio so de 1h e tanto nao e serie: e filme (salva como
     // filme), a nao ser que a pessoa tenha mudado para serie na mao.
-    const singleLongMovie = episodes.length === 1 && episodes[0].duration > 90 * 60
+    const singleLongMovie = episodes.length === 1 && episodes[0].duration >= 60 * 60
       && episodes[0].kindOverride !== 'series'
       && groupOverride(group)?.kind !== 'series';
     if (singleLongMovie || (episodes.length < 2 && !explicitSeries)) {
@@ -743,7 +776,8 @@ export function groupSeriesVideos(items: VideoItem[], preserveTooShort = false):
 // editou na mao: nome exibido vira o nome certinho achado na pesquisa da
 // capa (so o nome, ano separado embaixo); sem nome achado ainda, o nome
 // ja nasce limpo, sem arroba, hashtag, qualidade nem excesso.
-export function applyAutoArt(item: VideoItem): VideoItem {
+export function applyAutoArt(rawItem: VideoItem): VideoItem {
+  const item = asSingleLongMovie(rawItem);
   // Item do catalogo ja nasce com capa e nome certos.
   if (item.source === 'catalog') return item;
   const isSeries = item.kindOverride

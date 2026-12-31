@@ -8,6 +8,7 @@
 // que a pessoa segue), o mesmo item assiste normal, sem restrição.
 import type { MediaKind, SeriesOverride, VideoItem } from '../../shared/types';
 import { normalizeMediaKey } from './dedupe';
+import { cleanWorkTitle } from '../../shared/titleParser';
 import { cleanPtOverview, franchiseMembers, franchiseSearchTerms, looksPortuguese, normalizeTitleKey, officialPtTitle, originalTitleForPt, sameOfficialTitle, titleAliases } from '../../shared/ptTitles';
 
 export interface CatalogEpisode {
@@ -1786,7 +1787,8 @@ async function translatePt(text: string): Promise<string> {
 export async function enrichCatalogItem(item: VideoItem): Promise<VideoItem> {
   const usableTrailer = item.trailerUrl && !item.trailerUrl.includes('dailymotion.com') ? item.trailerUrl : undefined;
   const kind = item.catalogKind || 'movie';
-  const baseTerms = [item.title, item.rawTitle, item.posterSearchTitle].filter(Boolean) as string[];
+  const baseTerms = [item.title, item.rawTitle, item.posterSearchTitle, item.folderName]
+    .map((term) => cleanWorkTitle(term || '')).filter(Boolean) as string[];
   const terms = [...new Set(baseTerms.flatMap((term) => titleAliases(term)))];
   const [foundLists, wikiPtLists, wikiEnLists, wikidataLists, defaultTrailer] = await Promise.all([
     Promise.all(terms.map((term) => searchItunesCatalog(term, kind, 25))),
@@ -1812,7 +1814,7 @@ export async function enrichCatalogItem(item: VideoItem): Promise<VideoItem> {
   // conhecido). Nunca tradução literal do nome.
   const ptTitle = item.titleIsCustom
     ? item.title
-    : officialPtTitle(wikiPtMatch?.title || match?.title || item.title);
+    : officialPtTitle(cleanWorkTitle(wikiPtMatch?.title || match?.title || item.title) || item.title);
   const original = item.rawTitle || item.posterSearchTitle || originalTitleForPt(ptTitle) || item.title;
   const overviewCandidates = [wikiPtMatch?.overview, match?.overview, item.overview, wiki?.overview]
     .filter(Boolean) as string[];
@@ -1829,7 +1831,12 @@ export async function enrichCatalogItem(item: VideoItem): Promise<VideoItem> {
     genre: item.genre || match?.genre,
     duration: item.duration || match?.duration || 0,
     year: item.year || match?.year || wiki?.year || '',
-    posterUrl: item.posterIsCustom ? item.posterUrl : item.posterUrl || match?.posterUrl || wiki?.posterUrl || '',
+    // Capa oficial do catálogo vence miniatura do Drive/Telegram;
+    // capa manual continua mandando.
+    posterUrl: item.posterIsCustom ? item.posterUrl
+      : match?.posterUrl || wiki?.posterUrl
+      || (item.posterUrl && !item.posterUrl.startsWith('/api/') ? item.posterUrl : '')
+      || item.posterUrl || '',
   });
 }
 

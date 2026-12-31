@@ -37,7 +37,8 @@ import firebaseConfig from '../../firebase-applet-config.json';
 import { DEFAULT_TELEGRAM_SOURCES } from '../../shared/types';
 import { episodeDisplayTitle } from '../../shared/displayTitle';
 import { cleanPtOverview, officialPtTitle } from '../../shared/ptTitles';
-import { isRealSourceWork } from '../../shared/workFilter';
+import { isRealSourceWork, isWorkTitle } from '../../shared/workFilter';
+import { cleanWorkTitle, parseCleanMediaTitle } from '../../shared/titleParser';
 import type {
   TelegramSourcePrefs,
   ThemeMode,
@@ -327,6 +328,14 @@ function localTelegramSourcePrefs(): TelegramSourcePrefs | null {
 
 // Fontes por URL salvas na conta/aparelho: só o necessário para vincular
 // ao catálogo e reproduzir. Limites evitam estourar o documento do perfil.
+function cleanSavedTitle(raw: string, fallbackRaw = ''): string {
+  const clean = cleanWorkTitle(raw);
+  if (clean && isWorkTitle(clean)) return officialPtTitle(clean);
+  const fallback = cleanWorkTitle(fallbackRaw);
+  if (fallback && isWorkTitle(fallback)) return officialPtTitle(fallback);
+  return clean && !/^(19|20)\d{2}$/.test(clean) ? 'Filme' : clean || 'Filme';
+}
+
 export function normalizeWebSources(raw: unknown): WebSource[] {
   if (!Array.isArray(raw)) return [];
   const out: WebSource[] = [];
@@ -356,7 +365,7 @@ export function normalizeWebSources(raw: unknown): WebSource[] {
         items.push({
           videoKey,
           source: item.source === 'drive' ? 'drive' : 'website',
-          title: titleIsCustom ? itemTitle : officialPtTitle(itemTitle),
+          title: titleIsCustom ? itemTitle : cleanSavedTitle(itemTitle, String(item.rawTitle || item.folderName || '')),
           titleIsCustom: titleIsCustom || undefined,
           documentLink: item.documentLink === true || undefined,
           posterIsCustom: item.posterIsCustom === true || undefined,
@@ -368,15 +377,15 @@ export function normalizeWebSources(raw: unknown): WebSource[] {
           streamUrl,
           duration: clamp(Math.round(Number(item.duration || 0)), 0, 86400),
           sizeBytes: clamp(Math.round(Number(item.sizeBytes || 0)), 0, 100000000000),
-          year: String(item.year || '').slice(0, 12),
+          year: String(item.year || parseCleanMediaTitle(itemTitle, String(item.rawTitle || '')).year || '').slice(0, 12),
           date: clamp(Math.round(Number(item.date || 0)), 0, 4102444800) || undefined,
           mimeType: String(item.mimeType || '').slice(0, 80) || undefined,
-          seriesTitle: String(item.seriesTitle || '').trim() ? (titleIsCustom ? String(item.seriesTitle).slice(0, 200) : officialPtTitle(String(item.seriesTitle).slice(0, 200))) : undefined,
+          seriesTitle: String(item.seriesTitle || '').trim() ? (titleIsCustom ? String(item.seriesTitle).slice(0, 200) : cleanSavedTitle(String(item.seriesTitle).slice(0, 200), String(item.folderName || item.rawTitle || ''))) : undefined,
           seriesKey: String(item.seriesKey || '').slice(0, 140) || undefined,
           seasonNumber: clamp(Math.round(Number(item.seasonNumber || 0)), 0, 1000) || undefined,
           episodeNumber: clamp(Math.round(Number(item.episodeNumber || 0)), 0, 100000) || undefined,
           folderName: String(item.folderName || '').slice(0, 200) || undefined,
-          posterSearchTitle: String(item.posterSearchTitle || itemTitle).slice(0, 200),
+          posterSearchTitle: cleanWorkTitle(String(item.posterSearchTitle || itemTitle).slice(0, 200)) || undefined,
           genre: String(item.genre || '').slice(0, 80) || undefined,
         });
       }
@@ -879,7 +888,7 @@ function deserializeSavedEpisode(raw: unknown, parent?: Record<string, unknown>)
   return {
     videoKey,
     source: normalizeVideoSource(data.source),
-    title: data.titleIsCustom === true ? (cleanText(data.title, 200) || 'Vídeo') : officialPtTitle(cleanText(data.title, 200) || 'Vídeo'),
+    title: data.titleIsCustom === true ? (cleanText(data.title, 200) || 'Vídeo') : cleanSavedTitle(cleanText(data.title, 200) || 'Vídeo', cleanText(data.rawTitle, 300) || cleanText(data.folderName, 200)),
     rawTitle: cleanText(data.rawTitle, 300) || undefined,
     channelId: cleanText(data.channelId, 80),
     channelName: cleanText(data.channelName, 120),
@@ -894,14 +903,14 @@ function deserializeSavedEpisode(raw: unknown, parent?: Record<string, unknown>)
     messageId: cleanOptionalNumber(data.messageId, 0, 1000000000),
     telegramKind: telegramKind === 'channel' || telegramKind === 'group' || telegramKind === 'saved' ? telegramKind : undefined,
     audioType: audioType === 'Dublado' || audioType === 'Legendado' ? audioType : undefined,
-    seriesTitle: cleanText(data.seriesTitle, 200) ? (data.titleIsCustom === true ? cleanText(data.seriesTitle, 200) : officialPtTitle(cleanText(data.seriesTitle, 200))) : undefined,
+    seriesTitle: cleanText(data.seriesTitle, 200) ? (data.titleIsCustom === true ? cleanText(data.seriesTitle, 200) : cleanSavedTitle(cleanText(data.seriesTitle, 200), cleanText(data.folderName, 200) || cleanText(data.rawTitle, 300))) : undefined,
     seriesKey: cleanText(data.seriesKey, 140) || undefined,
     seasonNumber: cleanOptionalNumber(data.seasonNumber, 1, 1000),
     episodeNumber: cleanOptionalNumber(data.episodeNumber, 1, 100000),
     episodeTitle: cleanText(data.episodeTitle, 200) || undefined,
     folderName: cleanText(data.folderName, 200) || undefined,
     posterIsCustom: data.posterIsCustom === true || (!posterUrl && parent?.posterIsCustom === true),
-    posterSearchTitle: cleanText(data.posterSearchTitle, 200) || undefined,
+    posterSearchTitle: cleanWorkTitle(cleanText(data.posterSearchTitle, 200)) || undefined,
     catalogKind: data.catalogKind === 'movie' || data.catalogKind === 'series' ? data.catalogKind : undefined,
     catalogOnly: data.catalogOnly === true || undefined,
     trailerUrl: safeUrl(cleanText(data.trailerUrl, 1000)) || undefined,

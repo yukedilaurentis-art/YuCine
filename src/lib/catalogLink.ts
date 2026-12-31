@@ -13,10 +13,13 @@
 import { cleanSeriesName, parseCleanMediaTitle, parseEpisodeMetadata } from '../../shared/titleParser';
 import type { MediaKind, SeriesOverride, VideoItem } from '../../shared/types';
 import { cleanPtOverview, officialPtTitle, titleAliases } from '../../shared/ptTitles';
-import { getAllSeriesOverrides, normalizeMediaKey, parseManualEpisodeTitle, seriesBaseTitle } from './dedupe';
+import { asSingleLongMovie, getAllSeriesOverrides, isSingleLongMovie, normalizeMediaKey, parseManualEpisodeTitle, seriesBaseTitle } from './dedupe';
+import { cleanWorkTitle } from '../../shared/titleParser';
 
 export function mediaKindOf(item: VideoItem): MediaKind {
   if (item.kindOverride) return item.kindOverride;
+  // Um vídeo só de 1h e tanto é filme, mesmo vindo de pasta/episódio.
+  if (item.source !== 'catalog' && isSingleLongMovie(item)) return 'movie';
   if (item.catalogKind) return item.catalogKind;
   if (item.episodes?.length || item.episodeNumber || item.seriesKey || item.isNovelinha) return 'series';
   return 'movie';
@@ -352,7 +355,7 @@ function alternativeOf(item: VideoItem, primary: VideoItem) {
     duration: item.duration || primary.duration,
     sizeBytes: item.sizeBytes,
     telegramKind: item.telegramKind,
-    audioType: item.audioType,
+    audioType: item.audioType, mimeType: item.mimeType,
   };
 }
 
@@ -360,7 +363,7 @@ function alternativeOf(item: VideoItem, primary: VideoItem) {
 // viram uma fonte so dentro do card: episodios juntados e ordenados,
 // copias do mesmo episodio como alternativas no player.
 export function mergeSourceCards(sources: VideoItem[]): VideoItem | null {
-  const list = sources.filter(Boolean);
+  const list = sources.filter(Boolean).map(asSingleLongMovie);
   if (!list.length) return null;
   if (list.length === 1) return list[0];
   const kind = list.some((item) => mediaKindOf(item) === 'series') ? 'series' : 'movie';
@@ -503,15 +506,18 @@ export function linkCatalogCard(catalog: VideoItem, sources: VideoItem[], overri
     || (merged.kindOverride && merged.kindOverride !== withOverrides.catalogKind ? merged.kindOverride : undefined)
     || withOverrides.catalogKind
     || mediaKindOf(merged);
-  const title = withOverrides.titleIsCustom
+  const rawTitle = withOverrides.titleIsCustom
     ? withOverrides.title
     : merged.titleIsCustom
       ? merged.title
       : withOverrides.titleLanguage === 'pt'
-        ? officialPtTitle(withOverrides.title)
+        ? withOverrides.title
         : merged.titleLanguage === 'pt'
-          ? officialPtTitle(merged.title)
-          : officialPtTitle(withOverrides.title);
+          ? merged.title
+          : withOverrides.title;
+  const title = (withOverrides.titleIsCustom || merged.titleIsCustom)
+    ? rawTitle
+    : officialPtTitle(cleanWorkTitle(rawTitle) || rawTitle);
   const posterUrl = withOverrides.posterIsCustom
     ? withOverrides.posterUrl
     : merged.posterIsCustom
@@ -561,12 +567,13 @@ export function linkCatalogCard(catalog: VideoItem, sources: VideoItem[], overri
 
 // Obra que so existe na fonte tambem vira card da biblioteca: mesmo
 // formato, com a fonte dentro para assistir. Nada fica solto no Telegram.
-export function wrapSourceAsCatalog(source: VideoItem, overrides: SeriesOverride[] = getAllSeriesOverrides()): VideoItem {
+export function wrapSourceAsCatalog(rawSource: VideoItem, overrides: SeriesOverride[] = getAllSeriesOverrides()): VideoItem {
+  const source = asSingleLongMovie(rawSource);
   const kind = mediaKindOf(source);
   const rawDisplayTitle = source.seriesTitle && source.seriesTitle !== source.channelName
     ? source.seriesTitle
     : source.title;
-  const title = source.titleIsCustom ? rawDisplayTitle : officialPtTitle(rawDisplayTitle);
+  const title = source.titleIsCustom ? rawDisplayTitle : officialPtTitle(cleanWorkTitle(rawDisplayTitle) || rawDisplayTitle);
   const catalogKey = canonicalCatalogKey({ ...source, title });
   const wrapped: VideoItem = {
     ...source,

@@ -327,6 +327,7 @@ export function cancelPrefetchVideoStart(streamUrl?: string) {
   }
   const directUrl = streamUrl
     .replace('/api/telegram/transcode/', '/api/telegram/stream/')
+    .replace('/api/drive/transcode/', '/api/drive/stream/')
     .replace('/api/web-source/transcode', '/api/web-source/stream');
   let wanted = directUrl.split('?')[0];
   try {
@@ -346,6 +347,7 @@ export function prefetchVideoStart(streamUrl?: string) {
   // (cache de cabeça do servidor), sem subir ffmpeg à toa.
   const directUrl = streamUrl
     .replace('/api/telegram/transcode/', '/api/telegram/stream/')
+    .replace('/api/drive/transcode/', '/api/drive/stream/')
     .replace('/api/web-source/transcode', '/api/web-source/stream');
   if (!(directUrl.includes('/api/telegram/stream/') || directUrl.includes('/api/drive/stream/') || directUrl.includes('/api/web-source/stream'))) return;
   streamUrl = directUrl;
