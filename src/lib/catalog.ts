@@ -19,8 +19,8 @@ export interface CatalogEpisode {
   summary?: string;
 }
 
-const HOME_CACHE_KEY = 'yucine-catalogo-home-v4';
-const HOME_CACHE_MS = 3 * 60 * 60 * 1000;
+const HOME_CACHE_KEY = 'yucine-catalogo-home-v5';
+const HOME_CACHE_MS = 60 * 60 * 1000;
 
 async function fetchJson(url: string, timeoutMs = 6000, outerSignal?: AbortSignal): Promise<unknown> {
   const ctrl = new AbortController();
@@ -179,6 +179,14 @@ export interface CatalogHome {
   movies: VideoItem[];
   series: VideoItem[];
   genres: CatalogGenreRow[];
+  highlights?: VideoItem[];
+  nowPlaying?: VideoItem[];
+  upcoming?: VideoItem[];
+  trendingMovies?: VideoItem[];
+  trendingSeries?: VideoItem[];
+  popularMovies?: VideoItem[];
+  popularSeries?: VideoItem[];
+  newEpisodes?: VideoItem[];
 }
 
 // Fileiras de genero da Home, rolando para baixo: terror, suspense,
@@ -410,6 +418,207 @@ async function fetchTvMazeGenreShows(): Promise<VideoItem[]> {
     .filter((item): item is VideoItem => Boolean(item)));
 }
 
+interface TmdbEntry {
+  id?: number;
+  title?: string;
+  name?: string;
+  original_title?: string;
+  original_name?: string;
+  original_language?: string;
+  overview?: string;
+  poster_path?: string;
+  backdrop_path?: string;
+  release_date?: string;
+  first_air_date?: string;
+  genre_ids?: number[];
+  popularity?: number;
+  vote_average?: number;
+  vote_count?: number;
+}
+
+const TMDB_GENRES: Record<number, string> = {
+  28: 'Ação', 12: 'Aventura', 16: 'Animação', 35: 'Comédia', 80: 'Crime',
+  99: 'Documentário', 18: 'Drama', 10751: 'Família', 14: 'Fantasia',
+  36: 'História', 27: 'Terror', 10402: 'Musical', 9648: 'Mistério',
+  10749: 'Romance', 878: 'Ficção científica', 10770: 'Cinema TV',
+  53: 'Suspense', 10752: 'Guerra', 37: 'Faroeste', 10759: 'Ação e aventura',
+  10762: 'Infantil', 10763: 'Notícias', 10764: 'Reality', 10765: 'Ficção e fantasia',
+  10766: 'Novela', 10767: 'Talk show', 10768: 'Guerra e política',
+};
+
+const TITLE_PT: Array<[RegExp, string]> = [
+  [/^Avengers:\s*/i, 'Vingadores: '],
+  [/^Dune:\s*Part Three$/i, 'Duna: Parte Três'],
+  [/^Dune:\s*Part Two$/i, 'Duna: Parte Dois'],
+  [/^Spider-Man:\s*/i, 'Homem-Aranha: '],
+  [/^The Hunger Games:\s*/i, 'Jogos Vorazes: '],
+  [/^Inside Out\s*/i, 'Divertida Mente '],
+  [/^Deadpool & Wolverine$/i, 'Deadpool & Wolverine'],
+  [/^The Batman$/i, 'The Batman'],
+  [/^Wednesday$/i, 'Wandinha'],
+  [/^Stranger Things$/i, 'Stranger Things'],
+  [/^The Last of Us$/i, 'The Last of Us'],
+  [/^House of the Dragon$/i, 'A Casa do Dragão'],
+  [/^The Lord of the Rings:\s*/i, 'O Senhor dos Anéis: '],
+  [/^The Hobbit:\s*/i, 'O Hobbit: '],
+  [/^Harry Potter and the /i, 'Harry Potter e '],
+  [/^Fantastic Beasts:\s*/i, 'Animais Fantásticos: '],
+  [/^Guardians of the Galaxy/i, 'Guardiões da Galáxia'],
+  [/^Black Panther:\s*/i, 'Pantera Negra: '],
+  [/^Doctor Strange/i, 'Doutor Estranho'],
+  [/^Captain America:\s*/i, 'Capitão América: '],
+  [/^Iron Man/i, 'Homem de Ferro'],
+  [/^Thor:\s*/i, 'Thor: '],
+  [/^The Flash$/i, 'The Flash'],
+  [/^Aquaman/i, 'Aquaman'],
+  [/^Wonder Woman/i, 'Mulher-Maravilha'],
+  [/^Justice League/i, 'Liga da Justiça'],
+  [/^The Super Mario Bros\. Movie$/i, 'Super Mario Bros. O Filme'],
+  [/^The Wild Robot$/i, 'Robô Selvagem'],
+  [/^How to Train Your Dragon/i, 'Como Treinar o Seu Dragão'],
+  [/^Kung Fu Panda/i, 'Kung Fu Panda'],
+  [/^Despicable Me/i, 'Meu Malvado Favorito'],
+  [/^Minions/i, 'Minions'],
+  [/^Sonic the Hedgehog/i, 'Sonic'],
+  [/^Transformers:\s*/i, 'Transformers: '],
+  [/^Fast & Furious/i, 'Velozes e Furiosos'],
+  [/^Mission: Impossible/i, 'Missão: Impossível'],
+  [/^John Wick/i, 'John Wick'],
+  [/^The Conjuring/i, 'Invocação do Mal'],
+  [/^A Quiet Place/i, 'Um Lugar Silencioso'],
+  [/^It$/i, 'It: A Coisa'],
+  [/^The Nun/i, 'A Freira'],
+  [/^Annabelle/i, 'Annabelle'],
+  [/^Five Nights at Freddy's/i, "Five Nights at Freddy's"],
+  [/^Wonka$/i, 'Wonka'],
+  [/^Barbie$/i, 'Barbie'],
+  [/^Oppenheimer$/i, 'Oppenheimer'],
+  [/^Avatar:\s*/i, 'Avatar: '],
+  [/^The Way of Water$/i, 'O Caminho da Água'],
+  [/^Fire and Ash$/i, 'Fogo e Cinzas'],
+  [/^Gladiator II$/i, 'Gladiador II'],
+  [/^Kingdom of the Planet of the Apes$/i, 'Planeta dos Macacos: O Reinado'],
+  [/^Godzilla x Kong:\s*/i, 'Godzilla e Kong: '],
+  [/^Civil War$/i, 'Guerra Civil'],
+  [/^Furiosa:\s*A Mad Max Saga$/i, 'Furiosa: Uma Saga Mad Max'],
+  [/^Alien:\s*Romulus$/i, 'Alien: Romulus'],
+  [/^Beetlejuice Beetlejuice$/i, 'Os Fantasmas Ainda se Divertem'],
+  [/^Joker:\s*/i, 'Coringa: '],
+  [/^Venom:\s*/i, 'Venom: '],
+  [/^Moana 2$/i, 'Moana 2'],
+  [/^Mufasa:\s*The Lion King$/i, 'Mufasa: O Rei Leão'],
+  [/^Wicked$/i, 'Wicked'],
+  [/^Squid Game$/i, 'Round 6'],
+  [/^Money Heist$/i, 'La Casa de Papel'],
+  [/^The Witcher$/i, 'The Witcher'],
+  [/^Lupin$/i, 'Lupin'],
+  [/^Dark$/i, 'Dark'],
+  [/^All of Us Are Dead$/i, 'All of Us Are Dead'],
+];
+
+function titlePt(title: string): string {
+  let out = title.trim();
+  for (const [pattern, replacement] of TITLE_PT) {
+    if (pattern.test(out)) { out = out.replace(pattern, replacement); break; }
+  }
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+function tmdbItem(entry: TmdbEntry, kind: MediaKind, listBonus = 0): VideoItem | null {
+  const rawTitle = entry.title || entry.name || '';
+  if (!rawTitle || !entry.poster_path) return null;
+  const dateText = entry.release_date || entry.first_air_date || '';
+  const popularity = Math.round(Math.log10(1 + (entry.popularity || 0)) * 55 + Math.min(45, (entry.vote_count || 0) / 250) + listBonus);
+  return catalogItem({
+    videoKey: `catalog_${kind}_tmdb_${entry.id || normalizeMediaKey(rawTitle, yearOf(dateText))}`,
+    title: titlePt(rawTitle),
+    rawTitle,
+    posterSearchTitle: rawTitle,
+    catalogKind: kind,
+    posterUrl: `https://image.tmdb.org/t/p/w500${entry.poster_path}`,
+    backdropUrl: entry.backdrop_path ? `https://image.tmdb.org/t/p/w1280${entry.backdrop_path}` : undefined,
+    year: yearOf(dateText),
+    date: dateText ? Math.floor(Date.parse(dateText) / 1000) : undefined,
+    genre: (entry.genre_ids || []).map((id) => TMDB_GENRES[id]).filter(Boolean).slice(0, 3).join(' · ') || undefined,
+    overview: entry.overview?.slice(0, 600),
+    rating: entry.vote_average || undefined,
+    popularity,
+  });
+}
+
+function qualityTmdb(entries: TmdbEntry[] | undefined, kind: MediaKind, bonus = 0): VideoItem[] {
+  return (entries || [])
+    .filter((entry) => {
+      if (!entry.poster_path || !(entry.title || entry.name)) return false;
+      const pop = entry.popularity || 0;
+      const votes = entry.vote_count || 0;
+      const lang = entry.original_language || '';
+      // Série obscura de outro país não vira destaque só por estar no ar.
+      if (kind === 'series' && !['en', 'pt', 'es', 'ko', 'ja'].includes(lang) && pop < 180) return false;
+      return pop >= 18 || votes >= 120;
+    })
+    .map((entry, index) => tmdbItem(entry, kind, bonus + Math.max(0, 30 - index)))
+    .filter((item): item is VideoItem => Boolean(item));
+}
+
+interface TmdbLists {
+  highlights: VideoItem[];
+  nowPlaying: VideoItem[];
+  upcoming: VideoItem[];
+  trendingMovies: VideoItem[];
+  trendingSeries: VideoItem[];
+  popularMovies: VideoItem[];
+  popularSeries: VideoItem[];
+  newEpisodes: VideoItem[];
+  topMovies: VideoItem[];
+  topSeries: VideoItem[];
+}
+
+// Listas atuais do momento, atualizadas diariamente, com capa oficial e
+// arte larga. Se essa fonte cair, o catálogo antigo continua de reserva.
+async function fetchTmdbLists(): Promise<TmdbLists | null> {
+  const data = await fetchJson(
+    'https://raw.githubusercontent.com/thesubtleties/sbtlTV-tmdb-cache/main/data/tmdb-cache.json',
+    12000
+  ) as { movies?: Record<string, TmdbEntry[]>; tv?: Record<string, TmdbEntry[]> } | null;
+  if (!data?.movies || !data?.tv) return null;
+  const trendingMovies = dedupeCatalog([
+    ...qualityTmdb(data.movies.trending_day, 'movie', 45),
+    ...qualityTmdb(data.movies.trending_week, 'movie', 35),
+  ]);
+  const trendingSeries = dedupeCatalog([
+    ...qualityTmdb(data.tv.trending_day, 'series', 45),
+    ...qualityTmdb(data.tv.trending_week, 'series', 35),
+  ]);
+  const nowPlaying = qualityTmdb(data.movies.now_playing, 'movie', 40);
+  const upcoming = qualityTmdb(data.movies.upcoming, 'movie', 38)
+    .sort((a, b) => (a.date || 0) - (b.date || 0));
+  const popularMovies = qualityTmdb(data.movies.popular, 'movie', 30);
+  const popularSeries = qualityTmdb(data.tv.popular, 'series', 30);
+  const newEpisodes = dedupeCatalog([
+    ...qualityTmdb(data.tv.on_the_air, 'series', 32),
+    ...qualityTmdb(data.tv.airing_today, 'series', 28),
+  ]);
+  const highlights = dedupeCatalog([
+    ...trendingMovies.slice(0, 8),
+    ...trendingSeries.slice(0, 5),
+    ...nowPlaying.slice(0, 8),
+    ...upcoming.slice(0, 8),
+  ]).filter((item) => item.backdropUrl).slice(0, 12);
+  return {
+    highlights,
+    nowPlaying,
+    upcoming,
+    trendingMovies,
+    trendingSeries,
+    popularMovies,
+    popularSeries,
+    newEpisodes,
+    topMovies: qualityTmdb(data.movies.top_rated, 'movie', 18),
+    topSeries: qualityTmdb(data.tv.top_rated, 'series', 18),
+  };
+}
+
 // Catálogo da Home: guardado no aparelho por 3 horas, abre na hora e
 // nao fica mostrando lancamento velho como se fosse novo.
 export async function fetchCatalogHome(): Promise<CatalogHome> {
@@ -426,10 +635,19 @@ export async function fetchCatalogHome(): Promise<CatalogHome> {
           ...row,
           items: row.items.map(applyCatalogOverride),
         })),
+        highlights: (raw.data.highlights || raw.data.releases).map(applyCatalogOverride),
+        nowPlaying: (raw.data.nowPlaying || []).map(applyCatalogOverride),
+        upcoming: (raw.data.upcoming || []).map(applyCatalogOverride),
+        trendingMovies: (raw.data.trendingMovies || []).map(applyCatalogOverride),
+        trendingSeries: (raw.data.trendingSeries || []).map(applyCatalogOverride),
+        popularMovies: (raw.data.popularMovies || raw.data.movies).map(applyCatalogOverride),
+        popularSeries: (raw.data.popularSeries || raw.data.series).map(applyCatalogOverride),
+        newEpisodes: (raw.data.newEpisodes || []).map(applyCatalogOverride),
       };
     }
   } catch { /* sem cache */ }
-  const [wikidata, appleMovies, appleSeries, tvMazeSeries, onAir, wikidataGenres, tvMazeGenreSeries] = await Promise.all([
+  const [tmdb, wikidata, appleMovies, appleSeries, tvMazeSeries, onAir, wikidataGenres, tvMazeGenreSeries] = await Promise.all([
+    fetchTmdbLists(),
     fetchWikidataReleases(),
     fetchAppleChart('movie'),
     fetchAppleChart('series'),
@@ -444,17 +662,21 @@ export async function fetchCatalogHome(): Promise<CatalogHome> {
   // Filmes e Series tambem bebem das fileiras de genero: a fileira
   // Filmes nao fica vazia depois que as de cima pegam os titulos.
   const movies = dedupeCatalog([
+    ...(tmdb?.popularMovies || []), ...(tmdb?.trendingMovies || []),
+    ...(tmdb?.nowPlaying || []), ...(tmdb?.upcoming || []), ...(tmdb?.topMovies || []),
     ...wikiMovies, ...appleMovies,
     ...genreWikiItems.filter((item) => item.catalogKind === 'movie'),
   ]);
   const series = dedupeCatalog([
+    ...(tmdb?.popularSeries || []), ...(tmdb?.trendingSeries || []),
+    ...(tmdb?.newEpisodes || []), ...(tmdb?.topSeries || []),
     ...wikiSeries, ...onAir, ...appleSeries, ...tvMazeSeries, ...tvMazeGenreSeries,
     ...genreWikiItems.filter((item) => item.catalogKind === 'series'),
   ]);
   // Uma fileira por genero, rolando para baixo na Home. Popular do
   // catalogo (Apple/lancamento) primeiro, depois o genero do Wikidata
   // com as series do TVmaze espalhadas no meio.
-  const popularPool = dedupeCatalog([...appleMovies, ...appleSeries, ...onAir, ...wikiMovies, ...wikiSeries]);
+  const popularPool = dedupeCatalog([...(tmdb?.trendingMovies || []), ...(tmdb?.trendingSeries || []), ...(tmdb?.popularMovies || []), ...(tmdb?.popularSeries || []), ...appleMovies, ...appleSeries, ...onAir, ...wikiMovies, ...wikiSeries]);
   const genres: CatalogGenreRow[] = CATALOG_GENRE_DEFS.map((def) => {
     const popular = popularPool.filter((item) => genreMatches(item, def.id));
     const wiki = wikidataGenres.get(def.id) || [];
@@ -483,9 +705,9 @@ export async function fetchCatalogHome(): Promise<CatalogHome> {
       ? 900 - days * 3 + popularity
       : 1000 + days * 1.6 + popularity * 2;
   };
-  const releasePool = dedupeCatalog([...movies, ...series])
+  const releasePool = dedupeCatalog([...(tmdb?.highlights || []), ...(tmdb?.nowPlaying || []), ...(tmdb?.upcoming || []), ...(tmdb?.trendingMovies || []), ...(tmdb?.trendingSeries || []), ...movies, ...series])
     .filter((item) => item.posterUrl && item.date
-      && item.date >= nowSec - 548 * 86400 && item.date <= nowSec + 180 * 86400
+      && item.date >= nowSec - 548 * 86400 && item.date <= nowSec + 365 * 86400
       // Popular de verdade: sitelinks/gráfico/nota. Sem popularidade
       // conhecida não entra disfarçado de lançamento.
       && (item.popularity || 0) >= 15);
@@ -495,11 +717,25 @@ export async function fetchCatalogHome(): Promise<CatalogHome> {
   // Novidades: o que saiu há pouco (ou estreia já já) e está bombando,
   // nunca vídeo aleatório da fonte da pessoa.
   const news = releasePool
-    .filter((item) => item.date && item.date >= nowSec - 210 * 86400 && item.date <= nowSec + 45 * 86400)
+    .filter((item) => item.date && item.date >= nowSec - 365 * 86400 && item.date <= nowSec + 120 * 86400)
     .sort((a, b) => ((b.popularity || 0) * 3 - Math.abs(nowSec - (b.date || nowSec)) / 86400)
       - ((a.popularity || 0) * 3 - Math.abs(nowSec - (a.date || nowSec)) / 86400))
     .slice(0, 40);
-  const data: CatalogHome = { releases, news: news.length ? news : releases, movies, series, genres };
+  const data: CatalogHome = {
+    releases: tmdb?.highlights?.length ? dedupeCatalog([...tmdb.highlights, ...releases]).slice(0, 60) : releases,
+    news: news.length >= 12 ? news : dedupeCatalog([...news, ...(tmdb?.trendingMovies || []), ...(tmdb?.trendingSeries || []), ...releases]).slice(0, 60),
+    movies,
+    series,
+    genres,
+    highlights: tmdb?.highlights || releases.slice(0, 12),
+    nowPlaying: tmdb?.nowPlaying || [],
+    upcoming: tmdb?.upcoming || [],
+    trendingMovies: tmdb?.trendingMovies || [],
+    trendingSeries: tmdb?.trendingSeries || [],
+    popularMovies: tmdb?.popularMovies || movies,
+    popularSeries: tmdb?.popularSeries || series,
+    newEpisodes: tmdb?.newEpisodes || onAir,
+  };
   if (releases.length || genres.length) {
     try { localStorage.setItem(HOME_CACHE_KEY, JSON.stringify({ at: Date.now(), data })); } catch { /* ignore */ }
   }
