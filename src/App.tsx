@@ -2482,6 +2482,7 @@ function YuCineApp() {
           history={visibleHistory}
           onBack={() => setOpenCatalog(null)}
           onWatch={(video, queue, startAt) => void handlePlayVideo(video, queue, startAt, true, 'watch')}
+          onPlayTrailer={(video) => { setPlayerQueue([]); setPlayerStartAt(0); setActiveVideo(video); setPlayerExpanded(true); }}
           onSearchSource={() => void handlePlayVideo(openCatalog, undefined, undefined, true, 'search')}
           onOpenWork={(video, queue) => void handlePlayVideo(video, queue)}
           onEditEpisode={(item) => setEditingItem(item)}
