@@ -72,7 +72,7 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
 
   // Serie do canal vira um card so, com os episodios dentro.
   const groupedVideos = useMemo(
-    () => groupDuplicateVideos(videos.filter((v) => !(v.duration > 0 && v.duration < 60))),
+    () => groupDuplicateVideos(videos),
     [videos, seriesOverrides]
   );
 

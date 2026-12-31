@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import type { UserWatchList, VideoItem, VideoSourceOption } from '../../shared/types';
 import { formatDuration } from '../lib/format';
-import { episodeLabel } from '../lib/dedupe';
+import { episodeLabel, isKnownTooShortDuration, withoutTooShortVideos } from '../lib/dedupe';
 import { VideoPoster } from './VideoPoster';
 import { EpisodeEditButton } from './EpisodeEdit';
 import { prefetchVideoStart, refreshMediaToken, withFreshMediaToken } from '../lib/api';
@@ -196,15 +196,16 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     return `${upgraded}${sep}start=${Math.floor(transcodeOffsetSec)}`;
   }, [rawBaseSrc, useTranscodeMode, transcodeOffsetSec]);
 
-  const currentQueueIdx = queue.findIndex((v) => v.videoKey === video.videoKey);
+  const visibleQueue = withoutTooShortVideos(queue.flatMap((v) => (v.episodes?.length ? v.episodes : [v])));
+  const currentQueueIdx = visibleQueue.findIndex((v) => v.videoKey === video.videoKey);
   const isSeriesQueue = Boolean(video.seriesKey && video.episodeNumber)
-    && queue.some((v) => v.seriesKey === video.seriesKey && v.videoKey !== video.videoKey);
+    && visibleQueue.some((v) => v.seriesKey === video.seriesKey && v.videoKey !== video.videoKey);
   const related = isSeriesQueue
-    ? queue.slice(currentQueueIdx + 1).filter((v) => v.seriesKey === video.seriesKey)
+    ? visibleQueue.slice(currentQueueIdx + 1).filter((v) => v.seriesKey === video.seriesKey)
     : currentQueueIdx >= 0
-      ? [...queue.slice(currentQueueIdx + 1), ...queue.slice(0, currentQueueIdx)].slice(0, 20)
-      : queue.filter((v) => v.videoKey !== video.videoKey).slice(0, 20);
-  const alternatives = video.alternatives || [];
+      ? [...visibleQueue.slice(currentQueueIdx + 1), ...visibleQueue.slice(0, currentQueueIdx)].slice(0, 20)
+      : visibleQueue.filter((v) => v.videoKey !== video.videoKey).slice(0, 20);
+  const alternatives = (video.alternatives || []).filter((alt) => !isKnownTooShortDuration(alt.duration));
   const otherSources = alternatives.filter((alt) => alt.videoKey !== video.videoKey);
   const inAnyList = lists.some((l) => l.items.some((it) => it.videoKey === video.videoKey));
 

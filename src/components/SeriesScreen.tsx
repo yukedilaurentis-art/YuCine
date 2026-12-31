@@ -1,7 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { Check, ChevronLeft, Heart, ImagePlus, ListPlus, Pencil, Play, Trash2 } from 'lucide-react';
 import type { UserWatchList, VideoItem, WatchProgress } from '../../shared/types';
-import { episodeLabel } from '../lib/dedupe';
+import { episodeLabel, withoutTooShortVideos } from '../lib/dedupe';
 import { formatDuration } from '../lib/format';
 import { VideoPoster } from './VideoPoster';
 import { EpisodeEditButton } from './EpisodeEdit';
@@ -27,7 +27,7 @@ export const SeriesScreen: React.FC<SeriesScreenProps> = ({ series, history, onB
   const [posterLink, setPosterLink] = useState('');
   const [saving, setSaving] = useState(false);
   const [editError, setEditError] = useState('');
-  const [seasonFilter, setSeasonFilter] = useState<number | 'all'>('all');
+  const [seasonFilter, setSeasonFilter] = useState<number | null>(null);
   const [listOpen, setListOpen] = useState(false);
   const [newListName, setNewListName] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
@@ -114,12 +114,12 @@ export const SeriesScreen: React.FC<SeriesScreenProps> = ({ series, history, onB
       setSaving(false);
     }
   };
-  const episodes = series.episodes || [];
+  const episodes = withoutTooShortVideos(series.episodes || []);
   const progressByKey = new Map(history.map((h) => [h.videoKey, h]));
   const seasons = [...new Set(episodes.map((e) => e.seasonNumber || 1))].sort((a, b) => a - b);
-  const visibleEpisodes = seasonFilter === 'all' ? episodes : episodes.filter((e) => (e.seasonNumber || 1) === seasonFilter);
+  const selectedSeason = seasonFilter !== null && seasons.includes(seasonFilter) ? seasonFilter : seasons[0];
+  const visibleEpisodes = episodes.filter((e) => (e.seasonNumber || 1) === selectedSeason);
   const nextToWatch = episodes.find((e) => !progressByKey.get(e.videoKey)?.completed) || episodes[0];
-  let lastSeason = 0;
 
   return (
     <div className="fixed inset-0 z-[45] overflow-y-auto yc-bg-fixed pb-36">
@@ -245,29 +245,20 @@ export const SeriesScreen: React.FC<SeriesScreenProps> = ({ series, history, onB
 
         {seasons.length > 1 && (
           <div className="flex gap-2 overflow-x-auto pb-1 -mx-1 px-1">
-            <button type="button" onClick={() => setSeasonFilter('all')} className={`shrink-0 rounded-full px-4 py-2 text-[13px] font-semibold transition ${seasonFilter === 'all' ? 'bg-white text-black' : 'yc-surface text-[var(--yc-text)]'}`}>Todas</button>
             {seasons.map((season) => (
-              <button key={season} type="button" onClick={() => setSeasonFilter(season)} className={`shrink-0 rounded-full px-4 py-2 text-[13px] font-semibold transition ${seasonFilter === season ? 'bg-white text-black' : 'yc-surface text-[var(--yc-text)]'}`}>Temporada {season}</button>
+              <button key={season} type="button" onClick={() => setSeasonFilter(season)} className={`shrink-0 rounded-full px-4 py-2 text-[13px] font-semibold transition ${selectedSeason === season ? 'bg-white text-black' : 'yc-surface text-[var(--yc-text)]'}`}>Temporada {season}</button>
             ))}
           </div>
         )}
 
         <div className="yc-divide-y">
           {visibleEpisodes.map((episode) => {
-            const season = episode.seasonNumber || 1;
-            const showSeason = seasonFilter === 'all' && seasons.length > 1 && season !== lastSeason;
-            lastSeason = season;
             const progress = progressByKey.get(episode.videoKey);
             const pct = progress && progress.durationSec > 0
               ? Math.min(100, Math.round((progress.positionSec / progress.durationSec) * 100))
               : 0;
             return (
               <React.Fragment key={episode.videoKey}>
-                {showSeason && (
-                  <h3 className="font-display text-[16px] font-semibold text-[var(--yc-text)] pt-5 pb-1">
-                    Temporada {season}
-                  </h3>
-                )}
                 <div className="relative flex w-full items-center">
                 <button
                   type="button"
