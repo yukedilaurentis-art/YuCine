@@ -15,7 +15,10 @@ import { hasNonVideoExtension, hasVideoExtension, isCodeJunkTitle, isNonVideoMim
 import { waitForPlaybackIdleServer } from './playbackPriority.js';
 import { isPdfBuffer, parsePdf } from './pdfSource.js';
 import { isYouTubeHost, isYouTubeSourceUrl } from './youtubeSource.js';
-import { isProtectedOfficialHost as isProtectedOfficialRegistryHost } from './officialSources.js';
+import {
+  frameBlockedByHeaders,
+  isProtectedOfficialHost as isProtectedOfficialRegistryHost,
+} from './officialSources.js';
 
 // Fonte generica por URL: a pessoa cola o endereco de um site e o servidor
 // procura videos publicos nas paginas dele (mp4/webm/mov/m4v/m3u8), sem
@@ -407,6 +410,56 @@ async function fetchPublic(
     // Redirect para privado/localhost morre na validacao da proxima volta.
   }
   throw new WebSourceError(502, 'Esse site redirecionou vezes demais.');
+}
+
+export interface PublicSiteFrameProbe {
+  ok: boolean;
+  status: number;
+  finalUrl: string;
+  frameBlocked: boolean;
+  mode: 'iframe' | 'external';
+}
+
+/**
+ * Checa, com a mesma validação SSRF da fonte interna, se um site de
+ * fora aceita abrir no navegador interno. Só status/cabeçalhos da
+ * página pública: sem login, sem varrer catálogo e sem extrair vídeo.
+ * Falha de rede/anti-bot não vira "bloqueio real": só X-Frame-Options
+ * ou CSP frame-ancestors restritivo marca frameBlocked.
+ */
+export async function probePublicSiteFrame(rawUrl: string): Promise<PublicSiteFrameProbe> {
+  try {
+    const res = await fetchPublic(String(rawUrl || ''), {
+      headers: {
+        'User-Agent': UA,
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'pt-BR,pt;q=0.9,en;q=0.7',
+      },
+      timeoutMs: 12000,
+    });
+    const headers = new Headers();
+    for (const [name, value] of Object.entries(res.headers)) {
+      if (Array.isArray(value)) value.forEach((entry) => headers.append(name, entry));
+      else if (value !== undefined) headers.set(name, String(value));
+    }
+    const frameBlocked = frameBlockedByHeaders(headers);
+    res.body.destroy();
+    return {
+      ok: res.status >= 200 && res.status < 400,
+      status: res.status,
+      finalUrl: res.url.toString(),
+      frameBlocked,
+      mode: frameBlocked ? 'external' : 'iframe',
+    };
+  } catch {
+    return {
+      ok: false,
+      status: 0,
+      finalUrl: String(rawUrl || ''),
+      frameBlocked: false,
+      mode: 'iframe',
+    };
+  }
 }
 
 function safeReferer(raw?: string): URL | null {
