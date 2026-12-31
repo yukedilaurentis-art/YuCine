@@ -55,6 +55,8 @@ export interface VideoItem {
   channelName: string;
   channelPhotoUrl?: string;
   posterUrl: string;
+  backdropUrl?: string;
+  rating?: number;
   streamUrl: string;
   duration: number;
   sizeBytes: number;
