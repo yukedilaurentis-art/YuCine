@@ -103,4 +103,10 @@ assert.equal(homeRanked[0].title, 'Esqueceram de Mim');
 assert.equal(homeRanked[1].title, 'Esqueceram de Mim 2: Perdido em Nova York');
 assert.equal(homeRanked[0].rawTitle, 'Home Alone');
 
-console.log('test-fontes-url: 7 grupos passaram');
+assert.equal(
+  episodeDisplayTitle({ title: 'YYJÁÉ', seriesTitle: 'YYJÁÉ', rawTitle: 'Serie Boa S01E02.mp4', seasonNumber: 1, episodeNumber: 2 }),
+  'Serie Boa episódio 2', 'código YY não vira nome da série');
+assert.equal(
+  episodeDisplayTitle({ title: 'Historia Boa 2', episodeNumber: undefined }),
+  'Historia Boa 2', 'filme com número continua filme');
+console.log('test-fontes-url: 8 grupos passaram');

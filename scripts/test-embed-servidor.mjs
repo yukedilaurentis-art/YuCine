@@ -2,12 +2,15 @@
 // Rodar: npx tsx scripts/test-embed-servidor.mjs
 import assert from 'node:assert/strict';
 import {
+  cleanOfficialPageUrl,
   collectWebCandidates,
   driveMaterializedSnapshot,
   extractPlayerApiCalls,
   extractPlayerContexts,
   extractVideoCandidates,
+  groupWebServerAlternatives,
   mergeDriveIndexEntries,
+  orderServerAlternatives,
   proxyStreamUrl,
   rewriteDashManifest,
   rewriteHlsManifest,
@@ -127,6 +130,41 @@ for (const title of ['YYJÁÉ', 'a return a?a height/a rows:0 SUa=function(x){}'
 }
 assert.equal(isWorkTitle('Sereia'), true, 'Sereia dentro');
 ok('títulos lixo/aleatórios ocultos');
+
+
+// Servidor 1/2: rótulo não é título, válido é escolhido, outro é alternativa.
+const serverHtml = `<html><head><title>Historia Boa (2024)</title></head><body>
+<h2>Historia Boa (2024)</h2>
+<a href="https://player.exemplo.net/embed/um">Servidor 1</a>
+<a href="https://player.exemplo.net/embed/dois">Servidor 2</a>
+</body></html>`;
+const serverContexts = extractPlayerContexts(serverHtml, 'https://site.exemplo/filme/historia-boa?token=segredo');
+assert.deepEqual(serverContexts.map((entry) => entry.serverIndex), [1, 2]);
+assert.ok(serverContexts.every((entry) => entry.title.includes('Historia Boa')));
+assert.ok(serverContexts.every((entry) => !/token|segredo/.test(entry.officialPageUrl || '')));
+const ordered = await orderServerAlternatives(
+  serverContexts.map((entry) => ({ url: entry.url, serverIndex: entry.serverIndex })),
+  async (option) => ({ valid: option.serverIndex === 2, reason: option.serverIndex === 2 ? 'ok' : 'http' }),
+);
+assert.equal(ordered[0].serverIndex, 2, 'válido primeiro sem escolha manual');
+assert.equal(ordered[1].serverIndex, 1, 'inválido como alternativa');
+const altItems = collectWebCandidates('https://site-alt.exemplo/filme/historia-boa', [1, 2].map((n) => ({
+  url: `https://cdn.exemplo.net/historia-boa/s${n}.m3u8`,
+  title: 'Historia Boa (2024)', posterUrl: '',
+  pageUrl: 'https://site-alt.exemplo/filme/historia-boa?token=segredo',
+  kind: 'link', context: 'Historia Boa (2024)', documentLink: true,
+  provenVideo: true, serverIndex: n,
+  refererUrl: `https://player.exemplo.net/embed/${n}`,
+  originUrl: 'https://site-alt.exemplo/filme/historia-boa',
+})));
+const grouped = groupWebServerAlternatives(
+  [...altItems].sort((a, b) => Number(b.streamUrl.includes('s2')) - Number(a.streamUrl.includes('s2'))));
+assert.equal(grouped.length, 1);
+assert.ok(grouped[0].streamUrl.includes('s2.m3u8'), 'reproduz pelo servidor válido');
+assert.equal(grouped[0].alternatives.length, 1);
+assert.ok(!/token|segredo/.test(grouped[0].officialPageUrl || ''));
+assert.equal(cleanOfficialPageUrl('https://exemplo.com/login?token=x'), '');
+ok('servidor 1/2: válido escolhido, alternativa, officialPageUrl limpo');
 
 console.log(`\n${passed} grupos embed passaram.`);
 

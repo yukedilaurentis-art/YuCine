@@ -1,5 +1,5 @@
 import assert from 'node:assert';
-import { isCodeJunkTitle, isRealSourceWork, isWorkTitle } from '../shared/workFilter.ts';
+import { isCodeJunkTitle, isRandomCodeTitle, isRealSourceWork, isWorkTitle } from '../shared/workFilter.ts';
 import { workDisplayTitle } from '../shared/displayTitle.ts';
 import { withoutTooShortVideos } from '../src/lib/dedupe.ts';
 import { normalizeWebSources } from '../src/lib/firebase.ts';
@@ -79,3 +79,17 @@ assert.equal(isRealSourceWork({ ...base, source: 'website', title: 'Sereia', pro
 assert.equal(isRealSourceWork({ ...base, source: 'website', title: 'Sereia', streamUrl: '/api/web-source/stream?url=https%3A%2F%2Fx.com%2Fplayer%3Ffile%3Dsereia.mp4&mt=t' }), true,
   'endpoint nomeado com arquivo de vídeo continua');
 console.log('ok - código lixo/sem nome específico oculto, nome real resgata');
+
+// Página oficial titulada sem stream entra só para abrir no site;
+// curto conhecido e código YY nunca entram.
+assert.equal(isRealSourceWork({ ...base, source: 'website', title: 'Historia Boa', streamUrl: '', provenVideo: false, officialPageUrl: 'https://pluto.tv/watch/historia-boa' }), true);
+assert.equal(isRealSourceWork({ ...base, source: 'website', title: 'Historia Boa', streamUrl: '', provenVideo: true, officialPageUrl: 'https://pluto.tv/watch/historia-boa' }), false,
+  'sem stream não finge provenVideo');
+assert.equal(isRealSourceWork({ ...base, source: 'website', title: 'Historia Boa', streamUrl: '', provenVideo: false, officialPageUrl: 'https://exemplo.com/login' }), false);
+assert.equal(isRealSourceWork({ ...base, source: 'website', title: 'Historia Boa', duration: 90, streamUrl: '/api/web-source/stream?url=https%3A%2F%2Fx.com%2Ffilme.mp4&mt=t' }), false,
+  'menos de 2 min fora');
+assert.equal(isRandomCodeTitle('YYJÁÉ.mp4'), true);
+assert.equal(isRandomCodeTitle('Historia Boa 2 (2024).mp4'), false);
+assert.equal(workDisplayTitle({ title: 'YYJÁÉ', rawTitle: 'YYJÁÉ.mp4', posterSearchTitle: 'YYJÁÉ' }), '');
+assert.equal(workDisplayTitle({ title: 'YYJÁÉ', rawTitle: 'Historia Boa (2024).mp4' }), 'Historia Boa');
+console.log('ok - oficial sem stream, curto fora, YY nunca display');

@@ -3,11 +3,13 @@
 import assert from 'node:assert/strict';
 import zlib from 'node:zlib';
 import {
+  cleanOfficialPageUrl,
   collectWebCandidates,
   driveMaterializedSnapshot,
   extractDeepResources,
   extractDriveContexts,
   extractInternalLinks,
+  extractPlayerContexts,
   extractPlayerLinks,
   extractVideoCandidates,
   isDocumentSourceUrl,
@@ -15,15 +17,20 @@ import {
   isPrivateIp,
   pdfPageResult,
   genericDocumentPageResult,
+  groupWebServerAlternatives,
   mergeDriveIndexEntries,
+  orderServerAlternatives,
   parsePublicUrl,
+  probeWebStream,
+  scanWebSource,
+  startDriveMaterialize,
   rewriteDashManifest,
   rewriteHlsManifest,
   validatePublicUrl,
 } from '../server/webSource.ts';
 import { cleanPtOverview, franchiseSearchTerms, officialPtTitle, titleAliases } from '../shared/ptTitles.ts';
 import { parsePdf } from '../server/pdfSource.ts';
-import { extractDriveLinks } from '../server/drive.ts';
+import { driveItemsFromLinks, extractDriveLinks } from '../server/drive.ts';
 import { isRealSourceWork, isWorkTitle } from '../shared/workFilter.ts';
 import { linkCatalogItems, linkSourceItems, mediaKindOf } from '../src/lib/catalogLink.ts';
 import { cleanSeriesName, cleanWorkTitle, parseCleanMediaTitle } from '../shared/titleParser.ts';
@@ -672,5 +679,273 @@ collectWebCandidates('https://fonte-codigo.exemplo/coletar-real', [{
 assert.equal(driveMaterializedSnapshot('https://fonte-codigo.exemplo/coletar-real').items[0]?.title, 'Sereia',
   'arquivo com nome real materializa limpo mesmo com título código');
 ok('script código: não vira título/contexto, nome real salva, sem nome some');
+
+
+// --- Isolamento por link: 200 arquivos Drive, cada um com seu título ---
+const driveNames = new Map();
+const driveFolders = new Map();
+const driveId = (prefix, i) => `${prefix}${String(i).padStart(12, '0')}`;
+for (let i = 0; i < 200; i++) {
+  driveNames.set(driveId('F', i), i % 3 === 0 ? 'YYJÁÉ.mp4' : `Historia Normal ${i} (2020).mp4`);
+}
+driveNames.set('SERIEBOAFOLDER1', 'Serie Boa Temporada 1');
+driveFolders.set('SERIEBOAFOLDER1', [
+  { id: 'EPISODIO000001', name: '01.mp4' },
+  { id: 'EPISODIO000002', name: '02.mp4' },
+  { id: 'EPISODIO000003', name: 'Serie Boa S01E03.mp4' },
+]);
+driveNames.set('FILMELONGOFOLD1', 'Historia Longa Boa (2024)');
+driveFolders.set('FILMELONGOFOLD1', [{ id: 'FILMELONGO00001', name: 'YYJÁÉ.mp4' }]);
+driveNames.set('SERIEUMAFOLDER1', 'Serie Boa');
+driveFolders.set('SERIEUMAFOLDER1', [{ id: 'SERIEUMAEP00001', name: 'Serie Boa S01E02.mp4' }]);
+driveNames.set('FILMENUMERO0001', 'Historia Boa 2 (2024).mp4');
+driveNames.set('FILMENUMERO0002', 'Historia Boa - 3.mp4');
+driveNames.set('FILMENUMERO0003', 'Historia Boa Parte 2.mp4');
+driveNames.set('EPISODIOEXPL001', 'YYJÁÉ.mp4');
+driveNames.set('OFICIALDRIVE001', 'YYJÁÉ.mp4');
+const realFetch = globalThis.fetch;
+globalThis.fetch = async (input) => {
+  const url = String(input);
+  const view = /drive\.google\.com\/file\/d\/([A-Za-z0-9_-]+)\/view/.exec(url);
+  if (view) {
+    const name = driveNames.get(view[1]) || '';
+    return new Response(`<html><head><meta property="og:title" content="${name}"></head></html>`,
+      { status: 200, headers: { 'content-type': 'text/html' } });
+  }
+  const folder = /embeddedfolderview\?id=([A-Za-z0-9_-]+)/.exec(url);
+  if (folder) {
+    const entries = driveFolders.get(folder[1]) || [];
+    const html = entries.map((entry) =>
+      `<div class="flip-entry" id="entry-${entry.id}"><div class="flip-entry-title">${entry.name}</div></div>`).join('');
+    return new Response(html, { status: 200, headers: { 'content-type': 'text/html' } });
+  }
+  if (/uc\?export=download/.test(url)) {
+    const bytes = Buffer.alloc(128);
+    bytes.write('ftyp', 4, 'ascii');
+    return new Response(bytes, { status: 200, headers: { 'content-type': 'video/mp4' } });
+  }
+  return new Response('', { status: 404 });
+};
+try {
+  // Cada link individualmente, título antes dele: nome normal, sem
+  // série/episódio herdado e sem código YY em display/raw/capa.
+  const individual = await Promise.all(Array.from({ length: 200 }, (_, i) =>
+    driveItemsFromLinks({
+      links: [{ kind: 'file', id: driveId('F', i) }],
+      caption: `Historia Normal ${i} (2020)`,
+      channelId: 'pdf_teste', channelName: 'Catalogo', mediaToken: 't',
+      date: Date.now(), messageId: 0, documentLink: true,
+    })));
+  assert.equal(individual.flat().length, 200, '200 links individuais materializam');
+  individual.forEach((list, i) => {
+    const item = list[0];
+    assert.equal(item.title, `Historia Normal ${i}`, `link ${i} com título próprio`);
+    assert.equal(item.episodeNumber, undefined, `link ${i} não vira episódio`);
+    assert.equal(item.seriesTitle, undefined, `link ${i} não vira série`);
+    assert.equal(item.seriesKey, undefined);
+    assert.equal(item.folderName, undefined);
+    assert.ok(!/YYJ/.test(`${item.title} ${item.rawTitle} ${item.posterSearchTitle}`),
+      `link ${i} sem código YY`);
+    assert.equal(item.posterSearchTitle, `Historia Normal ${i}`);
+  });
+  // Vários links numa caption só: caption de episódio não vaza para
+  // nenhum; arquivo código sem título próprio some, normal fica filme.
+  const shared = await driveItemsFromLinks({
+    links: Array.from({ length: 200 }, (_, i) => ({ kind: 'file', id: driveId('F', i) })),
+    caption: 'Serie Vizinha S02E09 Episódio 9',
+    channelId: 'pdf_teste', channelName: 'Catalogo', mediaToken: 't',
+    date: Date.now(), messageId: 0, documentLink: true,
+  });
+  assert.ok(shared.length > 100 && shared.length < 200, 'código sem título próprio some');
+  assert.ok(shared.every((item) => !item.episodeNumber && !item.seriesTitle && !item.seriesKey),
+    'caption compartilhada não transforma filme em série');
+  assert.ok(shared.every((item) => /^Historia Normal \d+$/.test(item.title)),
+    'cada filme com nome normal do próprio arquivo');
+  ok('Drive isolado: 200 links individuais, sem série/YY herdados');
+
+  // Pasta de episódios continua série; pasta com um vídeo é filme.
+  const seriesFolder = await driveItemsFromLinks({
+    links: [{ kind: 'folder', id: 'SERIEBOAFOLDER1' }], caption: '',
+    channelId: 'pdf_teste', channelName: 'Catalogo', mediaToken: 't',
+    date: Date.now(), messageId: 0, documentLink: true,
+  });
+  assert.deepEqual(seriesFolder.map((item) => item.episodeNumber), [1, 2, 3],
+    'pasta de episódios numerada');
+  assert.ok(seriesFolder.every((item) => item.seriesTitle === 'Serie Boa' && item.seasonNumber === 1));
+  const singleFilm = await driveItemsFromLinks({
+    links: [{ kind: 'folder', id: 'FILMELONGOFOLD1' }], caption: '',
+    channelId: 'pdf_teste', channelName: 'Catalogo', mediaToken: 't',
+    date: Date.now(), messageId: 0, documentLink: true,
+  });
+  assert.equal(singleFilm.length, 1);
+  assert.equal(singleFilm[0].title, 'Historia Longa Boa', 'pasta de um filme usa título da pasta');
+  assert.equal(singleFilm[0].episodeNumber, undefined, 'filme único não vira episódio');
+  assert.equal(singleFilm[0].seriesTitle, undefined);
+  assert.equal(singleFilm[0].folderName, undefined);
+  assert.ok(!/YYJ/.test(`${singleFilm[0].rawTitle} ${singleFilm[0].posterSearchTitle}`));
+  const singleEpisode = await driveItemsFromLinks({
+    links: [{ kind: 'folder', id: 'SERIEUMAFOLDER1' }], caption: '',
+    channelId: 'pdf_teste', channelName: 'Catalogo', mediaToken: 't',
+    date: Date.now(), messageId: 0, documentLink: true,
+  });
+  assert.equal(singleEpisode[0].episodeNumber, 2, 'episódio explícito continua episódio');
+  assert.equal(singleEpisode[0].seriesTitle, 'Serie Boa');
+  ok('pasta Drive: episódios série, um vídeo filme, explícito episódio');
+
+  // Filme com número/ano/parte não é episódio; episódio explícito é.
+  for (const [id, year] of [['FILMENUMERO0001', '2024'], ['FILMENUMERO0002', ''], ['FILMENUMERO0003', '']]) {
+    const [item] = await driveItemsFromLinks({
+      links: [{ kind: 'file', id }], caption: '',
+      channelId: 'pdf_teste', channelName: 'Catalogo', mediaToken: 't',
+      date: Date.now(), messageId: 0, documentLink: true,
+    });
+    assert.equal(item.episodeNumber, undefined, `${id} filme com número não é episódio`);
+    assert.equal(item.seriesTitle, undefined);
+    assert.equal(item.year, year);
+  }
+  const [explicitEpisode] = await driveItemsFromLinks({
+    links: [{ kind: 'file', id: 'EPISODIOEXPL001' }],
+    caption: 'Serie Boa Episódio 5',
+    channelId: 'pdf_teste', channelName: 'Catalogo', mediaToken: 't',
+    date: Date.now(), messageId: 0, documentLink: true,
+  });
+  assert.equal(explicitEpisode.episodeNumber, 5);
+  assert.equal(explicitEpisode.seriesTitle, 'Serie Boa');
+  assert.equal(explicitEpisode.title, 'Serie Boa');
+  ok('explícito: número/ano/parte filme, episódio/capítulo série');
+
+  // officialPageUrl do item Drive vem da página do título, sem token.
+  const officialSource = 'https://site-oficial.exemplo/catalogo';
+  mergeDriveIndexEntries(officialSource, [{
+    url: 'https://drive.google.com/file/d/OFICIALDRIVE001/view',
+    id: 'OFICIALDRIVE001', kind: 'file', title: 'Historia Boa',
+    context: 'Historia Boa Serie Vizinha Episódio 9',
+    pageUrl: 'https://site-oficial.exemplo/filme/historia-boa?token=segredo&utm_source=x&id=42',
+    foundAt: Date.now(),
+  }]);
+  await startDriveMaterialize(officialSource, 't');
+  const officialItem = driveMaterializedSnapshot(officialSource).items
+    .find((item) => item.title === 'Historia Boa');
+  assert.ok(officialItem, 'item Drive oficial materializado');
+  assert.equal(officialItem.officialPageUrl,
+    'https://site-oficial.exemplo/filme/historia-boa?id=42', 'officialPageUrl sem token');
+  assert.equal(officialItem.episodeNumber, undefined, 'contexto vizinho não vira episódio');
+  ok('officialPageUrl Drive: página do título limpa, sem token/contexto');
+} finally {
+  globalThis.fetch = realFetch;
+}
+
+// --- PDF com 200 links: título de cada um, contexto só dele ---
+function make200Pdf() {
+  const content = Array.from({ length: 200 }, (_, i) => [
+    `BT /F1 14 Tf 1 0 0 1 72 ${700 - i * 60} Tm (Historia Normal ${i}) Tj ET`,
+    `BT /F1 12 Tf 1 0 0 1 72 ${680 - i * 60} Tm (Assistir) Tj ET`,
+  ].join('\n')).join('\n');
+  const compressed = zlib.deflateSync(Buffer.from(content, 'latin1'));
+  const parts = [
+    Buffer.from('%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'latin1'),
+    Buffer.from(`3 0 obj\n<< /Length ${compressed.length} /Filter /FlateDecode >>\nstream\n`, 'latin1'),
+    compressed,
+    Buffer.from('\nendstream\nendobj\n', 'latin1'),
+  ];
+  for (let i = 0; i < 200; i++) {
+    const y = 675 - i * 60;
+    parts.push(Buffer.from(
+      `${10 + i} 0 obj\n<< /Type /Annot /Subtype /Link /Rect [72 ${y} 160 ${y + 17}] /A << /S /URI /URI (https://drive.google.com/file/d/${driveId('P', i)}/view) >> >>\nendobj\n`,
+      'latin1'));
+  }
+  parts.push(Buffer.from('999 0 obj\n<< /Title (Catalogo Serie Vizinha Episodio 9) >>\nendobj\n%%EOF\n', 'latin1'));
+  return Buffer.concat(parts);
+}
+const pdf200 = parsePdf(make200Pdf());
+const pdf200Drive = pdf200.links.filter((link) => link.url.includes('drive.google.com'));
+assert.equal(pdf200Drive.length, 200, 'PDF 200 links lidos');
+pdf200Drive.forEach((link, i) => {
+  assert.equal(link.title, `Historia Normal ${i}`, `PDF link ${i} título próprio`);
+  assert.equal(link.context, link.title, `PDF link ${i} contexto isolado`);
+});
+const pdf200Page = pdfPageResult(make200Pdf(), 'https://exemplo.com/catalogo.pdf', 'Catalogo');
+assert.equal(pdf200Page.drive.length, 200);
+assert.ok(pdf200Page.drive.every((entry) => entry.context === entry.title
+  && !/Vizinha|Episodio/.test(entry.context)), 'PDF sem contexto do documento/vizinho');
+ok('PDF isolado: 200 links, título/contexto de cada um, uma fonte');
+
+// --- Site com vários Drive: contexto de um não vaza para o outro ---
+const siteIsolated = extractDriveContexts(
+  '<h2>Historia Um</h2><a href="https://drive.google.com/file/d/HISTORIAUM000001/view">Assistir</a>'
+  + '<h2>Serie Vizinha Episódio 9</h2><a href="https://drive.google.com/file/d/SERIEVIZINHA0001/view">Assistir</a>'
+  + '<h2>Historia Tres</h2><a href="https://drive.google.com/file/d/HISTORIATRES00001/view">Assistir</a>',
+  'Catalogo Serie Vizinha Episódio 9',
+  'https://exemplo.com/catalogo',
+);
+assert.deepEqual(siteIsolated.map((entry) => entry.title),
+  ['Historia Um', 'Serie Vizinha Episódio 9', 'Historia Tres']);
+assert.ok(siteIsolated.every((entry) => entry.context === entry.title),
+  'site: contexto isolado por link');
+ok('site isolado: título/contexto por link Drive');
+
+// --- Servidor 1 inválido, Servidor 2 válido: seleciona sozinho ---
+const serverHtml = `<html><head><title>Historia Boa (2024)</title></head><body>
+<h2>Historia Boa (2024)</h2>
+<button data-server="https://player.exemplo.net/embed/um">Servidor 1</button>
+<button data-server="https://player.exemplo.net/embed/dois">Servidor 2</button>
+<select><option value="https://player.exemplo.net/embed/tres">Servidor 3</option></select>
+</body></html>`;
+const serverContexts = extractPlayerContexts(serverHtml, 'https://site.exemplo/filme/historia-boa?token=segredo');
+assert.ok(serverContexts.length >= 3, 'servidores 1/2/3 extraídos');
+assert.ok(serverContexts.every((entry) => entry.title.includes('Historia Boa')),
+  'rótulo Servidor N não vira título');
+assert.deepEqual(
+  serverContexts.filter((entry) => entry.serverIndex).map((entry) => entry.serverIndex).sort(),
+  [1, 2, 3], 'ordem das opções preservada');
+assert.ok(serverContexts.every((entry) => !/token|segredo/.test(entry.officialPageUrl || '')),
+  'officialPageUrl do player sem token');
+const orderedServers = await orderServerAlternatives(
+  serverContexts.filter((entry) => entry.serverIndex <= 2)
+    .map((entry) => ({ url: entry.url, serverIndex: entry.serverIndex })),
+  async (option) => ({ valid: option.serverIndex === 2, reason: option.serverIndex === 2 ? 'ok' : 'http' }),
+);
+assert.equal(orderedServers[0].serverIndex, 2, 'servidor válido selecionado sozinho');
+assert.equal(orderedServers[1].serverIndex, 1, 'inválido fica alternativa de recovery');
+const serverSource = 'https://site-servidores.exemplo/filme/historia-boa';
+const serverItems = collectWebCandidates(serverSource, [1, 2].map((n) => ({
+  url: `https://cdn.exemplo.net/historia-boa/servidor${n}.m3u8`,
+  title: 'Historia Boa (2024)', posterUrl: '',
+  pageUrl: 'https://site-servidores.exemplo/filme/historia-boa?token=segredo',
+  kind: 'link', context: 'Historia Boa (2024)', documentLink: true,
+  provenVideo: true, serverIndex: n,
+  refererUrl: `https://player.exemplo.net/embed/${n}`,
+  originUrl: 'https://site-servidores.exemplo/filme/historia-boa',
+})));
+const groupedServers = groupWebServerAlternatives(
+  [...serverItems].sort((a, b) => Number(b.streamUrl.includes('servidor2')) - Number(a.streamUrl.includes('servidor2'))),
+);
+assert.equal(groupedServers.length, 1, 'mesma obra, um item');
+assert.ok(groupedServers[0].streamUrl.includes('servidor2'), 'reproduz pelo válido');
+assert.equal(groupedServers[0].alternatives.length, 1, 'alternativa guardada');
+assert.ok(groupedServers[0].alternatives[0].streamUrl.includes('servidor1'));
+assert.ok(!/token|segredo/.test(groupedServers[0].officialPageUrl || ''),
+  'officialPageUrl sem token');
+assert.equal(groupedServers[0].episodeNumber, undefined);
+ok('servidor externo: 1 inválido, 2 válido escolhido, 1 alternativa');
+
+// --- Oficial protegido: só página, sem stream nem fingir reprodução ---
+assert.equal(cleanOfficialPageUrl('https://exemplo.com/filme/x?token=abc&id=1'),
+  'https://exemplo.com/filme/x?id=1');
+assert.equal(cleanOfficialPageUrl('https://exemplo.com/login?next=/filme/x'), '');
+assert.equal(cleanOfficialPageUrl('http://127.0.0.1/admin'), '');
+assert.deepEqual(await probeWebStream('http://127.0.0.1/admin'),
+  { valid: false, reason: 'blocked' }, 'probe SSRF bloqueado sem rede');
+assert.equal((await probeWebStream('https://pluto.tv/watch/x')).valid, false,
+  'protegido não prova stream');
+const plutoSource = await scanWebSource(
+  'https://pluto.tv/pt/watch/filme-normal-bom?token=segredo', true, '');
+const plutoItem = plutoSource.items.find((item) => item.officialPageUrl);
+assert.ok(plutoItem, 'Pluto vira página oficial titulada');
+assert.equal(plutoItem.streamUrl, '', 'sem stream fingido');
+assert.equal(plutoItem.provenVideo, false);
+assert.ok(!/token|segredo/.test(plutoItem.officialPageUrl), 'officialPageUrl limpo');
+assert.equal(isRealSourceWork(plutoItem), true, 'página oficial titulada entra para abrir no site');
+ok('oficial protegido: officialPageUrl limpo, provenVideo false, sem stream');
 
 console.log(`\n${passed} grupos de teste passaram.`);

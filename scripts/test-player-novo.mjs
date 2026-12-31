@@ -70,3 +70,25 @@ const ffmpegRetry=read('server/ffmpegRetry.ts');
 assert(ffmpegRetry.includes('attempt < 2')&&ffmpegRetry.includes('streamFfmpegWithRetry'),
   'conversão tenta de novo no servidor antes do primeiro byte');
 console.log('ok - recuperação invisível, sem pedir tentar novamente, Telegram CDN/flood/referência');
+
+// Pseudo-fullscreen iPhone/PWA + embed oficial generalizado.
+assert(overlay.includes('pseudoFullscreenRef') && overlay.includes('100dvh') && overlay.includes('z-[120]'),
+  'fullscreen pseudo CSS fixed/100dvh/z alto');
+assert(overlay.includes('requestFullscreen') && overlay.includes('webkitRequestFullscreen'),
+  'tenta nativo quando suportado sem quebrar');
+assert(overlay.includes('key={`official-embed-${video.videoKey}`}'),
+  'iframe com chave estável, sem remontar no fullscreen/minimizar');
+assert(!overlay.includes('key={youtubeEmbedSrc}'), 'chave do iframe não pode mudar com a URL');
+assert(overlay.includes('allowFullScreen') && overlay.includes('loading="eager"'),
+  'embed oficial allowFullScreen + eager');
+assert(overlay.includes('isClickableOfficialEmbed') && overlay.includes('officialSourceName'),
+  'Dailymotion/PeerTube embed oficial clicável, sem fingir controle');
+const indexHtml = read('index.html');
+assert(indexHtml.includes('rel="preconnect" href="https://www.youtube-nocookie.com"')
+  && indexHtml.includes('rel="preconnect" href="https://i.ytimg.com"'),
+  'preconnect youtube-nocookie/i.ytimg');
+const controlsFs = read('src/components/PlayerControls.tsx');
+assert(controlsFs.includes('Sair da tela cheia') && controlsFs.includes('officialEmbed')
+  && controlsFs.includes('YuCineLogo') && !controlsFs.includes('Lock'),
+  'controles fullscreen com logo YuCine e sem cadeado');
+console.log('ok - pseudo-fullscreen iPhone/PWA, embed oficial YouTube/Dailymotion/PeerTube, preconnect');
