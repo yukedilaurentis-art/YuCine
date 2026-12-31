@@ -445,13 +445,11 @@ function YuCineApp() {
   const [selectedWebSourceId, setSelectedWebSourceId] = useState('');
   const [officialSourceId, setOfficialSourceId] = useState<OfficialSourceId | null>(null);
   const [officialSite, setOfficialSite] = useState<OfficialSiteTarget | null>(null);
-  // Fonte oficial de frame bloqueado abre direto fora (login só lá);
-  // a tela interna fica atrás só como retorno honesto com voltar e
-  // botão para abrir de novo se o navegador segurar a nova aba.
-  // Iframe permitido abre a tela do site oficial dentro do YuCine.
+  // Fonte de fora abre sempre no navegador interno: iframe direto
+  // quando o site permite, proxy do servidor quando bloqueia frame.
   const openOfficialSite = (target: OfficialSiteTarget) => {
-    // Preserva o modo testado: iframe abre no navegador interno;
-    // external é bloqueio real de frame e só aí aparece Abrir site.
+    // Preserva o modo testado: iframe abre direto; external é
+    // bloqueio real de frame e abre pelo proxy, sem tela de erro.
     setOfficialSite(target);
   };
   const playerFullscreenRef = useRef(false);
