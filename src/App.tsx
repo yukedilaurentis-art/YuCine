@@ -43,7 +43,7 @@ import {
   submitTelegramSignIn,
   withFreshMediaToken,
 } from './lib/api';
-import { canonicalSeriesKey, canonicalSeriesTitle, getSeriesOverride, groupDuplicateVideos, normalizeMediaKey, setSeriesOverrides } from './lib/dedupe';
+import { canonicalSeriesKey, canonicalSeriesTitle, enrichEpisodeItem, getSeriesOverride, groupDuplicateVideos, normalizeMediaKey, setSeriesOverrides } from './lib/dedupe';
 import {
   DEFAULT_PREFERENCES,
   addFavoriteToCloud,
@@ -561,7 +561,8 @@ function YuCineApp() {
   // Group multi-episode short dramas/series ("Novelinhas") from user's own followed Telegram channels
   const novelinhaGroups = useMemo<NovelinhaGroup[]>(() => {
     const bySeries = new Map<string, VideoItem[]>();
-    for (const item of homeTgVideos) {
+    for (const rawItem of homeTgVideos) {
+      const item = enrichEpisodeItem(rawItem);
       if (hiddenIds.has(item.channelId)) continue;
       if (!sourceKindEnabled(kindOfItem(item), telegramSources)) continue;
       if ((!item.seriesKey && !item.folderName) || !item.episodeNumber) continue;
@@ -584,7 +585,7 @@ function YuCineApp() {
         return (a.episodeNumber || 0) - (b.episodeNumber || 0);
       });
 
-      const override = getSeriesOverride(seriesKey);
+      const override = getSeriesOverride(seriesKey) || getSeriesOverride(seriesKey.replace(/_t\d+$/, ''));
       const title = override?.title?.trim() || canonicalSeriesTitle(sorted[0]);
       const posterUrl = override?.posterUrl || sorted.find((it) => it.posterUrl)?.posterUrl || '';
       const audioType = sorted.find((it) => it.audioType)?.audioType;
@@ -669,7 +670,7 @@ function YuCineApp() {
   const handlePlayVideo = useCallback(
     async (video: VideoItem, queue?: VideoItem[], startAt?: number, expand = true) => {
       // Card de serie: tocar abre os episodios ordenados, nao toca direto.
-      if (video.episodes && video.episodes.length > 1) {
+      if (video.episodes && video.episodes.length >= 1) {
         setOpenSeries(video);
         return;
       }
