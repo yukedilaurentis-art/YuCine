@@ -188,12 +188,22 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   };
 
   const rawBaseSrc = srcOverride || selectedQualityUrl || resolvedSrc;
-  const isNativeTranscode = rawBaseSrc.includes('/api/telegram/transcode/');
-  const useTranscodeMode = isNativeTranscode || transcodeFallback;
+  const isNativeTranscode = rawBaseSrc.includes('/api/telegram/transcode/')
+    || rawBaseSrc.includes('/api/web-source/transcode');
+  const decodedSrc = (() => {
+    try { return decodeURIComponent(rawBaseSrc).toLowerCase(); }
+    catch { return rawBaseSrc.toLowerCase(); }
+  })();
+  const webNeedsTranscode = rawBaseSrc.includes('/api/web-source/stream')
+    && (video.mimeType?.includes('dash+xml')
+      || /\.(?:mpd|mkv|avi|ts|m2ts|flv|wmv|mpg|mpeg|3gp)(?:[?&#]|$)/.test(decodedSrc));
+  const useTranscodeMode = isNativeTranscode || transcodeFallback || webNeedsTranscode;
   const activeSrc = React.useMemo(() => {
     if (!rawBaseSrc) return '';
     if (!useTranscodeMode) return rawBaseSrc;
-    const upgraded = rawBaseSrc.replace('/api/telegram/stream/', '/api/telegram/transcode/');
+    const upgraded = rawBaseSrc
+      .replace('/api/telegram/stream/', '/api/telegram/transcode/')
+      .replace('/api/web-source/stream', '/api/web-source/transcode');
     if (transcodeOffsetSec <= 0) return upgraded;
     const sep = upgraded.includes('?') ? '&' : '?';
     return `${upgraded}${sep}start=${Math.floor(transcodeOffsetSec)}`;
@@ -228,7 +238,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
         if (!data.fatal || cancelled) return;
         if (data.type === Hls.ErrorTypes.NETWORK_ERROR) instance.startLoad();
         else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) instance.recoverMediaError();
-        else setMediaError(true);
+        else scheduleRecovery(true);
       });
     }).catch(() => { if (!cancelled) setMediaError(true); });
     return () => {
@@ -268,7 +278,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     stableSinceRef.current = 0;
     if (!recoverySwitchRef.current) triedAlternativeKeysRef.current = new Set([video.videoKey]);
     recoverySwitchRef.current = false;
-    const initialStartsTranscode = resolvedSrc.includes('/api/telegram/transcode/');
+    const initialStartsTranscode = resolvedSrc.includes('/api/telegram/transcode/') || resolvedSrc.includes('/api/web-source/transcode') || webNeedsTranscode;
     setTranscodeFallback(false);
     setTranscodeOffsetSec(initialStartsTranscode && startAt > 2 ? Math.floor(startAt) : 0);
     setCurrentTime(startAt || 0);
@@ -317,7 +327,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
       void (async () => {
         try {
           const base = selectedQualityUrl || resolvedSrc;
-          const needsToken = base.startsWith('/api/telegram/') || base.startsWith('/api/drive/');
+          const needsToken = base.startsWith('/api/telegram/') || base.startsWith('/api/drive/') || base.startsWith('/api/web-source/');
           const freshToken = needsToken ? await refreshMediaToken(true, true) : null;
           const tokenized = freshToken ? withFreshMediaToken(base, freshToken) : base;
           const sep = tokenized.includes('?') ? '&' : '?';
@@ -325,9 +335,9 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
           pendingSeekRef.current = pos;
           appliedStartRef.current = false;
 
-          // Segunda tentativa em stream Telegram: formato pode ser
-          // incompativel, entao entra o transcode ja com token novo.
-          if (attempt === 0 && base.includes('/api/telegram/stream/') && !useTranscodeMode) {
+          // Primeira recuperação em stream Telegram/site: formato pode
+          // ser incompatível, então entra o transcode com token novo.
+          if (attempt === 0 && (base.includes('/api/telegram/stream/') || base.includes('/api/web-source/stream')) && !useTranscodeMode) {
             setTranscodeOffsetSec(Math.floor(pos));
             setTranscodeFallback(true);
           } else if (useTranscodeMode) {

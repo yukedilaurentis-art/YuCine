@@ -1,0 +1,196 @@
+import React, { useMemo, useState } from 'react';
+import { ChevronLeft, Globe, Loader2, Play, Search } from 'lucide-react';
+import type { SeriesOverride, VideoItem, WebSource } from '../../shared/types';
+import { groupDuplicateVideos, withoutTooShortVideos } from '../lib/dedupe';
+import { linkSourceItems } from '../lib/catalogLink';
+import { formatDuration } from '../lib/format';
+import { VideoPoster } from './VideoPoster';
+
+interface WebSourceScreenProps {
+  source: WebSource;
+  indexing?: boolean;
+  catalogItems?: VideoItem[];
+  seriesOverrides?: SeriesOverride[];
+  onBack: () => void;
+  onPlay: (video: VideoItem, queue?: VideoItem[]) => void;
+}
+
+function normalized(text: string): string {
+  return text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
+
+// Abrir a fonte mostra as mídias dela dentro do YuCine: filme toca no
+// player novo, série abre os episódios. O catálogo só empresta nome
+// brasileiro/capa quando casa; sem catálogo, a mídia da fonte aparece
+// e toca do mesmo jeito. Sem lapisinho aqui: edição é só do Telegram.
+export const WebSourceScreen: React.FC<WebSourceScreenProps> = ({
+  source,
+  indexing = false,
+  catalogItems = [],
+  seriesOverrides,
+  onBack,
+  onPlay,
+}) => {
+  const [query, setQuery] = useState('');
+  const displayItems = useMemo(() => {
+    const grouped = groupDuplicateVideos(source.items || [], true);
+    const linked = linkSourceItems(grouped, catalogItems, seriesOverrides);
+    return withoutTooShortVideos(linked, {
+      requireVisibleSource: true,
+      hideShortCatalog: true,
+    });
+  }, [source.items, catalogItems, seriesOverrides]);
+
+  const visibleItems = useMemo(() => {
+    const clean = normalized(query.trim());
+    if (!clean) return displayItems;
+    const words = clean.split(/\s+/).filter(Boolean);
+    return displayItems.filter((item) => {
+      const hay = normalized([
+        item.title,
+        item.rawTitle,
+        item.seriesTitle,
+        item.posterSearchTitle,
+        item.linkedSource?.title,
+        item.linkedSource?.rawTitle,
+        item.year,
+      ].filter(Boolean).join(' '));
+      return words.every((word) => hay.includes(word));
+    });
+  }, [displayItems, query]);
+
+  const linkCount = Math.max(
+    source.linkCount || 0,
+    (source.driveIndex?.length || 0)
+      + (source.items || []).filter((item) => item.source === 'website').length
+  );
+  const hasVideos = displayItems.length > 0;
+
+  const openItem = (item: VideoItem) => {
+    if (item.episodes?.length) {
+      onPlay(item, displayItems);
+      return;
+    }
+    // Filme associado ao catálogo toca direto pela fonte, sem depender
+    // de abrir a tela do catálogo antes.
+    onPlay(item.linkedSource || item, displayItems);
+  };
+
+  return (
+    <div className="fixed inset-0 z-40 overflow-y-auto yc-bg-fixed pb-36 yc-slide-in">
+      <header className="sticky top-0 z-20 border-b yc-divider bg-[var(--yc-bg)]/90 px-5 py-3 backdrop-blur-xl sm:px-7">
+        <div className="mx-auto flex max-w-5xl items-center gap-3">
+          <button
+            type="button"
+            aria-label="Voltar"
+            onClick={onBack}
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full yc-surface text-[var(--yc-text)]"
+          >
+            <ChevronLeft className="h-5 w-5" />
+          </button>
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl yc-icon-ring text-[var(--yc-text)]">
+            <Globe className="h-5 w-5" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <h1 className="truncate font-display text-[19px] font-semibold text-[var(--yc-text)]">
+              {source.title}
+            </h1>
+            <p className="truncate text-[12.5px] yc-muted" role="status">
+              {hasVideos ? (
+                <span className="font-semibold text-emerald-400">Tem vídeos</span>
+              ) : indexing ? (
+                <span className="font-semibold text-emerald-400">Procurando vídeos</span>
+              ) : (
+                <span className="font-semibold text-rose-400">Sem vídeos</span>
+              )}
+              {' · '}
+              {linkCount} {linkCount === 1 ? 'link' : 'links'}
+              {indexing && hasVideos ? ' · procurando mais…' : ''}
+            </p>
+          </div>
+          {indexing && <Loader2 className="h-5 w-5 shrink-0 animate-spin yc-muted" />}
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-5xl px-5 pt-5 sm:px-7">
+        <label className="relative block">
+          <Search className="pointer-events-none absolute left-4 top-1/2 h-4.5 w-4.5 -translate-y-1/2 yc-muted" />
+          <input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Buscar nesta fonte"
+            className="h-12 w-full rounded-full yc-surface pl-11 pr-4 text-[15px] text-[var(--yc-text)] placeholder:text-[var(--yc-text-muted)] focus:border-violet-500 focus:outline-none"
+          />
+        </label>
+
+        {visibleItems.length > 0 ? (
+          <div className="mt-6 grid grid-cols-3 gap-x-3 gap-y-6 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6">
+            {visibleItems.map((item) => {
+              const episodeCount = item.episodes?.length || 0;
+              const detail = episodeCount
+                ? `${episodeCount} ${episodeCount === 1 ? 'episódio' : 'episódios'}`
+                : [item.year, item.duration ? formatDuration(item.duration) : '']
+                  .filter(Boolean)
+                  .join(' · ');
+              return (
+                <button
+                  key={item.videoKey}
+                  type="button"
+                  onClick={() => openItem(item)}
+                  className="group min-w-0 text-left"
+                >
+                  <span className="relative block overflow-hidden rounded-[18px] yc-surface">
+                    <VideoPoster
+                      src={item.posterUrl}
+                      title={item.title}
+                      year={item.year}
+                      aspect="poster"
+                      preferWebPoster={episodeCount > 0}
+                      webPosterTitle={item.posterSearchTitle || item.rawTitle || item.title}
+                      customPoster={item.posterIsCustom}
+                      directPosterIsOfficial={item.source === 'catalog' || Boolean(item.linkedSource)}
+                    />
+                    <span className="absolute inset-0 flex items-center justify-center bg-black/0 opacity-0 transition group-active:bg-black/25 group-active:opacity-100">
+                      <Play className="h-9 w-9 fill-white text-white" />
+                    </span>
+                  </span>
+                  <span className="mt-2 block truncate text-[13.5px] font-semibold leading-tight text-[var(--yc-text)]">
+                    {item.title}
+                  </span>
+                  {detail && (
+                    <span className="mt-0.5 block truncate text-[12px] yc-muted">{detail}</span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="mt-10 rounded-[26px] yc-glass-panel px-5 py-10 text-center">
+            {indexing ? (
+              <>
+                <Loader2 className="mx-auto h-7 w-7 animate-spin yc-muted" />
+                <p className="mt-4 text-[15px] font-semibold text-[var(--yc-text)]">
+                  Procurando vídeos nesta fonte
+                </p>
+                <p className="mt-1 text-[13px] yc-muted">
+                  Eles aparecem aqui sozinhos conforme forem achados.
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="text-[15px] font-semibold text-[var(--yc-text)]">
+                  {query.trim() ? 'Nada com esse nome nesta fonte' : 'Sem vídeos nesta fonte'}
+                </p>
+                <p className="mt-1 text-[13px] yc-muted">
+                  {linkCount > 0
+                    ? `${linkCount} ${linkCount === 1 ? 'link achado' : 'links achados'}, mas nenhum virou vídeo reproduzível ainda.`
+                    : 'Atualizar a fonte procura de novo em todo o site.'}
+                </p>
+              </>
+            )}
+          </div>
+        )}
+      </main>
+    </div>
+  );
+};

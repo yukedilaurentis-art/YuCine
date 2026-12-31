@@ -40,6 +40,7 @@ import { DEFAULT_TELEGRAM_SOURCES } from '../../shared/types';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { ACCENT_COLORS } from '../../shared/types';
 import { isVerifiedAccount } from '../lib/verified';
+import { isKnownTooShortDuration } from '../lib/dedupe';
 
 export type SettingsPage =
   | 'root'
@@ -91,6 +92,7 @@ interface SettingsScreenProps {
   onRemoveWebSource?: (sourceId: string) => void;
   onRefreshWebSource?: (source: WebSource) => Promise<{ ok: boolean; error?: string; count?: number }>;
   onOpenChannel?: (channel: ChannelItem) => void;
+  onOpenWebSource?: (source: WebSource) => void;
 }
 
 const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2];
@@ -130,6 +132,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onRemoveWebSource,
   onRefreshWebSource,
   onOpenChannel,
+  onOpenWebSource,
 }) => {
   const [page, setPage] = useState<SettingsPage>(initialPage);
   const [openedTgFromAccount, setOpenedTgFromAccount] = useState(false);
@@ -477,43 +480,68 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                     : <ChevronRight className="h-4 w-4 shrink-0 yc-muted" />}
                 </button>
 
-                {webSources.map((source) => (
-                  <div key={source.id} className="flex items-center gap-3.5 px-4 py-4">
-                    <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl yc-icon-ring text-[var(--yc-text)]">
-                      <Globe className="h-5 w-5" />
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[15px] font-semibold text-[var(--yc-text)]">{source.title}</span>
-                      <span className="block truncate text-[12.5px] yc-muted">
-                        {source.host}
-                        {' · '}
-                        <span className={(source.items?.length || source.driveIndex?.length) ? 'font-semibold text-emerald-400' : 'font-semibold text-emerald-400/70'}>
-                          {(source.items?.length || source.driveIndex?.length) ? 'Tem vídeos' : 'Sem vídeos'}
+                {webSources.map((source) => {
+                  const visibleItems = (source.items || []).filter((item) =>
+                    item.episodes?.length
+                      ? item.episodes.some((episode) => !isKnownTooShortDuration(episode.duration))
+                      : !isKnownTooShortDuration(item.duration));
+                  const hasVideos = visibleItems.length > 0;
+                  const indexing = driveIndexingIds.has(source.id) || sourcesRefreshing;
+                  const linkCount = Math.max(
+                    source.linkCount || 0,
+                    (source.driveIndex?.length || 0)
+                      + (source.items || []).filter((item) => item.source === 'website').length
+                  );
+                  return (
+                    <div key={source.id} className="flex items-center gap-2 px-2 py-2">
+                      <button
+                        type="button"
+                        onClick={() => onOpenWebSource?.(source)}
+                        className="flex min-w-0 flex-1 items-center gap-3.5 rounded-[20px] px-2 py-2 text-left transition hover:bg-white/[0.04]"
+                        aria-label={`Abrir fonte ${source.title}`}
+                      >
+                        <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl yc-icon-ring text-[var(--yc-text)]">
+                          <Globe className="h-5 w-5" />
                         </span>
-                        {driveIndexingIds.has(source.id) || sourcesRefreshing ? ' · procurando…' : ''}
-                      </span>
-                    </span>
-                    <button
-                      type="button"
-                      aria-label={`Reler ${source.title}`}
-                      title="Reler fonte"
-                      disabled={refreshingSourceId === source.id}
-                      onClick={() => void handleRefreshSource(source)}
-                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full yc-surface text-[var(--yc-text)] disabled:opacity-60"
-                    >
-                      <RefreshCw className={`h-4 w-4 ${refreshingSourceId === source.id ? 'animate-spin' : ''}`} />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`Remover ${source.title}`}
-                      title="Remover fonte"
-                      onClick={() => onRemoveWebSource?.(source.id)}
-                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full yc-surface text-rose-400"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </div>
-                ))}
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-[15px] font-semibold text-[var(--yc-text)]">{source.title}</span>
+                          <span className="block truncate text-[12.5px] yc-muted">
+                            {hasVideos ? (
+                              <span className="font-semibold text-emerald-400">Tem vídeos</span>
+                            ) : indexing ? (
+                              <span className="font-semibold text-emerald-400">Procurando vídeos</span>
+                            ) : (
+                              <span className="font-semibold text-rose-400">Sem vídeos</span>
+                            )}
+                            {' · '}
+                            {linkCount} {linkCount === 1 ? 'link' : 'links'}
+                            {indexing && hasVideos ? ' · procurando mais…' : ''}
+                          </span>
+                        </span>
+                        <ChevronRight className="h-4 w-4 shrink-0 yc-muted" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Reler ${source.title}`}
+                        title="Reler fonte"
+                        disabled={refreshingSourceId === source.id}
+                        onClick={() => void handleRefreshSource(source)}
+                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full yc-surface text-[var(--yc-text)] disabled:opacity-60"
+                      >
+                        <RefreshCw className={`h-4 w-4 ${refreshingSourceId === source.id ? 'animate-spin' : ''}`} />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Remover ${source.title}`}
+                        title="Remover fonte"
+                        onClick={() => onRemoveWebSource?.(source.id)}
+                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full yc-surface text-rose-400"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             </section>
 
