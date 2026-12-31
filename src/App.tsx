@@ -24,17 +24,16 @@ import { LibraryScreen, type LibraryTab } from './components/LibraryScreen';
 import { LoginScreen } from './components/LoginScreen';
 import { ProfileScreen } from './components/ProfileScreen';
 import { SearchScreen } from './components/SearchScreen';
+import { SeriesScreen } from './components/SeriesScreen';
 import { SettingsScreen, type SettingsPage } from './components/SettingsScreen';
 import { VideoPlayerOverlay } from './components/VideoPlayerOverlay';
 import { YuCineLogo } from './components/YuCineLogo';
 import {
   fetchPublicCatalog,
-  fetchPublicSources,
   fetchTelegramChannelVideos,
   fetchTelegramChannels,
   fetchTelegramStatus,
   getCachedMediaToken,
-  prefetchPosters,
   prefetchVideoStart,
   refreshMediaToken,
   requestTelegramCode,
@@ -43,7 +42,7 @@ import {
   submitTelegramSignIn,
   withFreshMediaToken,
 } from './lib/api';
-import { groupDuplicateVideos, normalizeMediaKey } from './lib/dedupe';
+import { canonicalSeriesKey, canonicalSeriesTitle, groupDuplicateVideos, normalizeMediaKey } from './lib/dedupe';
 import {
   DEFAULT_PREFERENCES,
   addFavoriteToCloud,
@@ -217,7 +216,7 @@ function YuCineApp() {
   // Catalog & Search
   const [homePublicVideos, setHomePublicVideos] = useState<VideoItem[]>(INITIAL_SNAPSHOT?.homePublicVideos || []);
   const [homeTgVideos, setHomeTgVideos] = useState<VideoItem[]>(INITIAL_SNAPSHOT?.homeTgVideos || []);
-  const [catalogLoading, setCatalogLoading] = useState(!INITIAL_SNAPSHOT?.homeTgVideos.length);
+  const [catalogLoading] = useState(false);
   const [telegramLoading, setTelegramLoading] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -241,6 +240,7 @@ function YuCineApp() {
   const [playerQueue, setPlayerQueue] = useState<VideoItem[]>([]);
   const [playerStartAt, setPlayerStartAt] = useState(0);
   const [playerExpanded, setPlayerExpanded] = useState(false);
+  const [openSeries, setOpenSeries] = useState<VideoItem | null>(null);
 
   useEffect(() => {
     hiddenIdsRef.current = new Set((prefs.hiddenChannels || []).map((c) => c.id));
@@ -255,8 +255,8 @@ function YuCineApp() {
   useEffect(() => {
     if (!tgChannels.length && !homeTgVideos.length) return;
     const t = window.setTimeout(() => {
-      try { localStorage.setItem(HOME_SNAPSHOT_KEY, JSON.stringify({ uid: user?.uid || INITIAL_HINT?.uid, name: profileDisplayName, username: profileUsername, photo: profilePhotoUrl, tgChannels, homeTgVideos: homeTgVideos.slice(0, 400), publicSources, homePublicVideos: homePublicVideos.slice(0, 40), favorites: favorites.slice(0, 80), history: history.slice(0, 80) })); } catch { /* quota */ }
-    }, 250);
+      try { localStorage.setItem(HOME_SNAPSHOT_KEY, JSON.stringify({ uid: user?.uid || INITIAL_HINT?.uid, name: profileDisplayName, username: profileUsername, photo: profilePhotoUrl, tgChannels, homeTgVideos: homeTgVideos.slice(0, 160).map((v) => ({ ...v, description: undefined, alternatives: undefined })), publicSources, homePublicVideos: homePublicVideos.slice(0, 40), favorites: favorites.slice(0, 40), history: history.slice(0, 40) })); } catch { /* quota */ }
+    }, 900);
     return () => window.clearTimeout(t);
   }, [user?.uid, tgChannels, homeTgVideos, publicSources, homePublicVideos, favorites, history, profileDisplayName, profileUsername, profilePhotoUrl]);
 
@@ -272,25 +272,6 @@ function YuCineApp() {
     return unsub;
   }, []);
 
-  // Load public sources & initial catalog in parallel (works for guests and logged-in users)
-  useEffect(() => {
-    let active = true;
-    if (!INITIAL_SNAPSHOT?.homeTgVideos.length) setCatalogLoading(true);
-    Promise.all([fetchPublicSources(), fetchPublicCatalog('', 'all', 16)])
-      .then(([sources, items]) => {
-        if (!active) return;
-        setPublicSources((prev) => prev.length ? prev : sources);
-        setHomePublicVideos((prev) => stableMergeVideos(prev, items));
-        setSearchResults((prev) => (prev.length === 0 ? groupDuplicateVideos(items) : prev));
-      })
-      .finally(() => {
-        if (active) setCatalogLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
-
   // Home do Telegram: canais + busca vazia + videos recentes de varios canais
   // seguidos em paralelo, mesclados. Nao depende so de search('').
   const loadTelegramHome = useCallback(async (replace = false) => {
@@ -302,40 +283,28 @@ function YuCineApp() {
     }
     setTelegramLoading(true);
     try {
-      const [channels, searchItems] = await Promise.all([
-        fetchTelegramChannels(sources),
-        searchTelegramApi('', undefined, sources).catch(() => [] as VideoItem[]),
-      ]);
+      const channels = await fetchTelegramChannels(sources);
       setTgChannels(channels);
-      if (replace) setHomeTgVideos(searchItems.filter(longEnough));
-      else if (searchItems.length > 0) setHomeTgVideos((prev) => stableMergeVideos(prev, searchItems));
-
-      const targets = channels.filter((c) => (c.source === 'telegram' || !c.source) && !hiddenIdsRef.current.has(c.id)).slice(0, 14);
-      const settled = await Promise.allSettled(
-        targets.map((channel) => fetchTelegramChannelVideos(channel.id, 0, 14))
-      );
-      const perChannel = settled.map((result) =>
-        result.status === 'fulfilled' ? result.value.items : []
-      );
-
-      // Intercala os canais para a home nao ficar so com um canal.
-      const interleaved: VideoItem[] = [];
-      const maxLen = Math.max(0, ...perChannel.map((list) => list.length));
-      for (let i = 0; i < maxLen; i++) {
-        for (const list of perChannel) {
-          if (list[i]) interleaved.push(list[i]);
-        }
+      if (replace) setHomeTgVideos([]);
+      const targets = channels
+        .filter((c) => (c.source === 'telegram' || !c.source) && !hiddenIdsRef.current.has(c.id))
+        .slice(0, 14);
+      // Progressivo: 4 canais por vez, cada resposta ja entra na tela.
+      // fast=1: Drive vem do cache do servidor; varredura nova roda em
+      // segundo plano e entra na proxima atualizacao, sem travar a home.
+      let firstBatch = true;
+      for (let i = 0; i < targets.length; i += 4) {
+        const slice = targets.slice(i, i + 4);
+        await Promise.allSettled(slice.map(async (channel, j) => {
+          const { items } = await fetchTelegramChannelVideos(channel.id, 0, i + j < 6 ? 20 : 14, true);
+          if (items.length) {
+            setHomeTgVideos((prev) => stableMergeVideos(firstBatch && replace ? [] : prev, items));
+          }
+        }));
+        firstBatch = false;
+        // Home ja utilizavel: nao segura o indicador pelos canais restantes.
+        if (i === 0) setTelegramLoading(false);
       }
-
-      const seen = new Set<string>();
-      const merged: VideoItem[] = [];
-      for (const item of [...interleaved, ...searchItems]) {
-        if (!item.videoKey || seen.has(item.videoKey)) continue;
-        seen.add(item.videoKey);
-        merged.push(item);
-      }
-      if (merged.length > 0) setHomeTgVideos((prev) => (replace ? merged.filter(longEnough) : stableMergeVideos(prev, merged)));
-      else if (replace) setHomeTgVideos([]);
       return channels;
     } finally {
       setTelegramLoading(false);
@@ -403,6 +372,10 @@ function YuCineApp() {
     if (hydratedUidRef.current === user.uid) return;
     hydratedUidRef.current = user.uid;
     let cancelled = false;
+    // Telegram (status + home) em paralelo com a leitura da conta:
+    // a home nao espera perfil/favoritos/historico para comecar a encher.
+    const initialSources = getInitialTelegramSources();
+    const telegramPromise = loadTelegramData(user).catch(() => undefined);
     const hydrate = async () => {
       const [profilePrefs, favs, userLists, userRatings, prog, profileInfo] = await Promise.all([
         loadOrCreateProfile(user).catch(() => ({ ...DEFAULT_PREFERENCES, theme: getInitialTheme(), accentColor: getInitialAccent(), hiddenChannels: getInitialHidden(), telegramSources: getInitialTelegramSources() })),
@@ -457,7 +430,11 @@ function YuCineApp() {
       setLists(userLists);
       setRatings(userRatings);
       setHistory(prog);
-      await loadTelegramData(user);
+      await telegramPromise;
+      // Se a conta tinha fontes diferentes das deste aparelho, recarrega.
+      if (JSON.stringify(accountSources) !== JSON.stringify(initialSources)) {
+        await loadTelegramHome(true).catch(() => undefined);
+      }
     };
     void hydrate();
 
@@ -552,7 +529,6 @@ function YuCineApp() {
   // continuar assistindo e primeiras sugestoes) sem travar a tela.
   useEffect(() => {
     if (!homeCombined.length) return;
-    prefetchPosters([featuredVideo?.posterUrl, ...homeCombined.slice(0, 7).map((v) => v.posterUrl)], 8);
     const timer = window.setTimeout(() => {
       if (featuredVideo) prefetchVideoStart(featuredVideo.streamUrl);
     }, 6000);
@@ -566,11 +542,13 @@ function YuCineApp() {
     for (const item of homeTgVideos) {
       if (hiddenIds.has(item.channelId)) continue;
       if (!sourceKindEnabled(kindOfItem(item), telegramSources)) continue;
-      if (!item.seriesKey || !item.episodeNumber) continue;
+      if ((!item.seriesKey && !item.folderName) || !item.episodeNumber) continue;
       if (!(item.duration >= 60 && item.duration <= 15 * 60)) continue; // novelinha so ate 15 minutos
-      const list = bySeries.get(item.seriesKey) || [];
+      const key = canonicalSeriesKey(item);
+      if (!key) continue;
+      const list = bySeries.get(key) || [];
       list.push(item);
-      bySeries.set(item.seriesKey, list);
+      bySeries.set(key, list);
     }
 
     const groups: NovelinhaGroup[] = [];
@@ -584,7 +562,7 @@ function YuCineApp() {
         return (a.episodeNumber || 0) - (b.episodeNumber || 0);
       });
 
-      const title = sorted.find((it) => it.seriesTitle)?.seriesTitle || sorted[0].title;
+      const title = canonicalSeriesTitle(sorted[0]);
       const posterUrl = sorted.find((it) => it.posterUrl)?.posterUrl || '';
       const audioType = sorted.find((it) => it.audioType)?.audioType;
       groups.push({ seriesKey, title, posterUrl, audioType, episodes: sorted });
@@ -667,6 +645,11 @@ function YuCineApp() {
   // Direct streaming player launcher (uses cached mediaToken synchronously to preserve user gesture)
   const handlePlayVideo = useCallback(
     async (video: VideoItem, queue?: VideoItem[], startAt?: number, expand = true) => {
+      // Card de serie: tocar abre os episodios ordenados, nao toca direto.
+      if (video.episodes && video.episodes.length > 1) {
+        setOpenSeries(video);
+        return;
+      }
       const savedProgress = history.find((h) => h.videoKey === video.videoKey);
       const resumeAt =
         typeof startAt === 'number'
@@ -703,7 +686,15 @@ function YuCineApp() {
         setActiveVideo(prepared);
       }
 
-      if (queue && queue.length > 0) setPlayerQueue(queue);
+      if (queue && queue.length > 0) {
+        // Fila sem card agrupado: episodio toca com os proximos da serie embaixo.
+        const flat = queue.flatMap((v) => (v.episodes?.length ? v.episodes : [v]));
+        const videoSeriesKey = video.episodeNumber ? canonicalSeriesKey(video) : '';
+        const sameSeries = videoSeriesKey
+          ? flat.filter((v) => v.episodeNumber && canonicalSeriesKey(v) === videoSeriesKey)
+          : [];
+        setPlayerQueue(sameSeries.length > 1 ? sameSeries : flat);
+      }
       setPlayerStartAt(resumeAt);
       if (expand) setPlayerExpanded(true);
     },
@@ -1220,6 +1211,15 @@ function YuCineApp() {
           setActiveTab(tab);
         }}
       />
+
+      {openSeries && (
+        <SeriesScreen
+          series={openSeries}
+          history={history}
+          onBack={() => setOpenSeries(null)}
+          onPlayEpisode={(episode, episodes) => void handlePlayVideo(episode, episodes)}
+        />
+      )}
 
       {/* Persistent Streaming Video Player Overlay */}
       {activeVideo && (
