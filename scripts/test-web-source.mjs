@@ -11,6 +11,7 @@ import {
   extractPlayerLinks,
   extractVideoCandidates,
   isDocumentSourceUrl,
+  importPdfSource,
   isPrivateIp,
   pdfPageResult,
   mergeDriveIndexEntries,
@@ -332,6 +333,58 @@ assert.ok(pdfPage.candidates.some((c) => c.url.endsWith('/uma-noite-de-crime.mp4
 assert.ok(!pdfPage.candidates.some((c) => c.url.endsWith('.jpg')), 'foto do PDF não vira vídeo');
 assert.deepEqual(pdfPage.scripts, [], 'documento não varre script do hospedeiro');
 ok('PDF no Drive: links titulados materializáveis, sem crawl genérico');
+
+// --- Importar PDF: vários links em formatos reais, uma fonte só ---
+function makeManyLinksPdf() {
+  const titles = [
+    'Filme Um (2020)', 'Filme Dois (2021)', 'Serie Tres Temporada 1',
+    'Filme Quatro (2022)', 'Filme Cinco (2023)', 'Filme Seis (2024)',
+  ];
+  const content = titles.flatMap((title, i) => [
+    `BT /F1 14 Tf 1 0 0 1 72 ${700 - i * 60} Tm (${title}) Tj ET`,
+    `BT /F1 12 Tf 1 0 0 1 72 ${680 - i * 60} Tm (Assistir) Tj ET`,
+  ]).concat([
+    'BT /F1 10 Tf 1 0 0 1 72 320 Tm (drive.google.com/file/d/BROKENLINK123456789/vi) Tj ET',
+    'BT /F1 10 Tf 1 0 0 1 72 308 Tm (ew?usp=sharing) Tj ET',
+  ]).join('\n');
+  const compressed = zlib.deflateSync(Buffer.from(content, 'latin1'));
+  const annot = (rect, uri) =>
+    `<< /Type /Annot /Subtype /Link /Rect [${rect}] /A << /S /URI /URI (${uri}) >> >>`;
+  const hexUri = Buffer.from('https://drive.google.com/file/d/HEXFILE1234567890/view', 'latin1').toString('hex');
+  const parts = [
+    Buffer.from('%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'latin1'),
+    Buffer.from(`3 0 obj\n<< /Length ${compressed.length} /Filter /FlateDecode >>\nstream\r\n`, 'latin1'),
+    compressed,
+    Buffer.from('\r\nendstream\nendobj\n', 'latin1'),
+    // sem https://
+    Buffer.from(`4 0 obj\n${annot('72 675 160 692', 'drive.google.com/file/d/SEMHTTPS123456789/view')}\nendobj\n`, 'latin1'),
+    // redirecionador do Google codificado
+    Buffer.from(`5 0 obj\n${annot('72 615 160 632', 'https://www.google.com/url?q=https%3A%2F%2Fdrive.google.com%2Fdrive%2Ffolders%2FREDIRFOLDER1234567&sa=D')}\nendobj\n`, 'latin1'),
+    // URI hexadecimal
+    Buffer.from(`6 0 obj\n<< /Type /Annot /Subtype /Link /Rect [72 555 160 572] /A << /S /URI /URI <${hexUri}> >> >>\nendobj\n`, 'latin1'),
+    // open?id e vídeo direto www
+    Buffer.from(`7 0 obj\n${annot('72 495 160 512', 'https://drive.google.com/open?id=OPENPDF1234567890&usp=sharing')}\nendobj\n`, 'latin1'),
+    Buffer.from(`8 0 obj\n${annot('72 435 160 452', 'www.cdn.exemplo.com/filme-cinco.mp4')}\nendobj\n`, 'latin1'),
+    Buffer.from(`9 0 obj\n${annot('72 375 160 392', 'https://cdn.exemplo.com/filme-seis.m3u8')}\nendobj\n`, 'latin1'),
+    Buffer.from('10 0 obj\n<< /Title (Catalogo Completo) >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n', 'latin1'),
+  ];
+  return Buffer.concat(parts);
+}
+const manyPdf = parsePdf(makeManyLinksPdf());
+assert.ok(manyPdf.links.length >= 7, `PDF com vários links não pode dar zero (achou ${manyPdf.links.length})`);
+const imported = await importPdfSource({ buffer: makeManyLinksPdf(), fileName: 'Catalogo Completo.pdf', mediaToken: '' });
+assert.equal(imported.source.sourceKind, 'pdf-file', 'PDF importado é uma fonte só');
+assert.equal(imported.source.title, 'Catalogo Completo');
+assert.ok(imported.pdfLinkCount >= 7, 'contagem real de links do PDF');
+assert.ok(imported.mediaLinkCount >= 7, 'contagem real de links de mídia');
+assert.ok((imported.source.driveIndex || []).length >= 5, 'links Drive dentro da mesma fonte');
+assert.ok(imported.source.items.length >= 2, 'vídeos independentes materializados na mesma fonte');
+assert.ok(imported.source.items.every((item) => item.channelId === imported.source.id),
+  'nenhum link vira fonte diferente: tudo dentro da fonte do PDF');
+const reimported = await importPdfSource({ buffer: makeManyLinksPdf(), fileName: 'Catalogo Completo.pdf', mediaToken: '' });
+assert.equal(reimported.source.id, imported.source.id, 'reimportar o mesmo PDF atualiza a mesma fonte');
+ok('importar PDF: vários links, contagem real, uma fonte só');
+
 
 console.log(`\n${passed} grupos de teste passaram.`);
 
