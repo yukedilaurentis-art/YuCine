@@ -55,7 +55,15 @@ function captureTokenFromUrl(url?: string) {
   }
 }
 
-export async function refreshMediaToken(): Promise<string | null> {
+let mediaTokenInFlight: Promise<string | null> | null = null;
+
+export async function refreshMediaToken(force = false): Promise<string | null> {
+  if (!force) {
+    const cached = getCachedMediaToken();
+    if (cached) return cached;
+  }
+  if (mediaTokenInFlight) return mediaTokenInFlight;
+  mediaTokenInFlight = (async (): Promise<string | null> => {
   const user = auth.currentUser;
   if (!user || user.isAnonymous) return null;
   try {
@@ -73,6 +81,8 @@ export async function refreshMediaToken(): Promise<string | null> {
   } catch {
     return null;
   }
+  })().finally(() => { mediaTokenInFlight = null; });
+  return mediaTokenInFlight;
 }
 
 export function withFreshMediaToken(url: string, token: string | null): string {
