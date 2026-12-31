@@ -30,7 +30,7 @@ import { ProfileScreen, type ProfileSubpage } from './components/ProfileScreen';
 import { SearchScreen } from './components/SearchScreen';
 import { CatalogScreen } from './components/CatalogScreen';
 import { CinemaScreen } from './components/CinemaScreen';
-import { fetchCatalogHome, getCachedCatalogHome, getCachedCatalogSearch, searchCatalog, type CatalogHome } from './lib/catalog';
+import { fetchCatalogHome, getCachedCatalogHome, getCachedCatalogSearch, isFilmOrSeriesSearchResult, searchCatalog, type CatalogHome } from './lib/catalog';
 import { episodeDisplayTitle, progressDisplayTitle, workDisplayTitle } from '../shared/displayTitle';
 import { cleanWorkTitle } from '../shared/titleParser';
 import { isCodeJunkTitle, isWorkTitle } from '../shared/workFilter';
@@ -467,10 +467,13 @@ function YuCineApp() {
   // colado. Cache local mostra na hora e atualiza em segundo plano.
   const [youtubeHomeItems, setYoutubeHomeItems] = useState<VideoItem[]>(() => {
     try {
-      const cached = JSON.parse(localStorage.getItem('yucine-youtube-home-v1') || 'null');
+      // v2: estado antigo/vazio da v1 não decide se a fileira existe.
+      localStorage.removeItem('yucine-youtube-home-v1');
+      const cached = JSON.parse(localStorage.getItem('yucine-youtube-home-v2') || 'null');
       return Array.isArray(cached?.items) ? sanitizeSnapshotItems(cached.items).filter(isDisplayableSourceItem) : [];
     } catch { return []; }
   });
+  const [youtubeHomeLoading, setYoutubeHomeLoading] = useState(true);
   const [catalogHome, setCatalogHome] = useState<CatalogHome>(() => getCachedCatalogHome() || { releases: [], news: [], movies: [], series: [], genres: [] });
   const [openCatalog, setOpenCatalog] = useState<VideoItem | null>(null);
   const [catalogSource, setCatalogSource] = useState<VideoItem | null>(null);
@@ -919,22 +922,69 @@ function YuCineApp() {
     return withoutTooShortVideos(linked, { requireVisibleSource: true, hideShortCatalog: true });
   }, [youtubeHomeItems, catalogPool, effectiveSeriesOverrides]);
   useEffect(() => {
-    if (!user && !localGuest) return;
+    if (!user && !localGuest) {
+      setYoutubeHomeLoading(false);
+      return;
+    }
     let alive = true;
-    const controller = new AbortController();
-    const idleId = scheduleIdle(() => {
-      void (async () => {
+    let timer = 0;
+    let attempt = 0;
+    let inFlight = false;
+    let controller: AbortController | null = null;
+    const scheduleRetry = () => {
+      if (!alive) return;
+      attempt += 1;
+      const delay = Math.min(60_000, 5_000 * (2 ** Math.min(attempt - 1, 4)));
+      timer = window.setTimeout(() => { void load(); }, delay);
+    };
+    const load = async () => {
+      if (!alive || inFlight) return;
+      if (isPlaybackActive()) {
+        timer = window.setTimeout(() => { void load(); }, 5_000);
+        return;
+      }
+      inFlight = true;
+      setYoutubeHomeLoading(true);
+      controller = new AbortController();
+      try {
         if (!auth.currentUser) await loginAsGuest().catch(() => undefined);
-        if (!alive || !auth.currentUser || isPlaybackActive()) return;
+        if (!alive || !auth.currentUser) {
+          scheduleRetry();
+          return;
+        }
         const items = await fetchYouTubeHomeMovies(controller.signal);
-        if (!alive || !items.length) return;
-        startTransition(() => setYoutubeHomeItems(items));
-        try {
-          localStorage.setItem('yucine-youtube-home-v1', JSON.stringify({ at: Date.now(), items }));
-        } catch { /* cache é só aceleração */ }
-      })();
-    }, 1800);
-    return () => { alive = false; controller.abort(); cancelIdle(idleId); };
+        if (!alive) return;
+        if (items.length) {
+          attempt = 0;
+          startTransition(() => setYoutubeHomeItems(items));
+          try {
+            localStorage.setItem('yucine-youtube-home-v2', JSON.stringify({ at: Date.now(), items }));
+          } catch { /* cache é só aceleração */ }
+          setYoutubeHomeLoading(false);
+          return;
+        }
+        // Vazio/falha parcial: a fileira continua visível carregando
+        // e tenta de novo sozinha, sem depender de fechar o app.
+        scheduleRetry();
+      } finally {
+        inFlight = false;
+      }
+    };
+    const retryWhenVisible = () => {
+      if (document.visibilityState === 'visible') void load();
+    };
+    void load();
+    document.addEventListener('visibilitychange', retryWhenVisible);
+    window.addEventListener('focus', retryWhenVisible);
+    window.addEventListener('online', retryWhenVisible);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+      controller?.abort();
+      document.removeEventListener('visibilitychange', retryWhenVisible);
+      window.removeEventListener('focus', retryWhenVisible);
+      window.removeEventListener('online', retryWhenVisible);
+    };
   }, [user, localGuest]);
   const visibleCatalogHome = useMemo<CatalogHome>(() => {
     const visible = (items: VideoItem[]) => withoutTooShortVideos(items, { hideShortCatalog: true });
@@ -1064,7 +1114,7 @@ function YuCineApp() {
   // Resultado da busca é só catálogo, sem fonte dentro do card. A fonte
   // é procurada ao abrir o título e só libera o Assistir lá dentro.
   const displayedSearchResults = useMemo(
-    () => withoutTooShortVideos(searchResults, { hideShortCatalog: true }),
+    () => withoutTooShortVideos(searchResults.filter(isFilmOrSeriesSearchResult), { hideShortCatalog: true }),
     [searchResults]
   );
   const homeCombinedRef = useRef<VideoItem[]>([]);
@@ -1299,7 +1349,7 @@ function YuCineApp() {
     const mergeResults = (...lists: VideoItem[][]) => {
       const seen = new Set<string>();
       const out: VideoItem[] = [];
-      for (const list of lists) for (const item of list) {
+      for (const list of lists) for (const item of list.filter(isFilmOrSeriesSearchResult)) {
         const key = item.catalogKey || item.videoKey;
         if (seen.has(key)) continue;
         const itemWords = new Set(norm(`${item.title} ${item.rawTitle || ''} ${item.posterSearchTitle || ''}`)
@@ -2554,6 +2604,7 @@ function YuCineApp() {
           catalogSeries={visibleCatalogHome.series}
           catalogGenres={visibleCatalogHome.genres}
           youtubeMovies={visibleYoutubeMovies}
+          youtubeLoading={youtubeHomeLoading}
           loading={catalogLoading || telegramLoading}
           onPlay={(v, q, s) => void handlePlayVideo(v, q, s)}
           onToggleFavorite={(v) => void handleToggleFavorite(v)}
