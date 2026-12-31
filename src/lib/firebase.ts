@@ -26,6 +26,7 @@ import {
   getFirestore,
   limit,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -113,7 +114,8 @@ export function sanitizeId(raw: string): string {
 
 function safeUrl(url?: string): string {
   if (!url) return '';
-  const trimmed = url.trim().slice(0, 1000);
+  const trimmed = url.trim().slice(0, 260000);
+  if (/^data:image\/(jpeg|png|webp);base64,[a-z0-9+/=]+$/i.test(trimmed)) return trimmed;
   if (
     trimmed.startsWith('/api/') ||
     trimmed.startsWith('/assets/') ||
@@ -156,6 +158,107 @@ export async function loginWithGoogle(): Promise<User> {
 export async function loginWithEmail(email: string, password: string): Promise<User> {
   const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
   return cred.user;
+}
+
+export const RESERVED_USERNAMES = new Set(['yuke', 'alan', 'davi']);
+const RESERVED_OWNER_EMAIL = 'alanvictorsms@gmail.com';
+
+export function normalizeUsername(raw: string): string {
+  return raw.trim().replace(/^@+/, '').toLowerCase();
+}
+
+export function validateUsername(raw: string): { username: string; error?: string } {
+  const username = normalizeUsername(raw);
+  if (!/^[a-z0-9](?:[a-z0-9._]{1,22}[a-z0-9])?$/.test(username) || username.includes('..')) {
+    return { username, error: 'Use de 3 a 24 letras, números, ponto ou underline, sem começar ou terminar com ponto.' };
+  }
+  return { username };
+}
+
+export async function resolveUsernameEmail(raw: string): Promise<string | null> {
+  const { username, error } = validateUsername(raw);
+  if (error) return null;
+  try {
+    const snap = await getDoc(doc(db, 'usernames', username));
+    if (!snap.exists()) return null;
+    const email = String(snap.data().email || '').trim().toLowerCase();
+    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function loginWithIdentifier(identifier: string, password: string): Promise<User> {
+  const value = identifier.trim();
+  const email = value.includes('@') && !value.startsWith('@') ? value : await resolveUsernameEmail(value);
+  if (!email) {
+    const err = new Error('username-not-found') as Error & { code?: string };
+    err.code = 'auth/invalid-credential';
+    throw err;
+  }
+  return loginWithEmail(email, password);
+}
+
+export async function checkUsernameAvailability(raw: string, currentUid?: string): Promise<{ available: boolean; error?: string }> {
+  const { username, error } = validateUsername(raw);
+  if (error) return { available: false, error };
+  if (RESERVED_USERNAMES.has(username) && auth.currentUser?.email?.toLowerCase() !== RESERVED_OWNER_EMAIL) {
+    return { available: false, error: 'Esse nome de usuário é reservado.' };
+  }
+  try {
+    const snap = await getDoc(doc(db, 'usernames', username));
+    if (!snap.exists() || snap.data().uid === currentUid) return { available: true };
+    return { available: false, error: 'Esse nome de usuário já está em uso.' };
+  } catch {
+    return { available: false, error: 'Não foi possível conferir agora.' };
+  }
+}
+
+export async function claimUsername(user: User, raw: string): Promise<{ username: string }> {
+  if (user.isAnonymous || !user.email) throw new Error('Entre com sua conta para escolher um nome de usuário.');
+  const { username, error } = validateUsername(raw);
+  if (error) throw new Error(error);
+  if (RESERVED_USERNAMES.has(username) && user.email.toLowerCase() !== RESERVED_OWNER_EMAIL) {
+    throw new Error('Esse nome de usuário é reservado.');
+  }
+  const usernameRef = doc(db, 'usernames', username);
+  const userRef = doc(db, 'users', user.uid);
+  await runTransaction(db, async (tx) => {
+    const [claimed, profile] = await Promise.all([tx.get(usernameRef), tx.get(userRef)]);
+    if (claimed.exists() && claimed.data().uid !== user.uid) {
+      throw new Error('Esse nome de usuário já está em uso.');
+    }
+    const previous = profile.exists() ? normalizeUsername(String(profile.data().username || '')) : '';
+    const previousRef = previous && previous !== username ? doc(db, 'usernames', previous) : null;
+    const previousSnap = previousRef ? await tx.get(previousRef) : null;
+    tx.set(usernameRef, {
+      uid: user.uid,
+      email: user.email!.toLowerCase(),
+      username,
+      updatedAt: serverTimestamp(),
+    });
+    if (profile.exists()) {
+      tx.update(userRef, { username, updatedAt: serverTimestamp() });
+    } else {
+      tx.set(userRef, {
+        ownerId: user.uid,
+        displayName: (user.displayName || user.email!.split('@')[0]).slice(0, 80),
+        photoUrl: user.photoURL && /^https?:\/\//i.test(user.photoURL) ? user.photoURL.slice(0, 500) : '',
+        username,
+        hiddenChannels: [],
+        theme: DEFAULT_PREFERENCES.theme,
+        accentColor: DEFAULT_PREFERENCES.accentColor,
+        autoNextEpisode: DEFAULT_PREFERENCES.autoNextEpisode,
+        defaultSpeed: DEFAULT_PREFERENCES.defaultSpeed,
+        defaultQuality: DEFAULT_PREFERENCES.defaultQuality,
+        wifiOnlyDownloads: DEFAULT_PREFERENCES.wifiOnlyDownloads,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    if (previousRef && previousSnap?.exists() && previousSnap.data().uid === user.uid) tx.delete(previousRef);
+  });
+  return { username };
 }
 
 export async function registerWithEmail(name: string, email: string, password: string): Promise<User> {
@@ -233,13 +336,13 @@ export async function loadOrCreateProfile(user: User): Promise<UserPreferences> 
   }
 }
 
-export async function loadUserProfileInfo(uid: string): Promise<{ displayName: string; photoUrl: string }> {
+export async function loadUserProfileInfo(uid: string): Promise<{ displayName: string; photoUrl: string; username: string }> {
   try {
     const snap = await getDoc(doc(db, 'users', uid));
-    if (!snap.exists()) return { displayName: '', photoUrl: '' };
+    if (!snap.exists()) return { displayName: '', photoUrl: '', username: '' };
     const d = snap.data();
-    return { displayName: String(d.displayName || '').slice(0, 80), photoUrl: String(d.photoUrl || '').slice(0, 500) };
-  } catch { return { displayName: '', photoUrl: '' }; }
+    return { displayName: String(d.displayName || '').slice(0, 80), photoUrl: safeUrl(String(d.photoUrl || '')), username: normalizeUsername(String(d.username || '')) };
+  } catch { return { displayName: '', photoUrl: '', username: '' }; }
 }
 
 export async function saveUserPreferences(uid: string, patch: Partial<UserPreferences>): Promise<void> {
@@ -292,10 +395,10 @@ export async function updateUserProfileInfo(
   photoUrl?: string
 ): Promise<{ displayName: string; photoUrl: string }> {
   const cleanName = displayName.trim().slice(0, 80) || 'Usuário';
-  const cleanPhoto = safeUrl(photoUrl).slice(0, 500);
+  const cleanPhoto = safeUrl(photoUrl);
   await updateProfile(user, {
     displayName: cleanName,
-    photoURL: cleanPhoto || '',
+    photoURL: /^https?:\/\//i.test(cleanPhoto) ? cleanPhoto.slice(0, 500) : '',
   });
   const path = `users/${user.uid}`;
   try {

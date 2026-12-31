@@ -45,7 +45,7 @@ export function getCachedMediaToken(): string | null {
 }
 
 function captureTokenFromUrl(url?: string) {
-  if (!url || !url.startsWith('/api/telegram/')) return;
+  if (!url || !(url.startsWith('/api/telegram/') || url.startsWith('/api/drive/'))) return;
   const idx = url.indexOf('mt=');
   if (idx === -1) return;
   const raw = url.slice(idx + 3).split('&')[0];
@@ -98,7 +98,7 @@ export async function refreshMediaToken(force = false): Promise<string | null> {
 }
 
 export function withFreshMediaToken(url: string, token: string | null): string {
-  if (!url || !token || !url.startsWith('/api/telegram/')) return url;
+  if (!url || !token || !(url.startsWith('/api/telegram/') || url.startsWith('/api/drive/'))) return url;
   const base = url.split('?')[0];
   return `${base}?mt=${encodeURIComponent(token)}`;
 }
@@ -255,7 +255,7 @@ export async function fetchPublicCatalog(
 const prefetchedStarts = new Set<string>();
 let prefetchInFlight = 0;
 export function prefetchVideoStart(streamUrl?: string) {
-  if (!streamUrl || !streamUrl.includes('/api/telegram/stream/')) return;
+  if (!streamUrl || !(streamUrl.includes('/api/telegram/stream/') || streamUrl.includes('/api/drive/stream/'))) return;
   const token = getCachedMediaToken();
   const url = withFreshMediaToken(streamUrl, token);
   const dedupeKey = url.split('?')[0];
