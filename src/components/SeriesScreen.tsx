@@ -143,7 +143,7 @@ export const SeriesScreen: React.FC<SeriesScreenProps> = ({ series, history, onB
       <div className="mx-auto max-w-3xl px-5 sm:px-7 pt-3 space-y-4">
         <div className="flex items-start gap-4">
           <div className="w-[104px] shrink-0 overflow-hidden rounded-2xl border border-[var(--yc-border)]">
-            <VideoPoster src={series.posterUrl} title={series.title} year={series.year} customPoster={series.posterIsCustom} preferWebPoster={!series.posterIsCustom && Boolean(series.posterSearchTitle || (series.seriesTitle && series.seriesTitle !== series.channelName))} webPosterTitle={series.posterSearchTitle || series.seriesTitle || series.title} aspect="poster" priority className="w-full" />
+            <VideoPoster src={series.posterUrl} title={series.title} year={series.year} customPoster={series.posterIsCustom} officialPosterOnly directPosterIsOfficial={series.source === 'catalog'} preferWebPoster={Boolean(series.posterSearchTitle || (series.seriesTitle && series.seriesTitle !== series.channelName))} webPosterTitle={series.posterSearchTitle || series.seriesTitle || series.title} aspect="poster" priority className="w-full" />
           </div>
           <div className="min-w-0 space-y-2 pt-0.5">
             <h2 className="font-display text-[22px] font-bold leading-tight text-[var(--yc-text)]">{series.title}</h2>
@@ -266,7 +266,7 @@ export const SeriesScreen: React.FC<SeriesScreenProps> = ({ series, history, onB
                   className="flex min-w-0 flex-1 items-center gap-3.5 py-3 pr-8 text-left hover:opacity-85 transition"
                 >
                   <span className="relative h-[72px] w-[54px] shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
-                    <VideoPoster src={series.posterUrl || episode.posterUrl} title={series.title} year={series.year} customPoster={Boolean(series.posterIsCustom)} disableWebPoster aspect="video" className="h-full w-full" />
+                    <VideoPoster src={series.posterUrl} title={series.title} year={series.year} customPoster={Boolean(series.posterIsCustom)} officialPosterOnly directPosterIsOfficial={series.source === 'catalog'} webPosterTitle={series.posterSearchTitle || series.seriesTitle || series.title} aspect="video" className="h-full w-full" />
                     {progress?.completed && (
                       <span className="absolute inset-0 flex items-center justify-center bg-black/45 text-white">
                         <Check className="h-5 w-5" />

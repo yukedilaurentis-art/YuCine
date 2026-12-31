@@ -26,6 +26,7 @@ import { VideoPoster } from './VideoPoster';
 import { EpisodeEditButton } from './EpisodeEdit';
 import { prefetchVideoStart, refreshMediaToken, withFreshMediaToken } from '../lib/api';
 import { YuCineLogo } from './YuCineLogo';
+import { episodeDisplayTitle } from '../../shared/displayTitle';
 
 interface VideoPlayerOverlayProps {
   video: VideoItem;
@@ -119,6 +120,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   const [loadingMedia, setLoadingMedia] = useState(true);
   const [srcOverride, setSrcOverride] = useState('');
   const recoveryAttemptsRef = useRef(0);
+  const hlsRef = useRef<{ destroy: () => void } | null>(null);
   const recoveryTimerRef = useRef<number | null>(null);
   const recoveryInFlightRef = useRef(false);
   const recoveryPositionRef = useRef(0);
@@ -199,6 +201,47 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     const sep = upgraded.includes('?') ? '&' : '?';
     return `${upgraded}${sep}start=${Math.floor(transcodeOffsetSec)}`;
   }, [rawBaseSrc, useTranscodeMode, transcodeOffsetSec]);
+  const displayTitle = episodeDisplayTitle(video);
+  const isHlsSrc = Boolean(
+    video.mimeType?.includes('mpegurl') ||
+    (() => { try { return decodeURIComponent(activeSrc).toLowerCase().includes('.m3u8'); } catch { return activeSrc.toLowerCase().includes('.m3u8'); } })()
+  );
+  const nativeHls = typeof document !== 'undefined' &&
+    Boolean(document.createElement('video').canPlayType('application/vnd.apple.mpegurl'));
+  const needsHlsJs = isHlsSrc && !nativeHls;
+
+  // HLS de fonte por site: Safari/iPhone toca nativo; Chrome/Android
+  // usa hls.js carregado só quando precisa.
+  useEffect(() => {
+    if (!needsHlsJs || !activeSrc) return;
+    let cancelled = false;
+    let hls: { destroy: () => void } | null = null;
+    void import('hls.js').then(({ default: Hls }) => {
+      const el = videoRef.current;
+      if (cancelled || !el || !Hls.isSupported()) return;
+      const instance = new Hls({ enableWorker: true });
+      hls = instance;
+      hlsRef.current = instance;
+      instance.loadSource(activeSrc);
+      instance.attachMedia(el);
+      instance.on(Hls.Events.MANIFEST_PARSED, () => {
+        if (!cancelled) void el.play().catch(() => undefined);
+      });
+      instance.on(Hls.Events.ERROR, (_event, data) => {
+        if (!data.fatal || cancelled) return;
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR) instance.startLoad();
+        else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) instance.recoverMediaError();
+        else setMediaError(true);
+      });
+    }).catch(() => { if (!cancelled) setMediaError(true); });
+    return () => {
+      cancelled = true;
+      try { hls?.destroy(); } catch { /* ignore */ }
+      if (hlsRef.current === hls) hlsRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSrc, needsHlsJs]);
+
 
   const visibleQueue = withoutTooShortVideos(queue.flatMap((v) => (v.episodes?.length ? v.episodes : [v])));
   const currentQueueIdx = visibleQueue.findIndex((v) => v.videoKey === video.videoKey);
@@ -331,7 +374,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     if (!('mediaSession' in navigator)) return;
     try {
       navigator.mediaSession.metadata = new MediaMetadata({
-        title: video.title,
+        title: displayTitle,
         artist: video.channelName || 'YuCine',
         album: 'YuCine',
         artwork: video.posterUrl
@@ -345,7 +388,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     } catch {
       // ignore unsupported MediaSession handlers
     }
-  }, [video.title, video.channelName, video.posterUrl]);
+  }, [displayTitle, video.channelName, video.posterUrl]);
 
   // Picture-in-Picture ao sair do app tocando (iPhone web app usa webkit)
   useEffect(() => {
@@ -567,7 +610,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
             <video
               key={activeSrc}
               ref={videoRef}
-              src={activeSrc}
+              src={needsHlsJs ? undefined : activeSrc}
               playsInline
               autoPlay
               // @ts-expect-error autoPictureInPicture ainda nao esta nos tipos
@@ -717,7 +760,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
                 >
                   {playing ? <Pause className="h-4 w-4 fill-current" /> : <Play className="h-4 w-4 fill-current ml-0.5" />}
                 </button>
-                <p className="min-w-0 flex-1 truncate text-[11px] font-semibold leading-tight text-white">{video.title}</p>
+                <p className="min-w-0 flex-1 truncate text-[11px] font-semibold leading-tight text-white">{displayTitle}</p>
               </div>
               <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[3px] bg-white/20">
                 <div
@@ -873,7 +916,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
         <div>
           <div className="flex items-start gap-2">
             <h1 className="min-w-0 font-display text-[24px] sm:text-[28px] font-bold leading-tight text-[var(--yc-text)] text-balance">
-              {video.title}
+              {displayTitle}
             </h1>
             {onEditEpisode && (
               <button type="button" aria-label="Editar" title="Editar" onClick={() => onEditEpisode(video)} className="mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--yc-text-muted)] transition hover:text-[var(--yc-text)] active:scale-95">
@@ -989,7 +1032,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
                   className="flex min-w-0 flex-1 items-center gap-3 py-3 pr-8 text-left hover:opacity-85 transition"
                 >
                   <div className="h-[72px] w-[54px] shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
-                    <VideoPoster src={item.posterUrl} title={item.seriesTitle || item.title} year={item.year} customPoster={item.posterIsCustom} disableWebPoster={Boolean(item.episodeNumber)} webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title} aspect="video" className="h-full w-full" />
+                    <VideoPoster src={item.posterUrl} title={item.seriesTitle || item.title} year={item.year} customPoster={item.posterIsCustom} officialPosterOnly directPosterIsOfficial={item.source === 'catalog'} webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title} aspect="video" className="h-full w-full" />
                   </div>
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-[14px] font-semibold text-[var(--yc-text)]">{isSeriesQueue ? episodeLabel(item) : item.title}</p>

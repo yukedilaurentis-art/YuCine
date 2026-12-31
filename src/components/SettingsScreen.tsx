@@ -6,12 +6,15 @@ import {
   ChevronRight,
   Eye,
   EyeOff,
+  Globe,
   Info,
   ListVideo,
   Loader2,
   LogOut,
   Moon,
   Play,
+  Plus,
+  RefreshCw,
   Send,
   Smartphone,
   Sparkles,
@@ -22,6 +25,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  ChannelItem,
   TelegramStatus,
   ThemeMode,
   AccentColor,
@@ -30,6 +34,7 @@ import type {
   UserWatchList,
   HiddenChannel,
   TelegramSourcePrefs,
+  WebSource,
 } from '../../shared/types';
 import { DEFAULT_TELEGRAM_SOURCES } from '../../shared/types';
 import { usePWAInstall } from '../hooks/usePWAInstall';
@@ -38,6 +43,7 @@ import { isVerifiedAccount } from '../lib/verified';
 
 export type SettingsPage =
   | 'root'
+  | 'sources'
   | 'account'
   | 'telegram'
   | 'appearance'
@@ -75,6 +81,12 @@ interface SettingsScreenProps {
   username?: string;
   onCheckUsername?: (username: string) => Promise<{ available: boolean; error?: string }>;
   onUpdateUsername?: (username: string) => Promise<{ ok: boolean; username?: string; error?: string }>;
+  channels?: ChannelItem[];
+  webSources?: WebSource[];
+  onAddWebSource?: (url: string) => Promise<{ ok: boolean; error?: string; count?: number }>;
+  onRemoveWebSource?: (sourceId: string) => void;
+  onRefreshWebSource?: (source: WebSource) => Promise<{ ok: boolean; error?: string; count?: number }>;
+  onOpenChannel?: (channel: ChannelItem) => void;
 }
 
 const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2];
@@ -104,6 +116,12 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   username = '',
   onCheckUsername,
   onUpdateUsername,
+  channels = [],
+  webSources = [],
+  onAddWebSource,
+  onRemoveWebSource,
+  onRefreshWebSource,
+  onOpenChannel,
 }) => {
   const [page, setPage] = useState<SettingsPage>(initialPage);
   const [openedTgFromAccount, setOpenedTgFromAccount] = useState(false);
@@ -129,6 +147,10 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [usernameBusy, setUsernameBusy] = useState(false);
   const [usernameMsg, setUsernameMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [usernameAvailable, setUsernameAvailable] = useState<boolean | null>(null);
+  const [sourceUrl, setSourceUrl] = useState('');
+  const [sourceBusy, setSourceBusy] = useState(false);
+  const [refreshingSourceId, setRefreshingSourceId] = useState('');
+  const [sourceMsg, setSourceMsg] = useState<{ ok: boolean; text: string } | null>(null);
   useEffect(() => { if (!usernameOpen) setEditUsername(username); }, [username, usernameOpen]);
   useEffect(() => {
     if (!usernameOpen || !onCheckUsername) return;
@@ -168,6 +190,33 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     } else {
       setPwdMsg({ ok: false, text: res.error || 'Erro ao definir senha.' });
     }
+  };
+
+  const handleAddSource = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const url = sourceUrl.trim();
+    if (!url || !onAddWebSource || sourceBusy) return;
+    setSourceBusy(true);
+    setSourceMsg(null);
+    const res = await onAddWebSource(url);
+    setSourceBusy(false);
+    if (res.ok) {
+      setSourceUrl('');
+      setSourceMsg({ ok: true, text: res.count ? `Fonte adicionada · ${res.count} vídeos` : 'Fonte adicionada' });
+    } else {
+      setSourceMsg({ ok: false, text: res.error || 'Não há vídeos nesse site.' });
+    }
+  };
+
+  const handleRefreshSource = async (source: WebSource) => {
+    if (!onRefreshWebSource || refreshingSourceId) return;
+    setRefreshingSourceId(source.id);
+    setSourceMsg(null);
+    const res = await onRefreshWebSource(source);
+    setRefreshingSourceId('');
+    setSourceMsg(res.ok
+      ? { ok: true, text: res.count ? `Fonte atualizada · ${res.count} vídeos` : 'Fonte atualizada' }
+      : { ok: false, text: res.error || 'Não foi possível reler esse site agora.' });
   };
 
   const handleBack = () => {
@@ -230,6 +279,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
   const pageTitle: Record<SettingsPage, string> = {
     root: 'Configurações',
+    sources: 'Fontes',
     account: 'Conta',
     telegram: 'Telegram',
     appearance: 'Aparência',
@@ -255,6 +305,12 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           ? 'Conta conectada e Telegram ativo'
           : 'Gerencie sua conta e conecte o Telegram',
       icon: UserIcon,
+    },
+    {
+      id: 'sources',
+      label: 'Fontes',
+      subtitle: `${webSources.length + (telegramStatus.connected ? 1 : 0)} fontes · ${channels.length} canais`,
+      icon: Globe,
     },
     { id: 'appearance', label: 'Aparência', subtitle: 'Tema, cores e interface', icon: Moon },
     { id: 'playback', label: 'Reprodução', subtitle: 'Velocidade e próximo episódio', icon: Play },
@@ -340,6 +396,142 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
             <p className="pt-2 text-center text-[12.5px] yc-muted">YuCine · Versão 2.4.1</p>
           </>
+        )}
+
+        {page === 'sources' && (
+          <div className="space-y-5">
+            <form onSubmit={handleAddSource} className="rounded-[26px] yc-glass-panel p-4 space-y-3">
+              <p className="font-display text-[16px] font-semibold text-[var(--yc-text)]">Adicionar fonte</p>
+              <input
+                type="url"
+                inputMode="url"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                value={sourceUrl}
+                onChange={(e) => setSourceUrl(e.target.value)}
+                placeholder="https://site.com"
+                className="h-12 w-full rounded-2xl yc-surface px-4 text-[15px] text-[var(--yc-text)] placeholder:text-[var(--yc-text-muted)] focus:outline-none focus:border-violet-500"
+              />
+              {sourceMsg && (
+                <p className={`text-[13.5px] ${sourceMsg.ok ? 'text-emerald-400' : 'text-rose-400'}`}>
+                  {sourceMsg.text}
+                </p>
+              )}
+              <button
+                type="submit"
+                disabled={sourceBusy || !sourceUrl.trim()}
+                className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-gradient-to-r from-blue-600 to-violet-600 text-[15px] font-semibold text-white disabled:opacity-60"
+              >
+                {sourceBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
+                <span>{sourceBusy ? 'Procurando vídeos' : 'Adicionar fonte'}</span>
+              </button>
+            </form>
+
+            <section className="space-y-3">
+              <h2 className="font-display text-[17px] font-semibold text-[var(--yc-text)]">Suas fontes</h2>
+              <div className="overflow-hidden rounded-[26px] yc-glass-panel yc-divide-y">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!isGuest) {
+                      setOpenedTgFromAccount(false);
+                      setPage('telegram');
+                    }
+                  }}
+                  className="flex w-full items-center gap-3.5 px-4 py-4 text-left hover:bg-white/[0.04] transition"
+                >
+                  <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl yc-icon-ring text-[var(--yc-text)]">
+                    <Send className="h-5 w-5" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[15px] font-semibold text-[var(--yc-text)]">Telegram</span>
+                    <span className="block truncate text-[12.5px] yc-muted">
+                      {telegramStatus.connected
+                        ? [telegramStatus.phoneMasked, telegramStatus.username ? `@${telegramStatus.username}` : '']
+                            .filter(Boolean).join(' · ') || 'Conectado'
+                        : 'Não conectado'}
+                    </span>
+                  </span>
+                  {telegramStatus.connected
+                    ? <Check className="h-4 w-4 shrink-0 text-emerald-400" />
+                    : <ChevronRight className="h-4 w-4 shrink-0 yc-muted" />}
+                </button>
+
+                {webSources.map((source) => (
+                  <div key={source.id} className="flex items-center gap-3.5 px-4 py-4">
+                    <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl yc-icon-ring text-[var(--yc-text)]">
+                      <Globe className="h-5 w-5" />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[15px] font-semibold text-[var(--yc-text)]">{source.title}</span>
+                      <span className="block truncate text-[12.5px] yc-muted">
+                        {source.host} · {source.items.length} vídeos
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={`Reler ${source.title}`}
+                      title="Reler fonte"
+                      disabled={refreshingSourceId === source.id}
+                      onClick={() => void handleRefreshSource(source)}
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full yc-surface text-[var(--yc-text)] disabled:opacity-60"
+                    >
+                      <RefreshCw className={`h-4 w-4 ${refreshingSourceId === source.id ? 'animate-spin' : ''}`} />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Remover ${source.title}`}
+                      title="Remover fonte"
+                      onClick={() => onRemoveWebSource?.(source.id)}
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full yc-surface text-rose-400"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </section>
+
+            <section className="space-y-3">
+              <h2 className="font-display text-[17px] font-semibold text-[var(--yc-text)]">Seus canais</h2>
+              {channels.length === 0 ? (
+                <div className="rounded-[26px] yc-glass-panel px-4 py-8 text-center text-[14px] yc-muted">
+                  Nenhum canal
+                </div>
+              ) : (
+                <div className="overflow-hidden rounded-[26px] yc-glass-panel yc-divide-y">
+                  {channels.map((channel) => (
+                    <button
+                      key={channel.id}
+                      type="button"
+                      onClick={() => onOpenChannel?.(channel)}
+                      className="flex w-full items-center gap-3.5 px-4 py-3.5 text-left hover:bg-white/[0.04] transition"
+                    >
+                      <span className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-full yc-icon-ring text-sm font-semibold text-[var(--yc-text)]">
+                        {channel.photoUrl ? (
+                          <img src={channel.photoUrl} alt={channel.title} referrerPolicy="no-referrer" className="h-full w-full object-cover" />
+                        ) : (
+                          channel.title.slice(0, 1).toUpperCase()
+                        )}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[15px] font-semibold text-[var(--yc-text)]">{channel.title}</span>
+                        <span className="block truncate text-[12.5px] yc-muted">
+                          {channel.videoCount
+                            ? `${channel.videoCount} vídeos`
+                            : channel.username
+                              ? `@${channel.username}`
+                              : 'Canal'}
+                        </span>
+                      </span>
+                      <ChevronRight className="h-4 w-4 shrink-0 yc-muted" />
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
         )}
 
         {page === 'account' && (

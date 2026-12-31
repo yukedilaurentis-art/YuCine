@@ -19,6 +19,12 @@ interface VideoPosterProps {
   // Episodio: nada de capa automatica propria. Mostra a capa normal que
   // veio no item (a mesma capa da serie em todos os episodios).
   disableWebPoster?: boolean;
+  // Home/busca/catálogo: só capa oficial do catálogo, capa manual ou
+  // capa automática estrita. Miniatura da fonte não aparece; sem capa
+  // confiável fica o degradê com o título.
+  officialPosterOnly?: boolean;
+  // O link direto que veio no item já é a capa oficial do catálogo.
+  directPosterIsOfficial?: boolean;
 }
 
 // Capa NUNCA vazia: embaixo sempre existe fundo bonito com o titulo.
@@ -96,12 +102,15 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
   webPosterTitle,
   customPoster = false,
   disableWebPoster = false,
+  officialPosterOnly = false,
+  directPosterIsOfficial = false,
 }) => {
   const srcKey = normalizeKey(src);
   const searchTitle = webPosterTitle || title;
   // Capa que ja veio pronta por link (catalogo/manual): nao pesquisa
   // outra por cima. Era isso que trocava a capa do Merlin ao entrar.
-  const hasDirectCover = /^https?:\/\//i.test(src || '');
+  const hasDirectCover = /^https?:\/\//i.test(src || '')
+    && (!officialPosterOnly || directPosterIsOfficial || customPoster);
   const cachedWeb = disableWebPoster || hasDirectCover || customPoster || src?.startsWith('data:image/') || src?.startsWith('blob:') ? '' : getCachedWebPoster(searchTitle, year, preferWebPoster);
 
   const directSrc = src && (src.startsWith('data:image/') || src.startsWith('blob:')) ? src : '';
@@ -118,7 +127,7 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
   const timersRef = useRef<number[]>([]);
   const mountedRef = useRef(true);
   const lastKeyRef = useRef(srcKey);
-  const webTitleKey = `${preferWebPoster ? 'series' : 'movie'}:${searchTitle}:${year || ''}`;
+  const webTitleKey = `${preferWebPoster ? 'series' : 'movie'}:${searchTitle}:${year || ''}:${officialPosterOnly ? 'oficial' : 'normal'}:${directPosterIsOfficial ? 'catalogo' : ''}`;
   const lastWebTitleRef = useRef(webTitleKey);
 
   useEffect(() => {
@@ -232,6 +241,7 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
   const tgWanted = webResolved && !webPoster || tgDelayPassed;
   useEffect(() => {
     if (!src || directSrc || !isSafeMediaUrl(src) || exhausted || !tgWanted) return;
+    if (officialPosterOnly && !directPosterIsOfficial && !customPoster) return;
     const cached = blobCache.get(srcKey);
     if (cached) { setTgSrc(cached); setTgLoaded(true); return; }
     let active = true;
@@ -258,7 +268,7 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
   const fallbackTitle = (title || channelName || 'YuCine').trim();
   const initial = fallbackTitle.replace(/^[^A-Za-zÀ-ÿ0-9]+/, '').charAt(0).toUpperCase() || 'Y';
   const showWeb = Boolean(webSrc);
-  const showTg = Boolean(tgSrc) && !webLoaded;
+  const showTg = Boolean(tgSrc) && !webLoaded && (!officialPosterOnly || directPosterIsOfficial || customPoster);
 
   return (
     <div

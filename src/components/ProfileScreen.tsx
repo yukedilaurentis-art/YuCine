@@ -36,6 +36,7 @@ import type {
 import { formatDuration, formatRemaining } from '../lib/format';
 import { isVerifiedAccount } from '../lib/verified';
 import { VideoPoster } from './VideoPoster';
+import { progressDisplayTitle } from '../../shared/displayTitle';
 import { YuCineLogo } from './YuCineLogo';
 
 export type ProfileSubpage =
@@ -397,7 +398,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
                                 className="flex min-w-0 flex-1 items-center gap-3 text-left"
                               >
                                 <div className="h-16 w-12 shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
-                                  <VideoPoster src={item.posterUrl} title={item.title} year={item.year} customPoster={item.posterIsCustom} preferWebPoster={Boolean(!item.posterIsCustom && (item.episodes?.length || item.posterSearchTitle))} webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title} aspect="video" className="h-full w-full" />
+                                  <VideoPoster src={item.posterUrl} title={item.title} year={item.year} customPoster={item.posterIsCustom} officialPosterOnly directPosterIsOfficial={item.source === 'catalog'} preferWebPoster={Boolean(item.episodes?.length || item.posterSearchTitle)} webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title} aspect="video" className="h-full w-full" />
                                 </div>
                                 <div className="min-w-0 flex-1">
                                   <p className="truncate text-[14.5px] font-semibold text-[var(--yc-text)]">{item.title}</p>
@@ -440,7 +441,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
                       className="flex min-w-0 flex-1 items-center gap-3 text-left"
                     >
                       <div className="h-16 w-12 shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
-                        <VideoPoster src={item.posterUrl} title={item.title} year={item.year} customPoster={item.posterIsCustom} preferWebPoster={Boolean(!item.posterIsCustom && (item.episodes?.length || item.posterSearchTitle))} webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title} aspect="video" className="h-full w-full" />
+                        <VideoPoster src={item.posterUrl} title={item.title} year={item.year} customPoster={item.posterIsCustom} officialPosterOnly directPosterIsOfficial={item.source === 'catalog'} preferWebPoster={Boolean(item.episodes?.length || item.posterSearchTitle)} webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title} aspect="video" className="h-full w-full" />
                       </div>
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-[14.5px] font-semibold text-[var(--yc-text)]">{item.title}</p>
@@ -520,7 +521,10 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
                   const video: VideoItem = {
                     videoKey: entry.videoKey,
                     source: entry.source,
-                    title: entry.title,
+                    title: progressDisplayTitle(entry),
+                    seriesTitle: entry.seriesTitle,
+                    seasonNumber: entry.seasonNumber,
+                    episodeNumber: entry.episodeNumber,
                     channelId: entry.channelId,
                     channelName: entry.channelName,
                     posterUrl: entry.posterUrl,
@@ -537,10 +541,10 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
                         className="flex min-w-0 flex-1 items-center gap-3 text-left"
                       >
                         <div className="relative h-16 w-12 shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
-                          <VideoPoster src={entry.posterUrl} title={entry.title} disableWebPoster aspect="video" className="h-full w-full" />
+                          <VideoPoster src={entry.posterUrl} title={entry.seriesTitle || progressDisplayTitle(entry)} year={entry.year} officialPosterOnly webPosterTitle={entry.seriesTitle || progressDisplayTitle(entry)} aspect="video" className="h-full w-full" />
                         </div>
                         <div className="min-w-0 flex-1">
-                          <p className="truncate text-[14.5px] font-semibold text-[var(--yc-text)]">{entry.title}</p>
+                          <p className="truncate text-[14.5px] font-semibold text-[var(--yc-text)]">{progressDisplayTitle(entry)}</p>
                           <p className="mt-0.5 text-[12px] yc-muted font-mono-num">
                             {entry.durationSec > 0 ? formatRemaining(entry.positionSec, entry.durationSec) : ''}
                           </p>

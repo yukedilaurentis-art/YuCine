@@ -3,6 +3,7 @@ import { Bookmark, ChevronLeft, Clock, ListVideo, Play, Plus, Trash2 } from 'luc
 import type { UserWatchList, VideoItem, WatchProgress } from '../../shared/types';
 import { formatDuration, formatRemaining } from '../lib/format';
 import { VideoPoster } from './VideoPoster';
+import { progressDisplayTitle } from '../../shared/displayTitle';
 import { EpisodeEditButton } from './EpisodeEdit';
 import { YuCineLogo } from './YuCineLogo';
 
@@ -59,7 +60,10 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
   const progressToVideo = (h: WatchProgress): VideoItem => ({
     videoKey: h.videoKey,
     source: h.source,
-    title: h.title,
+    title: progressDisplayTitle(h),
+    seriesTitle: h.seriesTitle,
+    seasonNumber: h.seasonNumber,
+    episodeNumber: h.episodeNumber,
     channelId: h.channelId,
     channelName: h.channelName,
     posterUrl: h.posterUrl,
@@ -137,7 +141,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                     className="flex min-w-0 flex-1 items-center gap-3 text-left"
                   >
                     <div className="h-[72px] w-[54px] shrink-0 overflow-hidden rounded-xl">
-                      <VideoPoster src={item.posterUrl} title={item.title} year={item.year} customPoster={item.posterIsCustom} preferWebPoster={Boolean(!item.posterIsCustom && (item.episodes?.length || item.posterSearchTitle))} webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title} aspect="video" className="h-full w-full" />
+                      <VideoPoster src={item.posterUrl} title={item.title} year={item.year} customPoster={item.posterIsCustom} officialPosterOnly directPosterIsOfficial={item.source === 'catalog'} preferWebPoster={Boolean(item.episodes?.length || item.posterSearchTitle)} webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title} aspect="video" className="h-full w-full" />
                     </div>
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-[14px] font-semibold text-[var(--yc-text)]">{item.title}</p>
@@ -202,7 +206,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                         className="flex min-w-0 flex-1 items-center gap-3 text-left"
                       >
                         <div className="h-[72px] w-[54px] shrink-0 overflow-hidden rounded-xl">
-                          <VideoPoster src={item.posterUrl} title={item.title} year={item.year} customPoster={item.posterIsCustom} preferWebPoster={Boolean(!item.posterIsCustom && (item.episodes?.length || item.posterSearchTitle))} webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title} aspect="video" className="h-full w-full" />
+                          <VideoPoster src={item.posterUrl} title={item.title} year={item.year} customPoster={item.posterIsCustom} officialPosterOnly directPosterIsOfficial={item.source === 'catalog'} preferWebPoster={Boolean(item.episodes?.length || item.posterSearchTitle)} webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title} aspect="video" className="h-full w-full" />
                         </div>
                         <div className="min-w-0 flex-1">
                           <p className="truncate text-[14px] font-semibold text-[var(--yc-text)]">{item.title}</p>
@@ -299,7 +303,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                         className="flex min-w-0 flex-1 items-center gap-3 text-left"
                       >
                         <div className="relative h-[72px] w-[54px] shrink-0 overflow-hidden rounded-xl">
-                          <VideoPoster src={h.posterUrl} title={h.title} disableWebPoster aspect="video" className="h-full w-full" />
+                          <VideoPoster src={h.posterUrl} title={h.seriesTitle || progressDisplayTitle(h)} year={h.year} officialPosterOnly webPosterTitle={h.seriesTitle || progressDisplayTitle(h)} aspect="video" className="h-full w-full" />
                           <div className="absolute inset-x-0 bottom-0 h-1 bg-white/25">
                             <div
                               className="h-full bg-gradient-to-r from-blue-400 to-violet-500"
@@ -308,7 +312,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                           </div>
                         </div>
                         <div className="min-w-0 flex-1">
-                          <p className="truncate text-[14px] font-semibold text-[var(--yc-text)]">{h.title}</p>
+                          <p className="truncate text-[14px] font-semibold text-[var(--yc-text)]">{progressDisplayTitle(h)}</p>
                           <p className="truncate text-[12px] yc-muted font-mono-num">
                             {h.completed ? 'Assistido' : formatRemaining(h.positionSec, h.durationSec) || h.channelName}
                           </p>

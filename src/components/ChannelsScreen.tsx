@@ -4,6 +4,7 @@ import type { ChannelItem, SeriesOverride, VideoItem } from '../../shared/types'
 import { fetchPublicCatalog, fetchTelegramChannelVideos } from '../lib/api';
 import { groupDuplicateVideos } from '../lib/dedupe';
 import { linkSourceItems } from '../lib/catalogLink';
+import { channelDisplayVideos } from '../lib/channelDisplay';
 import { formatDuration } from '../lib/format';
 import { VideoPoster } from './VideoPoster';
 import { EpisodeEditButton } from './EpisodeEdit';
@@ -24,6 +25,7 @@ interface ChannelsScreenProps {
   onEditEpisode?: (item: VideoItem) => void;
 }
 
+
 export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
   channels,
   publicSources,
@@ -38,9 +40,28 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
   catalogItems,
   onEditEpisode,
 }) => {
-  const [videos, setVideos] = useState<VideoItem[]>([]);
+  // Vídeos guardados com o canal dono: ao trocar de canal, o conteúdo
+  // do canal anterior nunca aparece em cima enquanto o novo carrega.
+  const [channelVideos, setChannelVideos] = useState<{ channelId: string; items: VideoItem[] }>({
+    channelId: '',
+    items: [],
+  });
+  const videos = selectedChannel && channelVideos.channelId === selectedChannel.id
+    ? channelVideos.items
+    : [];
+  const setVideos = (items: VideoItem[] | ((prev: VideoItem[]) => VideoItem[])) => {
+    if (!selectedChannel) return;
+    setChannelVideos((prev) => ({
+      channelId: selectedChannel.id,
+      items: typeof items === 'function'
+        ? (items as (prev: VideoItem[]) => VideoItem[])(
+            prev.channelId === selectedChannel.id ? prev.items : [])
+        : items,
+    }));
+  };
   const [nextOffsetId, setNextOffsetId] = useState(0);
-  const [loading, setLoading] = useState(false);
+  const [loadingChannelId, setLoadingChannelId] = useState('');
+  const loading = Boolean(selectedChannel && loadingChannelId === selectedChannel.id);
   const [loadingMore, setLoadingMore] = useState(false);
   const autoPagesRef = useRef(0);
 
@@ -48,9 +69,10 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
     if (!selectedChannel) return;
     let active = true;
     autoPagesRef.current = 0;
-    setLoading(true);
-    setVideos([]);
+    setLoadingChannelId(selectedChannel.id);
+    setChannelVideos({ channelId: selectedChannel.id, items: [] });
     setNextOffsetId(0);
+    window.scrollTo({ top: 0 });
 
     const load = async () => {
       if (selectedChannel.source === 'telegram') {
@@ -64,9 +86,9 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
         setVideos(items);
         setNextOffsetId(0);
       }
-      if (active) setLoading(false);
+      if (active) setLoadingChannelId('');
     };
-    void load().catch(() => { if (active) setLoading(false); });
+    void load().catch(() => { if (active) setLoadingChannelId(''); });
 
     return () => {
       active = false;
@@ -95,6 +117,11 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
   const linkedVideos = useMemo(
     () => linkSourceItems(groupedVideos, catalogItems || [], seriesOverrides),
     [groupedVideos, catalogItems, seriesOverrides]
+  );
+
+  const displayVideos = useMemo(
+    () => channelDisplayVideos(linkedVideos, videos, selectedChannel?.title),
+    [linkedVideos, videos, selectedChannel?.title]
   );
 
   // Canal de serie com muita temporada: a primeira pagina pode comecar na
@@ -178,7 +205,7 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
                 <div key={i} className="yc-skeleton aspect-[3/4] rounded-2xl" />
               ))}
             </div>
-          ) : groupedVideos.length === 0 && !nextOffsetId ? (
+          ) : displayVideos.length === 0 && !nextOffsetId ? (
             <div className="flex flex-col items-center justify-center py-20 text-center">
               <Tv className="h-9 w-9 yc-muted opacity-50 mb-3" />
               <p className="font-display text-[16px] font-medium text-[var(--yc-text)]">Sem vídeos disponíveis</p>
@@ -186,11 +213,11 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
           ) : (
             <>
               <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 items-start">
-                {linkedVideos.map((item) => (
+                {displayVideos.map((item) => (
                   <div key={item.videoKey} className="relative w-full">
                   <button
                     type="button"
-                    onClick={() => onPlay(item, linkedVideos)}
+                    onClick={() => onPlay(item, displayVideos)}
                     className="yc-card group w-full"
                   >
                     <div className="relative overflow-hidden rounded-2xl border border-[var(--yc-border)]">
@@ -198,7 +225,10 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
                         src={item.posterUrl}
                         title={item.title}
                         year={item.year}
-                        customPoster={item.posterIsCustom} preferWebPoster={Boolean(!item.posterIsCustom && (item.posterSearchTitle || (item.episodeNumber && item.seriesTitle && item.seriesTitle !== item.channelName)))}
+                        customPoster={item.posterIsCustom}
+                        preferWebPoster={Boolean(!item.posterIsCustom && item.source === 'catalog' && !item.videoKey.includes('_fonte_'))}
+                        officialPosterOnly={item.source === 'catalog' && !item.videoKey.includes('_fonte_')}
+                        directPosterIsOfficial={item.source === 'catalog' && !item.videoKey.includes('_fonte_')}
                         webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title}
                         aspect="poster"
                         className="w-full transition-transform duration-300 group-hover:scale-[1.03]"

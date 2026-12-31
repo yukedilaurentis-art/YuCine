@@ -159,7 +159,7 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
       <div className="mx-auto max-w-3xl px-5 sm:px-7 pt-3 space-y-4">
         <div className="flex items-start gap-4">
           <div className="w-[118px] shrink-0 overflow-hidden rounded-2xl border border-[var(--yc-border)]">
-            <VideoPoster src={item.posterUrl} title={item.title} year={item.year} customPoster={item.posterIsCustom} aspect="poster" priority className="w-full" />
+            <VideoPoster src={item.posterUrl} title={item.title} year={item.year} customPoster={item.posterIsCustom} officialPosterOnly directPosterIsOfficial={item.source === 'catalog'} aspect="poster" priority className="w-full" />
           </div>
           <div className="min-w-0 space-y-2 pt-0.5">
             <h2 className="font-display text-[22px] font-bold leading-tight text-[var(--yc-text)]">{item.title}</h2>
@@ -317,11 +317,11 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
                   const row = (
                     <>
                       <span className="relative h-[72px] w-[54px] shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
-                        <VideoPoster src={item.posterUrl} title={item.title} year={item.year} customPoster={item.posterIsCustom} disableWebPoster aspect="video" className="h-full w-full" />
+                        <VideoPoster src={item.posterUrl} title={item.title} year={item.year} customPoster={item.posterIsCustom} officialPosterOnly directPosterIsOfficial={item.source === 'catalog'} aspect="video" className="h-full w-full" />
                       </span>
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-[14.5px] font-semibold text-[var(--yc-text)]">
-                          {episode.episode}. {episode.name}
+                          {episode.name}
                         </span>
                         <span className="block truncate text-[12px] yc-muted font-mono-num">
                           {[episode.airdate ? episode.airdate.split('-').reverse().join('/') : '',

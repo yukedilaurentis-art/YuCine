@@ -5,7 +5,8 @@ import { canonicalSeriesKey, normalizeMediaKey } from '../lib/dedupe';
 import { formatDuration, formatRemaining } from '../lib/format';
 import { VideoPoster } from './VideoPoster';
 import { CATALOG_GENRE_DEFS, genreMatches, type CatalogGenreRow } from '../lib/catalog';
-import { linkSourceItems, sameWork } from '../lib/catalogLink';
+import { sameWork } from '../lib/catalogLink';
+import { progressDisplayTitle } from '../../shared/displayTitle';
 import { EpisodeEditButton } from './EpisodeEdit';
 import { YuCineLogo } from './YuCineLogo';
 
@@ -22,17 +23,14 @@ export interface NovelinhaGroup {
 interface HomeScreenProps {
   userName: string;
   userPhoto?: string;
-  featured: VideoItem | null;
   continueItems: Array<WatchProgress & { video: VideoItem }>;
-  novelinhaGroups: NovelinhaGroup[];
   favorites: VideoItem[];
   ratings: Record<string, UserRatingRecord>;
   channels: ChannelItem[];
-  recentItems: VideoItem[];
-  forYouItems: VideoItem[];
-  catalogItems: VideoItem[];
-  // Catálogo público: lançamentos, filmes e séries do mundo.
+  // Catálogo público: lançamentos, novidades, filmes e séries do mundo.
+  // Home não foca em item bruto da fonte; fonte só libera Assistir.
   catalogReleases?: VideoItem[];
+  catalogNews?: VideoItem[];
   catalogMovies?: VideoItem[];
   catalogSeries?: VideoItem[];
   // Fileiras de genero do catalogo: terror, suspense, romance, LGBT...
@@ -195,7 +193,9 @@ const VideoCard: React.FC<{
             title={item.title}
             year={item.year}
             customPoster={item.posterIsCustom}
-            preferWebPoster={Boolean(!item.posterIsCustom && (item.posterSearchTitle || (item.episodeNumber && item.seriesTitle && item.seriesTitle !== item.channelName)))}
+            preferWebPoster={!item.posterIsCustom}
+            officialPosterOnly
+            directPosterIsOfficial={item.source === 'catalog'}
             webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title}
             aspect="poster"
             priority={priority}
@@ -225,15 +225,11 @@ const VideoCard: React.FC<{
 export const HomeScreen: React.FC<HomeScreenProps> = ({
   userName,
   userPhoto,
-  featured,
   continueItems,
-  novelinhaGroups,
   favorites,
   channels,
-  recentItems,
-  forYouItems,
-  catalogItems,
   catalogReleases = [],
+  catalogNews = [],
   catalogMovies = [],
   catalogSeries = [],
   catalogGenres = [],
@@ -262,9 +258,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     return (items: VideoItem[]) => items.filter((item) => matchesHomeFilter(item, activeFilter));
   }, [activeFilter]);
 
-  const filteredRecent = useMemo(() => filterList(recentItems), [filterList, recentItems]);
-  const filteredForYou = useMemo(() => filterList(forYouItems), [filterList, forYouItems]);
-  const filteredCatalog = useMemo(() => filterList(catalogItems), [filterList, catalogItems]);
 
   const filteredContinue = useMemo(
     () => continueItems.filter((entry) => matchesHomeFilter(entry.video, activeFilter)),
@@ -274,14 +267,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   // Destaque de lançamentos: catálogo primeiro; se ele ainda não chegou,
   // usa o melhor item já carregado para a Home nunca abrir com um buraco.
   const heroItems = useMemo(() => {
+    // Destaque só lançamento real/popular do catálogo. Sem catálogo
+    // ainda, fica o esqueleto: item bruto da fonte não vira destaque.
     const pool = [
       ...filterList(catalogReleases),
-      ...filterList(catalogMovies),
-      ...filterList(catalogSeries),
-      ...(featured ? filterList([featured]) : []),
-      ...filteredRecent,
-      ...filteredForYou,
-      ...filteredCatalog,
+      ...filterList(catalogNews),
     ];
     const seen = new Set<string>();
     const items: VideoItem[] = [];
@@ -293,7 +283,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       if (items.length >= 5) break;
     }
     return items;
-  }, [catalogMovies, catalogReleases, catalogSeries, featured, filterList, filteredCatalog, filteredForYou, filteredRecent]);
+  }, [catalogNews, catalogReleases, filterList]);
   const heroItem = heroItems[Math.min(heroIndex, Math.max(0, heroItems.length - 1))] || null;
   const heroIsFavorite = heroItem
     ? favorites.some((favorite) => sameWork(favorite, heroItem))
@@ -332,66 +322,37 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       return row;
     };
 
-    // Novelinhas sao series: entram na fileira Series (e podem aparecer em
-    // Para voce), sem fileira separada repetindo os mesmos titulos.
-    const novelinhaSourceCards: VideoItem[] = novelinhaGroups
-      .filter((group) => group.episodes.length > 0)
-      .map((group) => ({
-            ...group.episodes[0],
-            title: group.title,
-            seriesTitle: group.title,
-            seriesKey: group.seriesKey,
-            posterUrl: group.posterUrl || group.episodes[0].posterUrl,
-            posterIsCustom: group.posterIsCustom,
-            posterSearchTitle: group.posterSearchTitle,
-            audioType: group.audioType || group.episodes[0].audioType,
-            videoKey: `serie_${group.seriesKey.replace(/[^a-zA-Z0-9_-]/g, '_')}`,
-            duration: 0,
-            episodeNumber: undefined,
-            seasonNumber: undefined,
-            episodes: group.episodes,
-          }));
-    const novelinhaCards = linkSourceItems(novelinhaSourceCards, [
+    // Fileiras só do catálogo oficial. Item da fonte feio/antigo não
+    // foca a Home; ele só aparece vinculado dentro do card certo, com
+    // capa oficial e selo "Na sua fonte". Continuar assistindo e Seus
+    // canais continuam sendo da pessoa.
+    const catalogPool = [
+      ...catalogNews,
       ...catalogReleases,
       ...catalogMovies,
       ...catalogSeries,
       ...catalogGenres.flatMap((row) => row.items),
-    ]);
-
-    // Novidades reserva os mais recentes primeiro; Para voce e exibida antes,
-    // mas pega recomendacoes diferentes, sem repetir as novidades.
-    const novidades = take([...filteredRecent, ...filteredCatalog]);
-    const paraVoce = take([...filteredForYou, ...filteredCatalog, ...filterList(novelinhaCards)]);
-    // Lançamentos do catálogo público ja vem vinculados: titulo que a
-    // pessoa tem na fonte entra aqui com "Na sua fonte", sem duplicar.
+    ];
+    // Novidades reserva o recente/popular primeiro; Para você mostra
+    // catálogo popular diferente, sem repetir novidade/destaque.
+    const novidades = take(filterList(catalogNews.length ? catalogNews : catalogReleases));
+    const paraVoce = take(filterList([...catalogPool].sort((a, b) =>
+      (b.popularity || 0) - (a.popularity || 0))));
     const lancamentos = take(filterList(catalogReleases));
-    const series = take([
-      ...filteredCatalog.filter(isSeriesItem),
-      ...filterList(novelinhaCards),
-      ...filterList(catalogSeries),
-    ]);
-    const filmes = take([
-      ...filteredCatalog.filter((item) => !isSeriesItem(item)),
-      ...filterList(catalogMovies),
-    ]);
-    // Generos rolando para baixo: terror, suspense, romance, LGBT e
-    // bastante coisa. Titulo da fonte que casa com o genero entra na
-    // fileira dele; o catalogo completa. Sem repetir titulo ja usado.
+    const series = take(filterList(catalogSeries));
+    const filmes = take(filterList(catalogMovies));
     const genreRows = catalogGenres
       .filter((row) => activeFilter === 'all' || activeFilter === 'movies'
         || activeFilter === 'series' || row.id === activeFilter)
       .map((row) => ({
         id: row.id,
         title: row.title,
-        items: take([
-          ...catalogItems.filter((item) => genreMatches(item, row.id) && matchesHomeFilter(item, activeFilter)),
-          ...filterList(row.items),
-        ]),
+        items: take(filterList(row.items)),
       }))
       .filter((row) => row.items.length > 0);
 
     return { paraVoce, novidades, lancamentos, series, filmes, genreRows };
-  }, [activeFilter, catalogGenres, catalogItems, catalogMovies, catalogReleases, catalogSeries, filterList, filteredCatalog, filteredContinue, filteredForYou, filteredRecent, heroItems, novelinhaGroups]);
+  }, [activeFilter, catalogGenres, catalogMovies, catalogNews, catalogReleases, catalogSeries, filterList, filteredContinue, heroItems]);
 
   const renderRow = (title: string, items: VideoItem[], priorityCount = 0) => (
     items.length > 0 && (
@@ -453,9 +414,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 type="button"
                 onClick={() => setActiveFilter(chip.id)}
                 aria-pressed={active}
-                className={`h-10 shrink-0 rounded-full px-5 text-[13.5px] font-semibold transition whitespace-nowrap active:scale-95 ${
+                className={`yc-chip h-10 shrink-0 rounded-full px-5 text-[13.5px] font-semibold transition whitespace-nowrap active:scale-95 ${
                   active
-                    ? 'bg-violet-500/30 border border-violet-400/70 text-white shadow-[0_0_24px_rgba(124,58,237,0.35)] backdrop-blur-xl'
+                    ? 'bg-violet-500/30 border border-violet-400/70 text-white backdrop-blur-xl'
                     : 'yc-surface text-[var(--yc-text)] hover:border-white/20'
                 }`}
               >
@@ -494,7 +455,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 title={heroItem.title}
                 year={heroItem.year}
                 customPoster={heroItem.posterIsCustom}
-                preferWebPoster={Boolean(!heroItem.posterIsCustom && (heroItem.posterSearchTitle || isSeriesItem(heroItem)))}
+                preferWebPoster={!heroItem.posterIsCustom}
+                officialPosterOnly
+                directPosterIsOfficial={heroItem.source === 'catalog'}
                 webPosterTitle={heroItem.posterSearchTitle || heroItem.seriesTitle || heroItem.title}
                 aspect="hero"
                 priority
@@ -578,23 +541,25 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 <button
                   key={entry.videoKey}
                   type="button"
-                  onClick={() => onPlay(entry.video, catalogItems, entry.positionSec)}
+                  onClick={() => onPlay(entry.video, [entry.video], entry.positionSec)}
                   className="w-[248px] sm:w-[300px] shrink-0 snap-start yc-card group"
                 >
                   <div className="relative aspect-video overflow-hidden rounded-[20px] border border-[var(--yc-border)] bg-black/20">
                     <VideoPoster
                       src={entry.posterUrl}
-                      title={entry.title}
+                      title={progressDisplayTitle(entry)}
                       year={entry.year}
                       customPoster={entry.video.posterIsCustom}
-                      disableWebPoster
-                      webPosterTitle={entry.video.posterSearchTitle || entry.video.seriesTitle || entry.title}
+                      preferWebPoster={!entry.video.posterIsCustom}
+                      officialPosterOnly
+                      directPosterIsOfficial={entry.video.source === 'catalog'}
+                      webPosterTitle={entry.video.posterSearchTitle || entry.seriesTitle || entry.video.seriesTitle || entry.title}
                       aspect="video"
                       priority={idx < 2}
                       className="h-full w-full transition-transform duration-300 group-hover:scale-[1.03]"
                     />
                   </div>
-                  <p className="yc-card-title text-[13.5px] font-semibold text-[var(--yc-text)]">{entry.title}</p>
+                  <p className="yc-card-title text-[13.5px] font-semibold text-[var(--yc-text)]">{progressDisplayTitle(entry)}</p>
                   <div className="yc-card-sub flex items-center justify-between text-[11.5px] yc-muted font-mono-num">
                     <span>{[entry.year, entry.video.audioType].filter(Boolean).join(' · ')}</span>
                     {entry.durationSec > 0 && <span>{formatRemaining(entry.positionSec, entry.durationSec)}</span>}
