@@ -29,7 +29,8 @@ import { LoginScreen } from './components/LoginScreen';
 import { ProfileScreen, type ProfileSubpage } from './components/ProfileScreen';
 import { SearchScreen } from './components/SearchScreen';
 import { CatalogScreen } from './components/CatalogScreen';
-import { CinemaScreen } from './components/CinemaScreen';
+import { SourcesScreen, type OfficialSiteTarget } from './components/SourcesScreen';
+import { OfficialSiteScreen, OfficialSourceScreen, type OfficialSourceId } from './components/OfficialSourceScreen';
 import { fetchCatalogHome, getCachedCatalogHome, getCachedCatalogSearch, isFilmOrSeriesSearchResult, searchCatalog, type CatalogHome } from './lib/catalog';
 import { episodeDisplayTitle, progressDisplayTitle, workDisplayTitle } from '../shared/displayTitle';
 import { cleanWorkTitle } from '../shared/titleParser';
@@ -52,6 +53,8 @@ import {
   requestTelegramDisconnect,
   findNativeYouTubeItems,
   fetchYouTubeHomeMovies,
+  fetchOfficialSourceBrowse,
+  searchYouTubeWorks,
   findWebSourceItems,
   importPdfSource,
   indexWebSources,
@@ -416,6 +419,21 @@ function YuCineApp() {
   const [settingsPage, setSettingsPage] = useState<SettingsPage>('root');
   const [selectedChannel, setSelectedChannel] = useState<ChannelItem | null>(null);
   const [selectedWebSourceId, setSelectedWebSourceId] = useState('');
+  const [officialSourceId, setOfficialSourceId] = useState<OfficialSourceId | null>(null);
+  const [officialSite, setOfficialSite] = useState<OfficialSiteTarget | null>(null);
+  // Fonte oficial de frame bloqueado abre direto fora (login só lá);
+  // a tela interna fica atrás só como retorno honesto com voltar e
+  // botão para abrir de novo se o navegador segurar a nova aba.
+  // Iframe permitido abre a tela do site oficial dentro do YuCine.
+  const openOfficialSite = (target: OfficialSiteTarget) => {
+    if (target.mode === 'external') {
+      window.open(target.url, '_blank', 'noopener,noreferrer');
+    }
+    setOfficialSite(target);
+  };
+  const playerFullscreenRef = useRef(false);
+  const officialSourceRef = useRef<OfficialSourceId | null>(null);
+  const officialSiteRef = useRef<OfficialSiteTarget | null>(null);
 
   // Telegram & channels
   const [telegramStatus, setTelegramStatus] = useState<TelegramStatus>({ configured: Boolean(INITIAL_SNAPSHOT?.tgChannels.length), connected: Boolean(INITIAL_SNAPSHOT?.tgChannels.length) });
@@ -1378,6 +1396,29 @@ function YuCineApp() {
       setSearchResults(mergeResults(linkResults(local), linkResults(cached), localSource));
     }
     setSearchLoading(true);
+    // Fontes oficiais em paralelo com o catálogo, sem travar a busca:
+    // YouTube pela busca de obras e Dailymotion/PeerTube pela tela da
+    // fonte. Vincula ao catálogo sem duplicar; se o catálogo não tem a
+    // obra, o card oficial aparece. Só obras, sem celebridade (o
+    // mergeResults já filtra pessoa) e falha de uma não derruba as outras.
+    void (async () => {
+      const settled = await Promise.allSettled([
+        searchYouTubeWorks(clean, controller.signal),
+        fetchOfficialSourceBrowse({ source: 'dailymotion', query: clean, signal: controller.signal })
+          .then((page) => page.items || []),
+        fetchOfficialSourceBrowse({ source: 'peertube', query: clean, signal: controller.signal })
+          .then((page) => page.items || []),
+      ]);
+      if (searchSeqRef.current !== seq || controller.signal.aborted) return;
+      const found = settled.flatMap((result) => result.status === 'fulfilled' ? result.value : []);
+      if (!found.length) return;
+      const linked = linkSourceItems(
+        groupDuplicateVideos(found, true),
+        catalogPoolRef.current,
+        effectiveSeriesOverridesRef.current,
+      );
+      startTransition(() => setSearchResults((prev) => mergeResults(prev, linked)));
+    })().catch(() => undefined);
     // Midia dos canais entra na busca tambem, sem esperar o catalogo.
     const currentUser = userRef.current || auth.currentUser;
     if (currentUser && !currentUser.isAnonymous && telegramStatusRef.current.connected) {
@@ -2526,7 +2567,7 @@ function YuCineApp() {
     editing: Boolean(editingItem),
     playerExpanded,
     catalog: Boolean(openCatalog),
-    webSource: Boolean(selectedWebSourceId),
+    webSource: Boolean(selectedWebSourceId || officialSourceId || officialSite),
     settingsPage: settingsOpen ? settingsPage : null,
     channel: Boolean(selectedChannel),
     profileSubpage,
@@ -2534,6 +2575,8 @@ function YuCineApp() {
   };
   const navStateRef = useRef(navState);
   navStateRef.current = navState;
+  officialSourceRef.current = officialSourceId;
+  officialSiteRef.current = officialSite;
   const navLayersRef = useRef<string[]>([]);
   const navSuppressRef = useRef(0);
   const navPopClosingRef = useRef(false);
@@ -2552,9 +2595,21 @@ function YuCineApp() {
       navPopClosingRef.current = true;
       // Fecha já; nenhuma espera de rede/fonte aqui.
       if (top === 'editing') setEditingItem(null);
+      else if (top === 'player' && playerFullscreenRef.current) {
+        // Voltar sai primeiro da tela cheia, sem minimizar o player.
+        window.dispatchEvent(new Event('yucine-exit-fullscreen'));
+        try { window.history.pushState({ yucine: 'player' }, ''); } catch { /* ignore */ }
+        navPopClosingRef.current = false;
+      }
       else if (top === 'player') setPlayerExpanded(false);
       else if (top === 'catalog') setOpenCatalog(null);
-      else if (top === 'websource') setSelectedWebSourceId('');
+      else if (top === 'websource') {
+        // Camada websource: site oficial, fonte oficial e fonte do
+        // site fecham uma de cada vez, voltando para Fontes.
+        if (officialSiteRef.current) setOfficialSite(null);
+        else if (officialSourceRef.current) setOfficialSourceId(null);
+        else setSelectedWebSourceId('');
+      }
       else if (top === 'settings-subpage') setSettingsPage('root');
       else if (top === 'settings') setSettingsOpen(null);
       else if (top === 'channel') setSelectedChannel(null);
@@ -2603,6 +2658,13 @@ function YuCineApp() {
           catalogMovies={visibleCatalogHome.movies}
           catalogSeries={visibleCatalogHome.series}
           catalogGenres={visibleCatalogHome.genres}
+          catalogNowPlaying={visibleCatalogHome.nowPlaying || []}
+          catalogUpcoming={visibleCatalogHome.upcoming || []}
+          catalogTrendingMovies={visibleCatalogHome.trendingMovies || []}
+          catalogTrendingSeries={visibleCatalogHome.trendingSeries || []}
+          catalogPopularMovies={visibleCatalogHome.popularMovies || visibleCatalogHome.movies}
+          catalogPopularSeries={visibleCatalogHome.popularSeries || visibleCatalogHome.series}
+          catalogNewEpisodes={visibleCatalogHome.newEpisodes || []}
           youtubeMovies={visibleYoutubeMovies}
           youtubeLoading={youtubeHomeLoading}
           loading={catalogLoading || telegramLoading}
@@ -2639,27 +2701,31 @@ function YuCineApp() {
         </div>
       )}
 
-      {activeTab === 'cinema' && (
+      {activeTab === 'sources' && (
         <div>
-        <CinemaScreen
-          userName={userName}
-          userPhoto={userPhoto}
-          highlights={visibleCatalogHome.highlights || []}
-          nowPlaying={visibleCatalogHome.nowPlaying || []}
-          upcoming={visibleCatalogHome.upcoming || []}
-          releases={visibleCatalogHome.releases}
-          trendingMovies={visibleCatalogHome.trendingMovies || []}
-          trendingSeries={visibleCatalogHome.trendingSeries || []}
-          popularMovies={visibleCatalogHome.popularMovies || visibleCatalogHome.movies}
-          popularSeries={visibleCatalogHome.popularSeries || visibleCatalogHome.series}
-          newEpisodes={visibleCatalogHome.newEpisodes || []}
-          genres={visibleCatalogHome.genres}
-          favorites={visibleSavedFavorites}
-          loading={catalogLoading}
-          onPlay={(v, q, s) => void handlePlayVideo(v, q, s)}
-          onToggleFavorite={(v) => void handleToggleFavorite(v)}
-          onOpenSearch={() => setActiveTab('search')}
-          onOpenProfile={() => setActiveTab('profile')}
+        <SourcesScreen
+          telegramStatus={telegramStatus}
+          isGuest={isGuestUser}
+          channels={visibleChannels}
+          webSources={prefs.webSources || []}
+          catalogItems={catalogPool}
+          driveIndexingIds={driveIndexingIds}
+          sourcesRefreshing={sourcesRefreshing}
+          sourcesUpdatedAt={sourcesUpdatedAt}
+          sourcesRefreshError={sourcesRefreshError}
+          onOpenOfficialSource={(source) => setOfficialSourceId(source)}
+          onOpenOfficialSite={openOfficialSite}
+          onOpenTelegram={() => { setSettingsPage('telegram'); setSettingsOpen('telegram'); }}
+          onOpenWebSource={(source) => setSelectedWebSourceId(source.id)}
+          onOpenChannel={(channel) => {
+            setSelectedChannel(channel);
+            setActiveTab('channels');
+          }}
+          onPlay={(video, queue) => void handlePlayVideo(video, queue)}
+          onAddWebSource={handleAddWebSource}
+          onImportPdf={handleImportPdf}
+          onRemoveWebSource={handleRemoveWebSource}
+          onRefreshWebSource={handleRefreshWebSource}
         />
         </div>
       )}
@@ -2868,6 +2934,10 @@ function YuCineApp() {
             setActiveTab('channels');
           }}
           onOpenWebSource={(source) => setSelectedWebSourceId(source.id)}
+          onOpenOfficialSource={(source) => setOfficialSourceId(source)}
+          onOpenOfficialSite={openOfficialSite}
+          onPlaySourceItem={(video, queue) => void handlePlayVideo(video, queue)}
+          catalogItems={catalogPool}
         />
       )}
 
@@ -2879,6 +2949,27 @@ function YuCineApp() {
           seriesOverrides={effectiveSeriesOverrides}
           onBack={() => setSelectedWebSourceId('')}
           onPlay={(video, queue) => void handlePlayVideo(video, queue)}
+          onOpenSite={openOfficialSite}
+        />
+      )}
+
+      {officialSourceId && (
+        <OfficialSourceScreen
+          source={officialSourceId}
+          catalogItems={catalogPool}
+          seriesOverrides={effectiveSeriesOverrides}
+          onBack={() => setOfficialSourceId(null)}
+          onPlay={(video, queue) => void handlePlayVideo(video, queue)}
+        />
+      )}
+
+      {officialSite && (
+        <OfficialSiteScreen
+          title={officialSite.title}
+          url={officialSite.url}
+          subtitle={officialSite.subtitle}
+          mode={officialSite.mode}
+          onBack={() => setOfficialSite(null)}
         />
       )}
 
@@ -2887,6 +2978,9 @@ function YuCineApp() {
         activeTab={activeTab}
         onChange={(tab) => {
           if (settingsOpen) setSettingsOpen(null);
+          setOfficialSourceId(null);
+          setOfficialSite(null);
+          setSelectedWebSourceId('');
           // Tocar em Canais abre a lista de canais, não o último canal.
           if (tab === 'channels') setSelectedChannel(null);
           setActiveTab(tab);
@@ -2949,6 +3043,7 @@ function YuCineApp() {
           onSelectVideo={(next) => void handlePlayVideo(next, playerQueue, 0, playerExpanded, 'watch')}
           onProgress={(pos, dur) => void handleSaveProgress(pos, dur)}
           onPlayStateChange={() => undefined}
+          onFullscreenChange={(fullscreen) => { playerFullscreenRef.current = fullscreen; }}
         />
       )}
     </div>
