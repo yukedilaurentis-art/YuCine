@@ -6,12 +6,12 @@ import https from 'https';
 import net from 'net';
 import zlib from 'zlib';
 import type { Request, Response } from 'express';
-import { cleanWorkTitle, parseCleanMediaTitle } from '../shared/titleParser.js';
+import { cleanWorkTitle, normalizeSeriesKey, parseCleanMediaTitle, parseExplicitEpisodeMetadata } from '../shared/titleParser.js';
 import { mimeForExtension, needsTranscodeForIphone, playbackExtension } from '../shared/playbackFormat.js';
 import { titleAliases } from '../shared/ptTitles.js';
-import type { DriveIndexEntry, VideoItem } from '../shared/types.js';
+import type { DriveIndexEntry, VideoItem, VideoSourceOption } from '../shared/types.js';
 import { downloadDriveFileBuffer, driveItemsFromLinks, extractDriveLinks, getDriveFileName, isGoogleDriveHost, listDriveFolder, probeDriveFileIsVideo, type DriveLink } from './drive.js';
-import { hasNonVideoExtension, hasVideoExtension, isCodeJunkTitle, isNonVideoMime, isRealSourceWork, isWorkTitle, VIDEO_EXT_PATTERN } from '../shared/workFilter.js';
+import { hasNonVideoExtension, hasVideoExtension, isCodeJunkTitle, isNonVideoMime, isRandomCodeTitle, isRealSourceWork, isWorkTitle, VIDEO_EXT_PATTERN } from '../shared/workFilter.js';
 import { waitForPlaybackIdleServer } from './playbackPriority.js';
 import { isPdfBuffer, parsePdf } from './pdfSource.js';
 import { isYouTubeHost, isYouTubeSourceUrl } from './youtubeSource.js';
@@ -58,6 +58,11 @@ export interface VideoCandidate {
   context?: string;
   documentLink?: boolean;
   provenVideo?: boolean;
+  officialPageUrl?: string;
+  // Só página oficial titulada (login/DRM/protegido): sem stream, o
+  // cliente abre o site; nunca fingir reprodução dentro do YuCine.
+  officialOnly?: boolean;
+  serverIndex?: number;
   // Servidor externo: página do player que precisa ir como Referer e
   // página do site que embutiu o player (Origin), validadas no stream.
   refererUrl?: string;
@@ -70,6 +75,8 @@ export interface PlayerContext {
   posterUrl: string;
   context: string;
   refererUrl: string;
+  serverIndex?: number;
+  officialPageUrl?: string;
 }
 
 export interface PlayerApiCall {
@@ -605,11 +612,66 @@ export function extractPageMeta(html: string, pageUrl: string): PageMeta {
 }
 
 const GENERIC_TITLES = /^(assistir|assista|play|ver agora|ver|abrir|download|baixar|clique aqui|video|vídeo|filme|episodio|episódio|player|stream|watch|now playing|▶|►)$/i;
+// Rótulo de opção de servidor ("Servidor 1", "Opção 2 - Dublado", "HD")
+// não é nome da obra: vale o título antes do player.
+const GENERIC_SERVER_LABEL = /^(?:servidor|server|op[cç][aã]o|option|fonte|source|player|link|qualidade|quality|assistir|watch|play)(?:\s*[-–—:#]?\s*\d+)?(?:\s*[-–—|]\s*(?:dublado|legendado|dual|hd|full\s*hd|4k|720p|1080p))*$/i;
 
 function usableTitle(title: string): string {
   const t = cleanText(title, 300);
-  if (t.length < 2 || t.length > 140 || GENERIC_TITLES.test(t) || isCodeJunkTitle(t)) return '';
+  if (t.length < 2 || t.length > 140 || GENERIC_TITLES.test(t) || GENERIC_SERVER_LABEL.test(t)
+    || isCodeJunkTitle(t) || isRandomCodeTitle(t)) return '';
   return isWorkTitle(cleanWorkTitle(t)) ? t : '';
+}
+
+const OFFICIAL_AUTH_PATH_RE = /\/(?:login|logout|sign-?in|sign-?up|register|auth|oauth|password|admin|wp-admin|wp-login|cart|carrinho|checkout|captcha|recaptcha|hcaptcha|turnstile)(\/|$|\?)/i;
+const SENSITIVE_QUERY_RE = /^(?:token|access_token|refresh_token|auth|authorization|password|passwd|secret|session|sessionid|sid|sig|signature|key|api_key|apikey|code|credential|credentials|jwt|bearer|utm_.*|fbclid|gclid|mc_cid|mc_eid)$/i;
+
+/**
+ * Página oficial do título/player para abrir no site: só URL pública,
+ * sem login/captcha, sem token/segredo na query, sem arquivo de mídia
+ * nem página interna de importação. O resto é descartado, não limpo
+ * pela metade fingindo que é oficial.
+ */
+export function cleanOfficialPageUrl(raw?: string): string {
+  const value = String(raw || '').trim();
+  if (!value) return '';
+  let url: URL;
+  try { url = parsePublicUrl(value); } catch { return ''; }
+  if (OFFICIAL_AUTH_PATH_RE.test(url.pathname)) return '';
+  if (/\/pdf-import\//i.test(url.pathname)) return '';
+  if (/\.(?:m3u8|mpd|mp4|webm|mov|mkv|avi|ts|jpg|jpeg|png|gif|webp|svg|css|js|mjs|json|xml|rss|atom|pdf|zip|mp3|srt|vtt)$/i.test(url.pathname)) return '';
+  if (/(?:^|\/)(?:sitemap[^/]*|feed|rss)(?:\/|$)/i.test(url.pathname)) return '';
+  for (const key of [...url.searchParams.keys()]) {
+    if (SENSITIVE_QUERY_RE.test(key)) url.searchParams.delete(key);
+  }
+  url.hash = '';
+  return url.toString();
+}
+
+// Player oficial protegido (login/DRM): nunca varrer nem extrair stream.
+// Só página oficial titulada para abrir no site, se o título for público.
+export function isProtectedOfficialHost(hostname: string): boolean {
+  const host = String(hostname || '').toLowerCase().replace(/^www\./, '').replace(/\.$/, '');
+  return host === 'pluto.tv' || host.endsWith('.pluto.tv')
+    || host === 'mercadoplay.com.br' || host.endsWith('.mercadoplay.com.br')
+    || host.startsWith('play.mercadolibre.') || host.startsWith('play.mercadolivre.')
+    || host === 'mercadoplay.mercadolivre.com.br';
+}
+
+function isProtectedRootUrl(rawUrl: string): boolean {
+  try {
+    const url = new URL(rawUrl);
+    return isProtectedOfficialHost(url.hostname) || AUTH_PATH_RE.test(url.pathname);
+  } catch { return false; }
+}
+
+function officialSlugTitle(url: URL): string {
+  const parts = url.pathname.split('/').filter(Boolean)
+    .map((part) => { try { return decodeURIComponent(part); } catch { return part; } })
+    .filter((part) => !/^(?:filme|filmes|serie|series|série|watch|assistir|video|videos|title|titulo|título|detail|detalhe|movie|movies|tv|show|shows|live|channel|canal|pt|br|en|es)$/i.test(part)
+      && !/^[0-9a-f-]{16,}$/i.test(part) && !/^\d+$/.test(part));
+  const slug = (parts[parts.length - 1] || '').replace(/[-_.+]+/g, ' ').trim();
+  return usableTitle(slug);
 }
 
 function stripHtmlText(html: string): string {
@@ -650,7 +712,17 @@ function titleBeforeAt(html: string, index: number): string {
     if (/<(?:a|video|iframe|embed|object)\b/i.test(between)) return '';
     return lastHeading.title;
   }
-  const text = stripHtmlText(before).slice(-500);
+  // Sem cabeçalho: só texto depois do último link/player anterior.
+  // Título do item vizinho, antes do link dele, não é deste item.
+  const lastLinkAt = Math.max(
+    before.toLowerCase().lastIndexOf('</a>'),
+    before.toLowerCase().lastIndexOf('</iframe>'),
+    before.toLowerCase().lastIndexOf('</video>'),
+    before.toLowerCase().lastIndexOf('</embed>'),
+    before.toLowerCase().lastIndexOf('</object>'),
+  );
+  const segment = lastLinkAt >= 0 ? before.slice(lastLinkAt) : before;
+  const text = stripHtmlText(segment).slice(-500);
   const parts = text.split(/(?<=[.!?])\s+|\s{2,}/).map((t) => t.trim()).filter((t) => usableTitle(t));
   return parts[parts.length - 1] || '';
 }
@@ -670,7 +742,7 @@ function posterNearAt(html: string, index: number, base: string): string {
 export function extractVideoCandidates(
   html: string,
   pageUrl: string,
-  inherited: { title?: string; posterUrl?: string; context?: string; refererUrl?: string; originUrl?: string } = {},
+  inherited: { title?: string; posterUrl?: string; context?: string; refererUrl?: string; originUrl?: string; officialPageUrl?: string; serverIndex?: number } = {},
 ): VideoCandidate[] {
   const text = String(html || '');
   const base = baseHref(text, pageUrl);
@@ -705,8 +777,10 @@ export function extractVideoCandidates(
     const chosenTitle = usableTitle(title) || usableTitle(beforeTitle)
       || inheritedTitle
       || (isWorkTitle(fileTitleEarly) ? fileTitleEarly : '');
-    const cleanContext = sanitizeContextText(
-      `${chosenTitle} ${inherited.context || ''} ${context || `${beforeTitle} ${title} ${meta.title}`}`, 600);
+    // Contexto isolado: só o título deste candidato. Contexto da página
+    // e de itens vizinhos nunca empresta série/episódio/nome.
+    void context;
+    const cleanContext = sanitizeContextText(chosenTitle, 600);
     // Só filme/série: candidato sem título de obra (nem no título antes do
     // link, nem no nome do arquivo) é arquivo aleatório e fica fora.
     // og:video principal da página é a exceção: título vem da página.
@@ -715,7 +789,8 @@ export function extractVideoCandidates(
     const poster = posterRaw ? resolveUrl(posterRaw, base) : null;
     const posterUrl = (poster && poster.protocol === 'https:' ? poster.toString() : '')
       || (atIndex >= 0 ? posterNearAt(text, atIndex, base) : '')
-      || inherited.posterUrl || '';
+      || inherited.posterUrl
+      || (meta.posterUrl && chosenTitle && usableTitle(meta.title) === chosenTitle ? meta.posterUrl : '');
     const key = canonicalUrlKey(url);
     const existing = seen.get(key);
     if (existing) {
@@ -724,8 +799,12 @@ export function extractVideoCandidates(
       if (!existing.posterUrl && posterUrl) existing.posterUrl = posterUrl;
       if (!existing.refererUrl && inherited.refererUrl) existing.refererUrl = inherited.refererUrl;
       if (!existing.originUrl && inherited.originUrl) existing.originUrl = inherited.originUrl;
-      if (cleanContext && (!existing.context || isCodeJunkTitle(existing.context)
-        || cleanContext.length > existing.context.length)) existing.context = cleanContext;
+      if (cleanContext && (!existing.context || isCodeJunkTitle(existing.context))) {
+        existing.context = cleanContext;
+      }
+      if (!existing.officialPageUrl && inherited.officialPageUrl) {
+        existing.officialPageUrl = cleanOfficialPageUrl(inherited.officialPageUrl) || undefined;
+      }
       return;
     }
     const candidate: VideoCandidate = {
@@ -736,6 +815,8 @@ export function extractVideoCandidates(
       kind,
       context: cleanContext,
       provenVideo: provenVideo || undefined,
+      officialPageUrl: cleanOfficialPageUrl(inherited.officialPageUrl || inherited.originUrl || pageUrl) || undefined,
+      serverIndex: inherited.serverIndex,
       refererUrl: inherited.refererUrl || pageUrl,
       originUrl: inherited.originUrl || undefined,
     };
@@ -767,10 +848,10 @@ export function extractVideoCandidates(
       lastVideoPoster = attr(tag, 'poster') || attr(tag, 'data-poster');
       lastVideoTitle = title;
       const src = attr(tag, 'src') || attr(tag, 'data-src');
-      if (src) push(src, title, lastVideoPoster || meta.posterUrl, 'video', typedVideo, '', at);
+      if (src) push(src, title, lastVideoPoster, 'video', typedVideo, '', at);
     } else if (name === 'source') {
       const src = attr(tag, 'src') || attr(tag, 'data-src');
-      if (src) push(src, title || lastVideoTitle, lastVideoPoster || meta.posterUrl, 'video', typedVideo, '', at);
+      if (src) push(src, title || lastVideoTitle, lastVideoPoster, 'video', typedVideo, '', at);
     } else if (name === 'a') {
       const href = attr(tag, 'href');
       if (!href) continue;
@@ -781,10 +862,10 @@ export function extractVideoCandidates(
       push(href, linkTitle, poster, 'link', typedVideo || Boolean(resolved && isLikelyVideoEndpoint(resolved) && /assistir|play|video|stream|download|baixar/i.test(`${linkTitle} ${href}`)), '', at);
     } else if (name === 'iframe' || name === 'embed') {
       const src = attr(tag, 'src') || attr(tag, 'data-src');
-      if (src) push(src, title, meta.posterUrl, 'iframe', typedVideo, '', at);
+      if (src) push(src, title, '', 'iframe', typedVideo, '', at);
     } else if (name === 'object') {
       const data = attr(tag, 'data');
-      if (data) push(data, title, meta.posterUrl, 'iframe', typedVideo, '', at);
+      if (data) push(data, title, '', 'iframe', typedVideo, '', at);
     } else if (name === 'link' || name === 'enclosure') {
       const href = attr(tag, 'href') || attr(tag, 'url');
       if (href) push(href, title, '', 'link', typedVideo, '', at);
@@ -842,8 +923,22 @@ export function extractVideoCandidates(
     .replace(/\\u003d/gi, '=')
     .replace(/\\"/g, '"');
   const nearby = (index: number, length: number) => {
-    const before = unescaped.slice(Math.max(0, index - 900), index);
-    const after = unescaped.slice(index + length, index + length + 700);
+    const rawBefore = unescaped.slice(Math.max(0, index - 900), index);
+    const rawAfter = unescaped.slice(index + length, index + length + 700);
+    // Mesmo objeto/entrada só: título do item anterior/seguinte em
+    // JSON/XML com vários itens não vaza para este vídeo.
+    const beforeBoundary = Math.max(
+      rawBefore.lastIndexOf('},{'), rawBefore.lastIndexOf('}, {'),
+      rawBefore.toLowerCase().lastIndexOf('</url>'),
+      rawBefore.toLowerCase().lastIndexOf('</item>'),
+      rawBefore.toLowerCase().lastIndexOf('</entry>'),
+    );
+    const before = beforeBoundary >= 0 ? rawBefore.slice(beforeBoundary) : rawBefore;
+    const afterBoundary = [rawAfter.indexOf('},{'), rawAfter.indexOf('}, {'),
+      rawAfter.toLowerCase().indexOf('</url>'), rawAfter.toLowerCase().indexOf('</item>'),
+      rawAfter.toLowerCase().indexOf('</entry>')]
+      .filter((n) => n >= 0).sort((a, b) => a - b)[0];
+    const after = afterBoundary === undefined ? rawAfter : rawAfter.slice(0, afterBoundary);
     const titleMatch = [...before.matchAll(/"(?:title|name|titulo|episodeTitle|fileName|filename)"\s*:\s*"([^"]{2,220})"/gi)].pop()
       || [...after.matchAll(/"(?:title|name|titulo|episodeTitle|fileName|filename)"\s*:\s*"([^"]{2,220})"/gi)][0];
     const posterMatch = [...before.matchAll(/"(?:poster|thumbnail|image|thumb|cover)"\s*:\s*"([^"]+)"/gi)].pop()
@@ -852,11 +947,12 @@ export function extractVideoCandidates(
       || [...after.matchAll(/<(?:video:)?title>\s*([^<]{2,220})\s*<\/(?:video:)?title>/gi)][0];
     const xmlPosterMatch = [...before.matchAll(/<(?:video:)?thumbnail_loc>\s*([^<\s]+)\s*<\/(?:video:)?thumbnail_loc>/gi)].pop()
       || [...after.matchAll(/<(?:video:)?thumbnail_loc>\s*([^<\s]+)\s*<\/(?:video:)?thumbnail_loc>/gi)][0];
+    const nearTitle = usableTitle(titleMatch?.[1] || '') || usableTitle(xmlTitleMatch?.[1] || '')
+      || titleBeforeAt(text, Math.min(index, text.length));
     return {
-      title: usableTitle(titleMatch?.[1] || '') || usableTitle(xmlTitleMatch?.[1] || '')
-        || titleBeforeAt(text, Math.min(index, text.length)),
+      title: nearTitle,
       poster: posterMatch?.[1] || xmlPosterMatch?.[1] || '',
-      context: sanitizeContextText(`${before.slice(-500)} ${after.slice(0, 300)}`),
+      context: nearTitle,
     };
   };
   const rawRe = new RegExp(
@@ -971,6 +1067,7 @@ export function extractInternalLinks(html: string, pageUrl: string, rootUrl: str
     if (LINK_HINT_RE.test(`${url.pathname} ${label}`)) score += 10;
     if (/\/(filme|serie|episodio|video|assistir|watch|title|titulo)\b/i.test(url.pathname)) score += 6;
     if (/[?&](page|pagina|p)=\d+/i.test(url.search) || /\/(page|pagina)\/\d+/i.test(url.pathname)) score += 4;
+    if (/\b(próxima|proxima|seguinte|next|ver mais|carregar mais)\b/i.test(label)) score += 8;
     if (url.pathname === '/' || url.pathname === root.pathname) score -= 20;
     const key = canonicalUrlKey(url);
     if (!scored.has(key) || scored.get(key)! < score) scored.set(key, score);
@@ -1061,26 +1158,34 @@ export function extractPlayerContexts(html: string, pageUrl: string): PlayerCont
   const base = baseHref(text, pageUrl);
   const meta = extractPageMeta(text, pageUrl);
   const out = new Map<string, { context: PlayerContext; score: number }>();
-  const consider = (raw: string, bonus: number, at = -1, rawTitle = '', rawPoster = '') => {
+  const consider = (raw: string, bonus: number, at = -1, rawTitle = '', rawPoster = '', label = '') => {
     const url = resolveUrl(String(raw || '').startsWith('//') ? `https:${raw}` : raw, base);
     if (!url || isYouTubeHost(url.hostname) || isVideoUrl(url) || PLAYER_SKIP_RE.test(url.hostname) || AUTH_PATH_RE.test(url.pathname)) return;
     try { parsePublicUrl(url.toString()); } catch { return; }
+    // "Servidor 1/2" é rótulo da opção, não título: o nome é o título
+    // antes do player (ou o da página do título).
     const title = usableTitle(rawTitle)
       || (at >= 0 ? titleBeforeAt(text, at) : '')
       || usableTitle(meta.title);
+    const serverMatch = /\b(?:servidor|server|op[cç][aã]o|option)\s*[-–—:#]?\s*(\d{1,3})\b/i
+      .exec(`${label} ${rawTitle}`);
+    const serverIndex = serverMatch ? Number.parseInt(serverMatch[1], 10) : undefined;
     const posterUrl = rawPoster
       ? (resolveUrl(rawPoster, base)?.toString() || '')
-      : (at >= 0 ? posterNearAt(text, at, base) : '') || meta.posterUrl;
+      : (at >= 0 ? posterNearAt(text, at, base) : '')
+        || (title && usableTitle(meta.title) === title ? meta.posterUrl : '');
     const score = bonus + (PLAYER_HINT_RE.test(`${url.hostname}${url.pathname}`) ? 10 : 0)
-      + (title ? 6 : 0);
+      + (title ? 6 : 0) + (serverIndex ? 4 : 0);
     const key = canonicalUrlKey(url);
     const previous = out.get(key);
     const context: PlayerContext = {
       url: url.toString(),
       title: title || previous?.context.title || '',
       posterUrl: posterUrl || previous?.context.posterUrl || '',
-      context: sanitizeContextText(`${title} ${meta.title}`, 600),
+      context: sanitizeContextText(title || previous?.context.title || '', 600),
       refererUrl: pageUrl,
+      serverIndex: serverIndex ?? previous?.context.serverIndex,
+      officialPageUrl: cleanOfficialPageUrl(pageUrl) || undefined,
     };
     if (!previous || score > previous.score || (!previous.context.title && title)) {
       out.set(key, { context, score: Math.max(score, previous?.score || 0) });
@@ -1095,32 +1200,53 @@ export function extractPlayerContexts(html: string, pageUrl: string): PlayerCont
     const tag = m[0];
     const at = m.index || 0;
     const tagTitle = attr(tag, 'data-title') || attr(tag, 'title') || attr(tag, 'aria-label');
-    for (const am of tag.matchAll(/\b(data-(?:server|embed|player|source|stream|watch|video|id|video-id|file-id))\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) {
+    for (const am of tag.matchAll(/\b(data-(?:server|embed|player|source|stream|watch|video|id|video-id|file-id|url|link|href|embed-url|player-url|server-url))\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) {
       const value = decodeHtmlEntities(am[2] ?? am[3] ?? '').trim();
       if (!value) continue;
+      const genericAttr = /^data-(?:url|link|href)$/i.test(am[1]);
+      if (genericAttr && !PLAYER_HINT_RE.test(value)
+        && !/\b(?:servidor|server|op[cç][aã]o|option)\b/i.test(tagTitle)) continue;
       const url = urlFromServerValue(value, text, base);
-      if (url) consider(url, 26, at, tagTitle, attr(tag, 'data-poster') || attr(tag, 'poster'));
+      if (url) consider(url, 26, at, tagTitle, attr(tag, 'data-poster') || attr(tag, 'poster'), tagTitle);
     }
     const onclick = attr(tag, 'onclick');
-    if (onclick && /(loadPlayer|openServer|changeServer|selectServer|playVideo|openPlayer|location\.href)/i.test(onclick)) {
+    if (onclick && /(loadPlayer|openServer|changeServer|selectServer|setServer|switchServer|playServer|servidor|playVideo|openPlayer|location\.href)/i.test(onclick)) {
       for (const arg of onclick.matchAll(/["']([^"']{2,8192})["']/g)) {
         const url = urlFromServerValue(arg[1], text, base);
-        if (url) consider(url, 25, at, tagTitle);
+        if (url) consider(url, 25, at, tagTitle, '', tagTitle);
       }
     }
   }
   for (const m of text.matchAll(/<option\b[^>]*>([\s\S]*?)<\/option>/gi)) {
     const value = attr(m[0], 'value') || attr(m[0], 'data-server') || attr(m[0], 'data-embed');
     if (!value) continue;
+    const label = cleanText(m[1] || '');
     const url = urlFromServerValue(value, text, base);
-    if (url && PLAYER_HINT_RE.test(url)) consider(url, 22, m.index || 0, cleanText(m[1] || ''));
+    if (url && (PLAYER_HINT_RE.test(url) || GENERIC_SERVER_LABEL.test(label))) {
+      consider(url, 22, m.index || 0, label, '', label);
+    }
+  }
+  // Botão/link "Servidor 1/2" com o player no href/data-*: opção de
+  // servidor na ordem da página, título é o de antes do player.
+  for (const m of text.matchAll(/<(a|button|li|div|span)\b[^>]*>([\s\S]{0,300}?)<\/\1>/gi)) {
+    const label = cleanText(m[2] || '');
+    if (!/\b(?:servidor|server|op[cç][aã]o|option)\s*[-–—:#]?\s*\d+\b/i.test(label)) continue;
+    const tag = /^<[^>]+>/.exec(m[0])?.[0] || '';
+    const value = attr(tag, 'href') || attr(tag, 'data-url') || attr(tag, 'data-link')
+      || attr(tag, 'data-server') || attr(tag, 'data-embed') || attr(tag, 'data-player')
+      || attr(tag, 'value');
+    if (!value) continue;
+    const url = urlFromServerValue(value, text, base);
+    if (url) consider(url, 24, m.index || 0, label, attr(tag, 'data-poster') || '', label);
   }
   for (const m of text.matchAll(/<(?:video:)?player_loc>\s*([^<\s]+)\s*<\/(?:video:)?player_loc>/gi)) {
     consider(decodeHtmlEntities(m[1]), 28, m.index || 0);
   }
   const unescaped = decodeHtmlEntities(text).replace(/\\\//g, '/').replace(/\\u0026/g, '&');
   for (const m of unescaped.matchAll(/"(?:embedUrl|player|playerUrl|iframe|watchUrl|serverUrl|sourceUrl)"\s*:\s*"([^"]{4,8192})"/gi)) {
-    const before = unescaped.slice(Math.max(0, (m.index || 0) - 700), m.index || 0);
+    const rawBefore = unescaped.slice(Math.max(0, (m.index || 0) - 700), m.index || 0);
+    const boundary = Math.max(rawBefore.lastIndexOf('},{'), rawBefore.lastIndexOf('}, {'));
+    const before = boundary >= 0 ? rawBefore.slice(boundary) : rawBefore;
     const jsonTitle = [...before.matchAll(/"(?:title|name|titulo)"\s*:\s*"([^"]{2,220})"/gi)].pop()?.[1] || '';
     consider(m[1], 24, Math.min(m.index || 0, text.length), jsonTitle);
   }
@@ -1130,7 +1256,10 @@ export function extractPlayerContexts(html: string, pageUrl: string): PlayerCont
       consider(raw, 8, Math.min(m.index || 0, text.length));
     }
   }
-  return [...out.values()].sort((a, b) => b.score - a.score).map((entry) => entry.context);
+  return [...out.values()]
+    .sort((a, b) => b.score - a.score
+      || (a.context.serverIndex ?? 999) - (b.context.serverIndex ?? 999))
+    .map((entry) => entry.context);
 }
 
 /** Players externos embutidos: na busca funda a pagina do player e visitada. */
@@ -1182,8 +1311,8 @@ export function extractPlayerApiCalls(html: string, pageUrl: string): PlayerApiC
     if (!out.has(key)) {
       out.set(key, {
         url: url.toString(), method, body, contentType,
-        title, posterUrl: meta.posterUrl,
-        context: sanitizeContextText(`${title} ${meta.title}`, 600),
+        title, posterUrl: title && usableTitle(meta.title) === title ? meta.posterUrl : '',
+        context: sanitizeContextText(title, 600),
         refererUrl: pageUrl,
       });
     }
@@ -1314,6 +1443,9 @@ interface FoundVideo {
   context?: string;
   documentLink?: boolean;
   provenVideo?: boolean;
+  officialPageUrl?: string;
+  officialOnly?: boolean;
+  serverIndex?: number;
   refererUrl?: string;
   originUrl?: string;
 }
@@ -1346,19 +1478,22 @@ export function extractDriveContexts(html: string, pageTitle: string, pageUrl = 
   const out: DriveIndexEntry[] = [];
   const seen = new Set<string>();
   const strip = (t: string) => stripHtmlText(t);
+  void pageTitle; // título da página/catálogo nunca titula link individual
   const push = (link: DriveLink, title: string, context: string) => {
     const key = `${link.kind}:${link.id}`;
     const cleanTitle = usableTitle(title);
-    const cleanContext = sanitizeContextText(`${cleanTitle} ${context}`, 600);
+    // Contexto isolado: só o título deste link, sem vizinhos/página.
+    void context;
     if (seen.has(key)) {
       const old = out.find((e) => e.kind === link.kind && e.id === link.id);
-      if (old && cleanTitle && (!usableTitle(old.title) || cleanTitle.length > old.title.length)) old.title = cleanTitle;
-      if (old && cleanContext && (!old.context || isCodeJunkTitle(old.context)
-        || cleanContext.length > old.context.length)) old.context = cleanContext;
+      if (old && cleanTitle && !usableTitle(old.title)) {
+        old.title = cleanTitle;
+        old.context = cleanTitle;
+      }
       return;
     }
     seen.add(key);
-    out.push({ url: driveEntryUrl(link), id: link.id, kind: link.kind, title: cleanTitle, context: cleanContext, pageUrl, foundAt: Date.now() });
+    out.push({ url: driveEntryUrl(link), id: link.id, kind: link.kind, title: cleanTitle, context: cleanTitle, pageUrl, foundAt: Date.now() });
   };
   // Título antes do link: último título/cabeçalho/texto próximo antes da
   // âncora, mais o texto da própria âncora. É assim que esses sites listam.
@@ -1371,24 +1506,29 @@ export function extractDriveContexts(html: string, pageTitle: string, pageUrl = 
       .map((h) => ({ title: strip(h[1]), end: (h.index || 0) + h[0].length }))
       .filter(({ title, end }) => usableTitle(title) && !/<(?:a|video|iframe)\b/i.test(beforeHtml.slice(end)));
     const headings = headingMatches.map(({ title }) => title);
-    const before = sanitizeContextText(beforeHtml).slice(-500);
     const anchor = usableTitle(strip(m[2]));
+    // Fallback só depois do link anterior: título do vizinho não vaza.
+    const lastLinkEnd = beforeHtml.toLowerCase().lastIndexOf('</a>');
+    const segment = lastLinkEnd >= 0 ? beforeHtml.slice(lastLinkEnd + 4) : beforeHtml;
+    const before = sanitizeContextText(segment).slice(-500);
     const titleBefore = usableTitle(headings[headings.length - 1] || '')
       || usableTitle(before.split(/(?<=[.!?])\s+/).pop() || '');
-    const after = sanitizeContextText(decoded.slice(idx + m[0].length, idx + m[0].length + 500)).slice(0, 220);
-    for (const link of links) push(link, anchor || titleBefore,
-      `${usableTitle(pageTitle)} ${titleBefore} ${before} ${anchor} ${after}`);
+    for (const link of links) push(link, anchor || titleBefore, anchor || titleBefore);
   }
-  // Links soltos em script/JSON/texto: contexto é o texto ao redor.
+  // Links soltos em script/JSON/texto: título só do mesmo objeto ou
+  // imediatamente antes, sem atravessar o link anterior.
   for (const m of decoded.matchAll(/(?:https?:)?\/\/(?:drive|docs)\.google\.com[^\s"'<>\\]+/gi)) {
     const links = extractDriveLinks(m[0]);
     const idx = m.index || 0;
-    const around = sanitizeContextText(decoded.slice(Math.max(0, idx - 800), idx + m[0].length + 300));
-    const jsonTitle = usableTitle([...decoded.slice(Math.max(0, idx - 800), idx).matchAll(/"(?:title|name|titulo)"\s*:\s*"([^"]{2,300})"/gi)].pop()?.[1] || '');
+    const rawBefore = decoded.slice(Math.max(0, idx - 800), idx);
+    const boundary = Math.max(rawBefore.lastIndexOf('},{'), rawBefore.lastIndexOf('}, {'),
+      rawBefore.toLowerCase().lastIndexOf('</a>'));
+    const segment = boundary >= 0 ? rawBefore.slice(boundary) : rawBefore;
+    const jsonTitle = usableTitle([...segment.matchAll(/"(?:title|name|titulo)"\s*:\s*"([^"]{2,300})"/gi)].pop()?.[1] || '');
     const titleBefore = titleBeforeAt(decoded, idx);
-    for (const link of links) push(link, jsonTitle || titleBefore, `${usableTitle(pageTitle)} ${titleBefore} ${around}`);
+    for (const link of links) push(link, jsonTitle || titleBefore, jsonTitle || titleBefore);
   }
-  for (const link of extractDriveLinks(decoded)) push(link, '', usableTitle(pageTitle));
+  for (const link of extractDriveLinks(decoded)) push(link, '', '');
   return out;
 }
 
@@ -1433,7 +1573,7 @@ function documentPageFromLinks(
     const link = {
       ...rawLink,
       title: usableTitle(rawLink.title),
-      context: sanitizeContextText(`${usableTitle(rawLink.title)} ${rawLink.context || ''}`, 600),
+      context: usableTitle(rawLink.title),
     };
     const resolved = resolveUrl(link.url, finalUrl);
     if (!resolved) continue;
@@ -1446,7 +1586,7 @@ function documentPageFromLinks(
         seenDrive.add(key);
         drive.push({
           url: driveEntryUrl(driveLink), id: driveLink.id, kind: driveLink.kind,
-          title: link.title, context: link.context || link.title,
+          title: link.title, context: link.title,
           pageUrl: finalUrl, foundAt: Date.now(),
         });
       }
@@ -1461,12 +1601,14 @@ function documentPageFromLinks(
         url: resolved.toString(),
         title: link.title || prettifyFileName(resolved),
         posterUrl: '', pageUrl: finalUrl, kind: 'link',
-        context: link.context || link.title, documentLink: true, provenVideo: true,
+        context: link.title, documentLink: true, provenVideo: true,
+        officialPageUrl: cleanOfficialPageUrl(finalUrl) || undefined,
       });
     } else if (PLAYER_HINT_RE.test(`${resolved.hostname}${resolved.pathname}`)) {
       playerLinks.push({
         url: resolved.toString(), title: link.title, posterUrl: '',
-        context: link.context || link.title, refererUrl: finalUrl,
+        context: link.title, refererUrl: finalUrl,
+        officialPageUrl: cleanOfficialPageUrl(finalUrl) || undefined,
       });
     } else if (!/\.(jpg|jpeg|png|gif|webp|svg|ico|bmp|avif|heic|css|woff2?|ttf|otf|eot|mp3|wav|flac|aac|m4a|opus|srt|vtt|ass)$/i.test(resolved.pathname)) {
       // Página, PDF, TXT, DOCX, ZIP, playlist ou qualquer outro arquivo:
@@ -1570,22 +1712,38 @@ function genericDocumentLinks(buffer: Buffer): DocumentLink[] {
         url = parsed.searchParams.get('q') || parsed.searchParams.get('url') || url;
       }
     } catch { /* relativo ainda pode resolver na página */ }
-    if (!/^(?:https?:\/\/|\/)/i.test(url) || seen.has(url)) return;
+    void context;
+    if (!/^(?:https?:\/\/|\/)/i.test(url)) return;
+    const existing = out.find((entry) => entry.url === url);
+    if (existing) {
+      if (!existing.title && usableTitle(title)) {
+        existing.title = usableTitle(title);
+        existing.context = existing.title;
+      }
+      return;
+    }
+    if (seen.has(url)) return;
     seen.add(url);
-    out.push({ url, title: usableTitle(title), context: sanitizeContextText(`${usableTitle(title)} ${context || ''}`, 600) });
+    out.push({ url, title: usableTitle(title), context: usableTitle(title) });
   };
   for (const text of texts) {
     for (const m of text.matchAll(/<a\b[^>]*href\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))[^>]*>([\s\S]*?)<\/a>/gi)) {
-      add(m[1] || m[2] || m[3] || '', cleanText(m[4] || ''), cleanText(text.slice(Math.max(0, (m.index || 0) - 500), (m.index || 0) + m[0].length + 200)));
+      const anchorTitle = usableTitle(cleanText(m[4] || ''));
+      const beforeTitle = anchorTitle || titleBeforeAt(text, m.index || 0);
+      add(m[1] || m[2] || m[3] || '', beforeTitle, beforeTitle);
     }
     for (const m of text.matchAll(/\b(?:href|src|content|url|link|file|stream|source|embedUrl|contentUrl)\s*[:=]\s*["']([^"']+)["']/gi)) {
       add(m[1]);
     }
-    for (const m of text.matchAll(/(?:https?:\/\/|\/\/|(?:[a-z0-9-]+\.)+[a-z]{2,}\/)[^\s<>"'\\]+/gi)) {
-      const before = cleanText(text.slice(Math.max(0, (m.index || 0) - 300), m.index || 0));
+    const plainUrls = [...text.matchAll(/(?:https?:\/\/|\/\/|(?:[a-z0-9-]+\.)+[a-z]{2,}\/)[^\s<>"'\\]+/gi)];
+    plainUrls.forEach((m, urlIndex) => {
+      const start = m.index || 0;
+      const previous = plainUrls[urlIndex - 1];
+      const segmentStart = previous ? (previous.index || 0) + previous[0].length : Math.max(0, start - 300);
+      const before = cleanText(text.slice(segmentStart, start));
       const title = before.split(/(?<=[.!?])\s+|\n/).pop() || '';
-      add(m[0], isWorkTitle(title) ? title : '', before);
-    }
+      add(m[0], usableTitle(title), usableTitle(title));
+    });
     for (const m of text.matchAll(/[A-Za-z0-9+/=_-]{24,}/g)) {
       try {
         const decoded = Buffer.from(m[0].replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
@@ -1742,7 +1900,8 @@ async function resolvePlayerApiCalls(calls: PlayerApiCall[], deadline: number): 
             candidates: [{
               url: finalUrl, title: call.title || prettifyFileName(res.url),
               posterUrl: call.posterUrl, pageUrl: call.refererUrl, kind: 'video',
-              context: call.context, documentLink: true, provenVideo: true,
+              context: usableTitle(call.title), documentLink: true, provenVideo: true,
+              officialPageUrl: cleanOfficialPageUrl(call.refererUrl) || undefined,
               refererUrl: call.url, originUrl: call.refererUrl,
             }],
             links: [], playerLinks: [], scripts: [], feeds: [], drive: [],
@@ -1752,8 +1911,9 @@ async function resolvePlayerApiCalls(calls: PlayerApiCall[], deadline: number): 
         const { buffer } = await readBodyCapped(res, WEB_SOURCE_LIMITS.pageBytes, deadline);
         const text = decodeText(buffer, contentType);
         const candidates = extractVideoCandidates(text, finalUrl, {
-          title: call.title, posterUrl: call.posterUrl, context: call.context,
+          title: call.title, posterUrl: call.posterUrl, context: usableTitle(call.title),
           refererUrl: finalUrl, originUrl: call.refererUrl,
+          officialPageUrl: cleanOfficialPageUrl(call.refererUrl) || undefined,
         });
         for (const candidate of candidates) rememberPlayerCookies(candidate.url, finalUrl, res.headers);
         results.push({
@@ -1764,10 +1924,10 @@ async function resolvePlayerApiCalls(calls: PlayerApiCall[], deadline: number): 
             ...entry,
             title: entry.title || call.title,
             posterUrl: entry.posterUrl || call.posterUrl,
-            context: sanitizeContextText(`${entry.context} ${call.context}`, 600),
+            context: usableTitle(entry.title || call.title),
           })),
           scripts: [], feeds: [],
-          drive: extractDriveContexts(text, call.title, finalUrl),
+          drive: extractDriveContexts(text, '', finalUrl),
         });
       } catch { /* API do player não respondeu: segue o resto */ }
     }
@@ -1775,6 +1935,31 @@ async function resolvePlayerApiCalls(calls: PlayerApiCall[], deadline: number): 
   await Promise.all(workers);
   if (!results.length) return null;
   return results.reduce((acc, entry) => mergePageResults(acc, entry));
+}
+
+// Página oficial protegida (Mercado Play/Pluto/login/captcha): não
+// varre, não extrai stream. Só item titulado para abrir no site.
+function officialPageResult(url: URL, inherited?: PlayerContext, titleHint = ''): PageResult {
+  const finalUrl = url.toString();
+  const title = usableTitle(inherited?.title || '') || usableTitle(titleHint) || officialSlugTitle(url);
+  return {
+    finalUrl,
+    meta: { title, siteName: '', posterUrl: inherited?.posterUrl || '' },
+    candidates: title ? [{
+      url: finalUrl,
+      title,
+      posterUrl: inherited?.posterUrl || '',
+      pageUrl: inherited?.refererUrl || finalUrl,
+      kind: 'link',
+      context: title,
+      documentLink: true,
+      provenVideo: false,
+      officialOnly: true,
+      officialPageUrl: cleanOfficialPageUrl(finalUrl) || undefined,
+      refererUrl: inherited?.refererUrl || finalUrl,
+    }] : [],
+    links: [], playerLinks: [], scripts: [], feeds: [], drive: [],
+  };
 }
 
 async function fetchPage(
@@ -1788,6 +1973,10 @@ async function fetchPage(
   // Drive nunca é varrido como site: arquivo/pasta resolve direto e o
   // PDF hospedado lá é baixado e lido link a link.
   if (isGoogleDriveHost(parsed.hostname)) return drivePageResult(parsed);
+  // Player oficial protegido: sem scan e sem stream, só página oficial.
+  if (isProtectedOfficialHost(parsed.hostname) || AUTH_PATH_RE.test(parsed.pathname)) {
+    return officialPageResult(parsed, inherited);
+  }
   const inheritedReferer = inherited?.refererUrl || '';
   const pageCookie = playerCookiesFor(url, inheritedReferer);
   const res = await fetchPublic(url, {
@@ -1816,7 +2005,9 @@ async function fetchPage(
         url: finalUrl,
         title: usableTitle(inherited?.title || '') || prettifyFileName(res.url),
         posterUrl: inherited?.posterUrl || '', pageUrl: finalUrl, kind: 'video',
-        context: inherited?.context || '', documentLink: true, provenVideo: true,
+        context: usableTitle(inherited?.title || ''), documentLink: true, provenVideo: true,
+        officialPageUrl: cleanOfficialPageUrl(inherited?.officialPageUrl || inheritedReferer || '') || undefined,
+        serverIndex: inherited?.serverIndex,
         refererUrl: url, originUrl: inheritedReferer || undefined,
       }],
       links: [], playerLinks: [], scripts: [], feeds: [], drive: [],
@@ -1864,6 +2055,10 @@ async function fetchPage(
     res.body.destroy();
     return drivePageResult(res.url);
   }
+  if (isProtectedOfficialHost(res.url.hostname) || AUTH_PATH_RE.test(res.url.pathname)) {
+    res.body.destroy();
+    return officialPageResult(res.url, inherited);
+  }
   const looksText =
     contentType.includes('text/') || contentType.includes('json') || contentType.includes('xml') || contentType.includes('javascript') || contentType.includes('ecmascript') || !contentType;
   if (!looksText) {
@@ -1881,6 +2076,14 @@ async function fetchPage(
   const html = decodeText(buffer, contentType);
   const resources = extractDeepResources(html, finalUrl);
   const meta = extractPageMeta(html, finalUrl);
+  const challengePage = /(?:captcha|verifique que voc|não sou um robô|nao sou um robo|just a moment|attention required)/i
+    .test(`${meta.title} ${html.slice(0, 4000)}`)
+    && /(?:recaptcha|hcaptcha|turnstile|challenge-platform)/i.test(html);
+  const loginPage = /^(?:login|entrar|sign in|fazer login)\b/i.test(meta.title)
+    && /type=["']password["']/i.test(html);
+  if (challengePage || loginPage) {
+    return officialPageResult(res.url, inherited, usableTitle(inherited?.title || ''));
+  }
   const inheritedTitle = usableTitle(inherited?.title || '');
   const page: PageResult = {
     finalUrl,
@@ -1889,20 +2092,35 @@ async function fetchPage(
       title: usableTitle(meta.title) || inheritedTitle || meta.title,
       posterUrl: meta.posterUrl || inherited?.posterUrl || '',
     },
-    drive: extractDriveContexts(html, usableTitle(meta.title) || inheritedTitle, finalUrl),
+    drive: (() => {
+      const entries = extractDriveContexts(html, '', finalUrl);
+      // Link Drive único numa página de título: o título da página é
+      // dele. Com vários links, título da página não titula nenhum.
+      if (entries.length === 1 && !entries[0].title) {
+        const pageWorkTitle = usableTitle(meta.title) || inheritedTitle;
+        if (pageWorkTitle) {
+          entries[0].title = pageWorkTitle;
+          entries[0].context = pageWorkTitle;
+        }
+      }
+      return entries;
+    })(),
     candidates: extractVideoCandidates(html, finalUrl, {
       title: inheritedTitle,
       posterUrl: inherited?.posterUrl,
-      context: inherited?.context,
+      context: inheritedTitle,
       refererUrl: finalUrl,
       originUrl: inheritedReferer || undefined,
+      officialPageUrl: inherited?.officialPageUrl
+        || cleanOfficialPageUrl(inheritedReferer || finalUrl) || undefined,
+      serverIndex: inherited?.serverIndex,
     }),
     links: extractInternalLinks(html, finalUrl, rootUrl),
     playerLinks: extractPlayerContexts(html, finalUrl).map((entry) => ({
       ...entry,
       title: entry.title || inheritedTitle,
       posterUrl: entry.posterUrl || inherited?.posterUrl || '',
-      context: sanitizeContextText(`${entry.context} ${inherited?.context || ''}`, 600),
+      context: usableTitle(entry.title || inheritedTitle),
     })),
     scripts: resources.scripts,
     feeds: resources.feeds,
@@ -1917,7 +2135,7 @@ async function fetchPage(
       ...call,
       title: call.title || inheritedTitle,
       posterUrl: call.posterUrl || inherited?.posterUrl || '',
-      context: sanitizeContextText(`${call.context} ${inherited?.context || ''}`, 600),
+      context: usableTitle(call.title || inheritedTitle),
       refererUrl: finalUrl,
     }));
     const apiResult = await resolvePlayerApiCalls(calls, deadline).catch(() => null);
@@ -1936,6 +2154,8 @@ async function fetchPage(
         ...candidate,
         title: usableTitle(candidate.title) || inheritedTitle || candidate.title,
         posterUrl: candidate.posterUrl || inherited?.posterUrl || '',
+        officialPageUrl: candidate.officialPageUrl
+          || cleanOfficialPageUrl(inheritedReferer || finalUrl) || undefined,
         refererUrl: candidate.refererUrl || finalUrl,
         originUrl: candidate.originUrl || inheritedReferer || undefined,
       })),
@@ -2112,54 +2332,298 @@ function itemFromFoundVideo(
   now = Date.now(),
 ): VideoItem {
   const url = new URL(video.url);
-  const parsed = parseCleanMediaTitle(video.title);
+  // Arquivo/link individual: episódio só explícito no próprio título.
+  const parsed = parseCleanMediaTitle(video.title, '', {
+    explicitEpisodeOnly: true, ignoreContext: true,
+  });
+  const cleanTitle = cleanWorkTitle(video.title);
+  const title = isWorkTitle(parsed.displayTitle) ? parsed.displayTitle
+    : isWorkTitle(cleanTitle) ? cleanTitle
+    : parsed.episodeNumber ? 'Série' : 'Filme';
+  const seriesTitle = parsed.episodeNumber && parsed.seriesTitle
+    && isWorkTitle(cleanWorkTitle(parsed.seriesTitle))
+    ? cleanWorkTitle(parsed.seriesTitle) : undefined;
+  const rawTitle = isCodeJunkTitle(video.title) || isRandomCodeTitle(video.title)
+    ? '' : video.title;
+  const posterSearchTitle = seriesTitle
+    || (isWorkTitle(title) ? title : undefined);
   return {
     videoKey: `web_${crypto.createHash('sha256').update(canonicalUrlKey(url)).digest('hex').slice(0, 24)}`,
     source: 'website' as VideoItem['source'],
-    title: isWorkTitle(parsed.displayTitle) ? parsed.displayTitle
-      : isWorkTitle(cleanWorkTitle(video.title)) ? cleanWorkTitle(video.title)
-      : parsed.episodeNumber ? 'Série' : 'Filme',
-    rawTitle: isCodeJunkTitle(video.title) ? '' : video.title,
-    posterSearchTitle: isWorkTitle(parsed.displayTitle) ? parsed.displayTitle : cleanWorkTitle(video.title) || undefined,
-    description: sanitizeContextText(video.context || video.title, 600) || undefined,
+    title,
+    rawTitle,
+    posterSearchTitle,
+    description: usableTitle(video.title) || undefined,
     channelId: sourceId,
     channelName,
     posterUrl: video.posterUrl.startsWith('https://') ? video.posterUrl : '',
-    streamUrl: `/api/web-source/${needsTranscodeForIphone({ url: video.url, mimeType: mimeFor(url) }) ? 'transcode' : 'stream'}?url=${encodeURIComponent(video.url)}${safeReferer(video.refererUrl) ? `&ref=${encodeURIComponent(video.refererUrl!)}` : ''}${safeReferer(video.originUrl) ? `&oref=${encodeURIComponent(video.originUrl!)}` : ''}`,
+    // Só página oficial: sem stream, sem fingir reprodução no YuCine.
+    streamUrl: video.officialOnly ? ''
+      : `/api/web-source/${needsTranscodeForIphone({ url: video.url, mimeType: mimeFor(url) }) ? 'transcode' : 'stream'}?url=${encodeURIComponent(video.url)}${safeReferer(video.refererUrl) ? `&ref=${encodeURIComponent(video.refererUrl!)}` : ''}${safeReferer(video.originUrl) ? `&oref=${encodeURIComponent(video.originUrl!)}` : ''}`,
     duration: 0,
     sizeBytes: 0,
     year: parsed.year || '',
     date: now,
-    mimeType: mimeFor(url),
+    mimeType: video.officialOnly ? undefined : mimeFor(url),
     audioType: parsed.audioType,
-    seriesTitle: isCodeJunkTitle(parsed.seriesTitle || '') ? undefined : parsed.seriesTitle,
-    seriesKey: parsed.seriesKey,
-    seasonNumber: parsed.seasonNumber,
+    seriesTitle,
+    seriesKey: seriesTitle ? parsed.seriesKey : undefined,
+    seasonNumber: parsed.episodeNumber ? parsed.seasonNumber : undefined,
     episodeNumber: parsed.episodeNumber,
-    episodeTitle: parsed.episodeTitle,
+    episodeTitle: parsed.episodeNumber ? parsed.episodeTitle : undefined,
     isNovelinha: false,
     documentLink: video.documentLink || undefined,
-    provenVideo: video.provenVideo || undefined,
+    provenVideo: video.officialOnly ? false : video.provenVideo || undefined,
+    officialPageUrl: cleanOfficialPageUrl(video.officialPageUrl || '') || undefined,
   };
 }
 
 function foundFromCandidate(candidate: VideoCandidate, pageTitle = '', order = 0): FoundVideo {
   const url = new URL(candidate.url);
-  const contextTitle = (candidate.context || '').split(/\s{2,}|\n/)[0]?.trim() || '';
+  const fileTitle = prettifyFileName(url);
+  const title = usableTitle(candidate.title)
+    || (isWorkTitle(cleanWorkTitle(fileTitle)) && !isRandomCodeTitle(fileTitle) ? fileTitle : '')
+    || usableTitle(pageTitle)
+    || fileTitle;
   return {
     url: candidate.url,
-    title: (isWorkTitle(cleanWorkTitle(candidate.title)) ? candidate.title : '')
-      || (isWorkTitle(cleanWorkTitle(prettifyFileName(url))) ? prettifyFileName(url) : '')
-      || (isWorkTitle(cleanWorkTitle(pageTitle)) ? usableTitle(pageTitle) : '')
-      || prettifyFileName(url),
+    title,
     posterUrl: candidate.posterUrl,
     order,
-    context: sanitizeContextText(candidate.context || `${usableTitle(candidate.title)} ${usableTitle(pageTitle)}`, 600),
+    context: usableTitle(title),
     documentLink: candidate.documentLink,
-    provenVideo: candidate.provenVideo,
+    provenVideo: candidate.officialOnly ? false : candidate.provenVideo,
+    officialPageUrl: cleanOfficialPageUrl(
+      candidate.officialPageUrl || candidate.originUrl || candidate.pageUrl || '',
+    ) || undefined,
+    officialOnly: candidate.officialOnly || undefined,
+    serverIndex: candidate.serverIndex,
     refererUrl: candidate.refererUrl,
     originUrl: candidate.originUrl,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Servidor 1/2/...: prova de stream público, seleção automática do válido
+// e alternativas para recovery. Paralelo, timeout curto e cache; SSRF pelo
+// mesmo fetchPublic (DNS validado + conexão fixada + redirect validado).
+// Login/captcha/DRM nunca é contornado: vira inválido/protegido.
+// ---------------------------------------------------------------------------
+
+export interface StreamProbeResult {
+  valid: boolean;
+  duration?: number;
+  reason?: 'ok' | 'http' | 'html' | 'login' | 'captcha' | 'drm' | 'manifest' | 'short' | 'timeout' | 'network' | 'blocked';
+}
+
+const streamProbeCache = new Map<string, { result: StreamProbeResult; at: number }>();
+const streamProbeInFlight = new Map<string, Promise<StreamProbeResult>>();
+
+function looksLikeVideoMagic(buf: Buffer): boolean {
+  if (buf.length < 12) return false;
+  if (buf.toString('ascii', 4, 8) === 'ftyp') return true;
+  if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) return true;
+  if (buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'AVI ') return true;
+  if (buf.toString('ascii', 0, 4) === 'OggS' || buf.toString('ascii', 0, 3) === 'FLV') return true;
+  if (buf.toString('hex', 0, 16) === '3026b2758e66cf11a6d900aa0062ce6c') return true;
+  if (buf[0] === 0x47 && buf[188] === 0x47) return true;
+  if (buf[0] === 0 && buf[1] === 0 && buf[2] === 1 && (buf[3] === 0xba || buf[3] === 0xb3)) return true;
+  return false;
+}
+
+export async function probeWebStream(
+  rawUrl: string,
+  refererUrl = '',
+  originUrl = '',
+  timeoutMs = 4000,
+): Promise<StreamProbeResult> {
+  let target: URL;
+  try {
+    target = parsePublicUrl(rawUrl);
+    if (refererUrl) parsePublicUrl(refererUrl);
+    if (originUrl) parsePublicUrl(originUrl);
+  } catch {
+    return { valid: false, reason: 'blocked' };
+  }
+  if (isProtectedOfficialHost(target.hostname) || AUTH_PATH_RE.test(target.pathname)) {
+    return { valid: false, reason: 'login' };
+  }
+  const cacheKey = `${canonicalUrlKey(target)}|${refererUrl}`;
+  const cached = streamProbeCache.get(cacheKey);
+  const ttl = cached?.result.valid ? 30 * 60_000 : 5 * 60_000;
+  if (cached && Date.now() - cached.at < ttl) return cached.result;
+  const existing = streamProbeInFlight.get(cacheKey);
+  if (existing) return existing;
+  const promise = (async (): Promise<StreamProbeResult> => {
+    const deadline = Date.now() + timeoutMs;
+    try {
+      const cookie = playerCookiesFor(target.toString(), refererUrl);
+      const isManifestUrl = /\.(?:m3u8|mpd)$/i.test(target.pathname);
+      const res = await fetchPublic(target.toString(), {
+        method: 'GET',
+        headers: {
+          ...baseHeaders(target, '*/*', refererUrl, originUrl),
+          ...(cookie ? { Cookie: cookie } : {}),
+          ...(isManifestUrl ? {} : { Range: 'bytes=0-262143' }),
+        },
+        timeoutMs,
+        deadline,
+      });
+      rememberPlayerCookies(res.url.toString(), refererUrl, res.headers);
+      if (res.status !== 200 && res.status !== 206) {
+        res.body.destroy();
+        return { valid: false, reason: 'http' };
+      }
+      if (AUTH_PATH_RE.test(res.url.pathname) || isProtectedOfficialHost(res.url.hostname)) {
+        res.body.destroy();
+        return { valid: false, reason: 'login' };
+      }
+      const type = String(res.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+      const { buffer } = await readBodyCapped(res, 512 * 1024, deadline);
+      const text = buffer.toString('utf8', 0, Math.min(buffer.length, 512 * 1024));
+      const isHls = res.url.pathname.toLowerCase().endsWith('.m3u8')
+        || type.includes('mpegurl') || text.trimStart().startsWith('#EXTM3U');
+      const isDash = res.url.pathname.toLowerCase().endsWith('.mpd')
+        || type.includes('dash+xml') || /<MPD[\s>]/i.test(text.slice(0, 4096));
+      if (isHls || isDash) {
+        if (isHls && !text.trimStart().startsWith('#EXTM3U')) return { valid: false, reason: 'manifest' };
+        if (isDash && !/<MPD[\s>]/i.test(text)) return { valid: false, reason: 'manifest' };
+        // DRM (Widevine/FairPlay/PlayReady) não se extrai nem contorna.
+        if (/SAMPLE-AES|ContentProtection|widevine|fairplay|playready/i.test(text)) {
+          return { valid: false, reason: 'drm' };
+        }
+        const hasMedia = isHls
+          ? /#EXTINF|#EXT-X-STREAM-INF/.test(text)
+          : /<AdaptationSet|<Representation|<SegmentTemplate|<BaseURL/i.test(text);
+        if (!hasMedia) return { valid: false, reason: 'manifest' };
+        let duration: number | undefined;
+        if (isHls && /#EXT-X-ENDLIST/.test(text)) {
+          duration = [...text.matchAll(/#EXTINF:([\d.]+)/g)]
+            .reduce((sum, m) => sum + (Number.parseFloat(m[1]) || 0), 0);
+          if (duration > 0 && duration < 120) return { valid: false, duration, reason: 'short' };
+        }
+        return { valid: true, duration, reason: 'ok' };
+      }
+      if (type === 'text/html' || type === 'application/json' || type.startsWith('text/')) {
+        if (/captcha|recaptcha|hcaptcha|turnstile|verifique que voc|não sou um robô|nao sou um robo/i.test(text)) {
+          return { valid: false, reason: 'captcha' };
+        }
+        if (/type=["']password["']|\/login|sign in|fazer login|entrar na conta/i.test(text)) {
+          return { valid: false, reason: 'login' };
+        }
+        return { valid: false, reason: 'html' };
+      }
+      if (looksLikeVideoMagic(buffer)) return { valid: true, reason: 'ok' };
+      const length = Number(res.headers['content-length'] || 0);
+      if ((type.startsWith('video/') || type === 'application/octet-stream'
+        || type === 'binary/octet-stream') && (buffer.length > 8192 || length > 1024 * 1024)) {
+        return { valid: true, reason: 'ok' };
+      }
+      return { valid: false, reason: 'html' };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '';
+      return { valid: false, reason: /timeout|deadline/i.test(message) ? 'timeout' : 'network' };
+    }
+  })().then((result) => {
+    if (streamProbeCache.size > 2000) streamProbeCache.clear();
+    streamProbeCache.set(cacheKey, { result, at: Date.now() });
+    return result;
+  }).finally(() => streamProbeInFlight.delete(cacheKey));
+  streamProbeInFlight.set(cacheKey, promise);
+  return promise;
+}
+
+export interface ServerOptionLike {
+  url: string;
+  refererUrl?: string;
+  originUrl?: string;
+  serverIndex?: number;
+}
+
+/**
+ * Ordena opções de servidor provando todas em paralelo: válido primeiro
+ * (na ordem Servidor 1, 2, ...), inválido depois como alternativa de
+ * recovery. Ninguém precisa escolher na mão.
+ */
+export async function orderServerAlternatives<T extends ServerOptionLike>(
+  options: T[],
+  probe: (option: T) => Promise<StreamProbeResult> = (option) =>
+    probeWebStream(option.url, option.refererUrl || '', option.originUrl || ''),
+): Promise<Array<T & { probe: StreamProbeResult }>> {
+  const probed = await Promise.all(options.map(async (option, index) => ({
+    option, index, probe: await probe(option).catch(() => ({ valid: false, reason: 'network' as const })),
+  })));
+  return probed
+    .sort((a, b) => Number(b.probe.valid) - Number(a.probe.valid)
+      || (a.option.serverIndex ?? a.index + 1) - (b.option.serverIndex ?? b.index + 1)
+      || a.index - b.index)
+    .map(({ option, probe: result }) => ({ ...option, probe: result }));
+}
+
+function webItemIdentity(item: VideoItem): string {
+  const title = cleanWorkTitle(item.seriesTitle || item.title || '')
+    .toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ').trim();
+  return [
+    item.channelId, title, item.year || '', item.seasonNumber || '',
+    item.episodeNumber || '', item.audioType || '',
+  ].join('|');
+}
+
+function toSourceOption(item: VideoItem): VideoSourceOption {
+  return {
+    videoKey: item.videoKey,
+    source: item.source,
+    channelId: item.channelId,
+    channelName: item.channelName,
+    channelPhotoUrl: item.channelPhotoUrl,
+    posterUrl: item.posterUrl,
+    streamUrl: item.streamUrl,
+    duration: item.duration,
+    sizeBytes: item.sizeBytes,
+    telegramKind: item.telegramKind,
+    audioType: item.audioType,
+    mimeType: item.mimeType,
+    youtubeVideoId: item.youtubeVideoId,
+    youtubeUrl: item.youtubeUrl,
+  };
+}
+
+/**
+ * Mesma obra por vários servidores vira um item só: o primeiro da lista
+ * (já ordenado por prova) é o que reproduz, os outros ficam em
+ * alternatives para recovery automático se o primeiro cair.
+ */
+export function groupWebServerAlternatives(items: VideoItem[]): VideoItem[] {
+  const groups = new Map<string, VideoItem>();
+  const order: string[] = [];
+  for (const item of items) {
+    if (item.source !== 'website' || !item.streamUrl) {
+      const key = `single:${item.videoKey}`;
+      if (!groups.has(key)) { groups.set(key, item); order.push(key); }
+      continue;
+    }
+    const key = webItemIdentity(item);
+    const primary = groups.get(key);
+    if (!primary) {
+      groups.set(key, { ...item, alternatives: [...(item.alternatives || [])] });
+      order.push(key);
+      continue;
+    }
+    const known = new Set([
+      primary.streamUrl,
+      ...(primary.alternatives || []).map((option) => option.streamUrl),
+    ]);
+    const extra = [toSourceOption(item), ...(item.alternatives || [])]
+      .filter((option) => option.streamUrl && !known.has(option.streamUrl));
+    primary.alternatives = [...(primary.alternatives || []), ...extra];
+    if (!primary.posterUrl && item.posterUrl) primary.posterUrl = item.posterUrl;
+    if (!primary.officialPageUrl && item.officialPageUrl) {
+      primary.officialPageUrl = item.officialPageUrl;
+    }
+    if (item.provenVideo) primary.provenVideo = true;
+  }
+  return order.map((key) => groups.get(key)!).filter(Boolean);
 }
 
 export function collectWebCandidates(
@@ -2174,13 +2638,14 @@ export function collectWebCandidates(
     if (!isRealSourceWork(oldItem)) state.webItems.delete(key);
   }
   for (const candidate of candidates) {
-    if (hasNonVideoExtension(new URL(candidate.url).pathname)) continue;
+    if (!candidate.officialOnly && hasNonVideoExtension(new URL(candidate.url).pathname)) continue;
     const item = itemFromFoundVideo(foundFromCandidate(candidate, pageTitle), sourceId, channelName);
     if (!isRealSourceWork(item)) continue;
     // Título da página/site repetido em vídeo solto é contexto aleatório,
     // não identidade da obra (episódio numerado continua valendo).
-    if (!candidate.documentLink && !item.episodeNumber && (item.title === channelName || item.title === host
-      || item.rawTitle === channelName || item.rawTitle === host)) continue;
+    if (!candidate.documentLink && !candidate.officialOnly && !item.episodeNumber
+      && (item.title === channelName || item.title === host
+        || item.rawTitle === channelName || item.rawTitle === host)) continue;
     const old = state.webItems.get(item.videoKey);
     if (!old) {
       state.webItems.set(item.videoKey, item);
@@ -2195,18 +2660,81 @@ export function collectWebCandidates(
           episodeNumber: item.episodeNumber, episodeTitle: item.episodeTitle, year: item.year,
         } : {}),
         posterUrl: old.posterUrl || item.posterUrl,
-        description: item.description && (!old.description || isCodeJunkTitle(old.description)
-          || item.description.length > old.description.length)
-          ? item.description : old.description,
-        provenVideo: old.provenVideo || item.provenVideo || undefined,
+        description: old.description || item.description,
+        provenVideo: old.officialPageUrl && !old.streamUrl ? false
+          : old.provenVideo || item.provenVideo || undefined,
+        officialPageUrl: old.officialPageUrl || item.officialPageUrl,
         streamUrl: item.streamUrl.includes('&ref=') && !old.streamUrl.includes('&ref=')
           ? item.streamUrl : old.streamUrl,
         channelName,
       });
     }
   }
-  if (candidates.length) state.updatedAt = Date.now();
+  if (candidates.length) {
+    state.updatedAt = Date.now();
+    scheduleWebItemProbes(rawUrl);
+  }
   return [...state.webItems.values()];
+}
+
+// Prova em segundo plano dos itens do site: servidor válido vira o
+// principal do grupo, inválido fica só como alternativa. Não bloqueia
+// adicionar/abrir a fonte; cache evita reprovar a cada atualização.
+const webProbeScheduled = new Set<string>();
+function scheduleWebItemProbes(rawUrl: string): void {
+  const key = driveIndexKey(rawUrl);
+  if (webProbeScheduled.has(key)) return;
+  webProbeScheduled.add(key);
+  const timer = setTimeout(() => {
+    webProbeScheduled.delete(key);
+    void probeAndOrderWebItems(rawUrl).catch(() => undefined);
+  }, 50);
+  timer.unref?.();
+}
+
+async function probeAndOrderWebItems(rawUrl: string): Promise<void> {
+  const state = driveIndexState(rawUrl);
+  const items = [...state.webItems.values()]
+    .filter((item) => item.source === 'website' && item.streamUrl);
+  if (items.length < 2) return;
+  const groups = new Map<string, VideoItem[]>();
+  for (const item of items) {
+    const identity = webItemIdentity(item);
+    groups.set(identity, [...(groups.get(identity) || []), item]);
+  }
+  const multi = [...groups.values()].filter((group) => group.length > 1);
+  if (!multi.length) return;
+  await Promise.all(multi.map(async (group) => {
+    const options = group.map((item) => {
+      let inner = '';
+      let ref = '';
+      let oref = '';
+      try {
+        const parsed = new URL(item.streamUrl, 'https://yucine.invalid');
+        inner = parsed.searchParams.get('url') || '';
+        ref = parsed.searchParams.get('ref') || '';
+        oref = parsed.searchParams.get('oref') || '';
+      } catch { /* item antigo */ }
+      return { url: inner, refererUrl: ref, originUrl: oref, item };
+    }).filter((option) => option.url);
+    if (options.length < 2) return;
+    const ordered = await orderServerAlternatives(options);
+    const valid = ordered.filter((option) => option.probe.valid);
+    if (!valid.length) return; // nenhum provou: mantém ordem/alternativas
+    const ranked = ordered.map((option) => option.item);
+    // Reinsere o grupo na ordem provada: snapshot agrupa com o válido
+    // como principal e os demais como alternatives de recovery.
+    for (const item of ranked) state.webItems.delete(item.videoKey);
+    for (const item of ranked) {
+      const probe = ordered.find((option) => option.item.videoKey === item.videoKey)?.probe;
+      state.webItems.set(item.videoKey, {
+        ...item,
+        provenVideo: probe?.valid ? true : item.provenVideo,
+        duration: probe?.duration && probe.duration >= 120 ? Math.round(probe.duration) : item.duration,
+      });
+    }
+    state.updatedAt = Date.now();
+  }));
 }
 
 function collectPage(rawUrl: string, page: PageResult): void {
@@ -2221,22 +2749,43 @@ function collectPage(rawUrl: string, page: PageResult): void {
   }
 }
 
+function collectOfficialContext(rawUrl: string, context: PlayerContext): void {
+  let url: URL;
+  try { url = parsePublicUrl(context.url); } catch { return; }
+  const title = usableTitle(context.title) || officialSlugTitle(url);
+  if (!title) return;
+  collectWebCandidates(rawUrl, [{
+    url: url.toString(),
+    title,
+    posterUrl: context.posterUrl || '',
+    pageUrl: context.refererUrl || url.toString(),
+    kind: 'link',
+    context: title,
+    documentLink: true,
+    provenVideo: false,
+    officialOnly: true,
+    officialPageUrl: cleanOfficialPageUrl(url.toString()) || undefined,
+    refererUrl: context.refererUrl,
+  }]);
+}
+
 export function mergeDriveIndexEntries(rawUrl: string, entries: DriveIndexEntry[] = []): DriveIndexEntry[] {
   const state = driveIndexState(rawUrl);
   for (const entry of entries) {
     if (!entry?.id || (entry.kind !== 'file' && entry.kind !== 'folder')) continue;
     const key = `${entry.kind}:${entry.id}`;
     const old = state.entries.get(key);
+    // Índice salvo antigo pode trazer contexto com vizinhos: limpa na
+    // entrada, contexto passa a ser só o título deste link.
     const cleanEntry = {
       ...entry,
       title: usableTitle(entry.title || ''),
-      context: sanitizeContextText(`${usableTitle(entry.title || '')} ${entry.context || ''}`, 600),
+      context: usableTitle(entry.title || ''),
     };
     if (!old) state.entries.set(key, { ...cleanEntry, url: entry.url || driveEntryUrl(entry), foundAt: entry.foundAt || Date.now() });
     else {
-      if (cleanEntry.title && (!usableTitle(old.title) || cleanEntry.title.length > old.title.length)) old.title = cleanEntry.title;
-      if (cleanEntry.context && (!old.context || isCodeJunkTitle(old.context)
-        || cleanEntry.context.length > old.context.length)) old.context = cleanEntry.context;
+      if (cleanEntry.title && !usableTitle(old.title)) old.title = cleanEntry.title;
+      old.context = usableTitle(old.title);
       if (!old.pageUrl && entry.pageUrl) old.pageUrl = entry.pageUrl;
     }
   }
@@ -2251,6 +2800,11 @@ export function driveIndexSnapshot(rawUrl: string): { entries: DriveIndexEntry[]
 export function startDriveIndex(rawUrl: string, seedPage?: PageResult | null, force = false): Promise<void> {
   const state = driveIndexState(rawUrl);
   if (seedPage) collectPage(rawUrl, seedPage);
+  if (isProtectedRootUrl(rawUrl)) {
+    state.complete = true;
+    state.updatedAt = Date.now();
+    return Promise.resolve();
+  }
   if (state.promise) {
     if (force) state.forcePending = true;
     return state.promise;
@@ -2268,11 +2822,18 @@ export function startDriveIndex(rawUrl: string, seedPage?: PageResult | null, fo
       const context = typeof entry === 'string' ? undefined : entry;
       try {
         const url = parsePublicUrl(raw);
+        if (context && (isProtectedOfficialHost(url.hostname) || AUTH_PATH_RE.test(url.pathname))) {
+          collectOfficialContext(rawUrl, context);
+          continue;
+        }
         if (isVideoUrl(url)) {
           collectWebCandidates(rawUrl, [{
             url: url.toString(), title: context?.title || '', posterUrl: context?.posterUrl || '',
             pageUrl: context?.refererUrl || rootUrl, kind: 'link',
-            context: context?.context, documentLink: Boolean(context?.title), provenVideo: true,
+            context: usableTitle(context?.title || ''), documentLink: Boolean(context?.title), provenVideo: true,
+            officialPageUrl: context?.officialPageUrl
+              || cleanOfficialPageUrl(context?.refererUrl || '') || undefined,
+            serverIndex: context?.serverIndex,
             refererUrl: context?.refererUrl, originUrl: context?.refererUrl,
           }]);
           continue;
@@ -2360,41 +2921,88 @@ async function driveIndexWait(rawUrl: string, waitMs: number): Promise<DriveInde
 }
 
 function titledDriveItem(item: VideoItem, entry: DriveIndexEntry, host: string): VideoItem {
-  const contextTitle = usableTitle(entry.title || '')
-    || usableTitle(sanitizeContextText(entry.context || '', 220).split(/(?<=[.!?])\s+/)[0] || '');
+  // Só o título deste link. Contexto (vizinhos/página/documento) nunca
+  // titula nem vira episódio/série deste arquivo.
+  const contextTitle = usableTitle(entry.title || '');
+  const officialPageUrl = cleanOfficialPageUrl(entry.pageUrl || '')
+    || cleanOfficialPageUrl(item.officialPageUrl || '') || undefined;
+  const itemTitleClean = cleanWorkTitle(item.title || '');
+  const itemRawClean = cleanWorkTitle(item.rawTitle || '');
+  const rawIsCode = !item.rawTitle || isCodeJunkTitle(item.rawTitle)
+    || isRandomCodeTitle(item.rawTitle);
   if (!contextTitle) {
-    const cleanItemTitle = cleanWorkTitle(item.title || '');
-    const cleanRawTitle = cleanWorkTitle(item.rawTitle || '');
+    const title = isWorkTitle(itemTitleClean) ? itemTitleClean
+      : isWorkTitle(itemRawClean) ? itemRawClean
+      : item.episodeNumber ? 'Série' : 'Filme';
+    // Arquivo individual sem episódio explícito no nome não é série,
+    // mesmo que item antigo tenha herdado episódio de contexto/pasta.
+    const explicit = parseExplicitEpisodeMetadata(item.rawTitle || item.title || '');
+    const stripSeries = entry.kind === 'file' && !explicit.episodeNumber;
     return {
       ...item,
-      title: isWorkTitle(cleanItemTitle) ? cleanItemTitle
-        : isWorkTitle(cleanRawTitle) ? cleanRawTitle
-        : item.episodeNumber ? 'Série' : 'Filme',
-      description: sanitizeContextText(item.description || entry.context || '', 600) || undefined,
+      title,
+      rawTitle: rawIsCode ? '' : item.rawTitle,
+      posterSearchTitle: isWorkTitle(title) ? title : undefined,
+      description: usableTitle(item.description || '') || undefined,
+      seriesTitle: stripSeries ? undefined : item.seriesTitle,
+      seriesKey: stripSeries ? undefined : item.seriesKey,
+      seasonNumber: stripSeries ? undefined : item.seasonNumber,
+      episodeNumber: stripSeries ? undefined : item.episodeNumber,
+      episodeTitle: stripSeries ? undefined : item.episodeTitle,
+      folderName: stripSeries ? undefined : item.folderName,
+      officialPageUrl,
     };
   }
-  const parsed = parseCleanMediaTitle(contextTitle);
-  const generic = !item.title || item.title === host || item.seriesTitle === host
-    || !isWorkTitle(item.title)
-    || /^(video|vídeo|arquivo|file|download)$/i.test(item.title);
+  const parsed = parseCleanMediaTitle(contextTitle, '', {
+    explicitEpisodeOnly: true, ignoreContext: true,
+  });
+  const contextClean = cleanWorkTitle(contextTitle);
+  const explicit = parseExplicitEpisodeMetadata(contextTitle).episodeNumber
+    ? parseExplicitEpisodeMetadata(contextTitle)
+    : parseExplicitEpisodeMetadata(item.rawTitle || '');
+  const isFolder = entry.kind === 'folder';
+  // Pasta de episódios: item já vem episódio da pasta. Arquivo: episódio
+  // só explícito no título deste link ou no nome deste arquivo.
+  const episodeNumber = isFolder ? item.episodeNumber : explicit.episodeNumber;
+  const seriesTitle = episodeNumber
+    ? (isFolder && item.seriesTitle && isWorkTitle(cleanWorkTitle(item.seriesTitle))
+      ? cleanWorkTitle(item.seriesTitle)
+      : explicit.seriesTitle && isWorkTitle(cleanWorkTitle(explicit.seriesTitle))
+        ? cleanWorkTitle(explicit.seriesTitle)
+        : isWorkTitle(contextClean) ? contextClean : undefined)
+    : undefined;
+  const genericItemTitle = !item.title || item.title === host || item.seriesTitle === host
+    || !isWorkTitle(itemTitleClean)
+    || /^(video|vídeo|arquivo|file|download|filme|série|serie)$/i.test(item.title);
+  const title = seriesTitle && episodeNumber ? seriesTitle
+    : genericItemTitle && isWorkTitle(parsed.displayTitle) ? parsed.displayTitle
+    : genericItemTitle && isWorkTitle(contextClean) ? contextClean
+    : isWorkTitle(itemTitleClean) ? itemTitleClean
+    : isWorkTitle(contextClean) ? contextClean
+    : episodeNumber ? 'Série' : 'Filme';
   return {
     ...item,
-    // Título antes do link é a identidade da obra (PDF/site): é ele que
-    // vincula com o filme/série do catálogo pelo nome e ano, sem virar
-    // filme novo. Nome do arquivo continua como alias no rawTitle.
-    title: generic || parsed.episodeNumber || item.episodeNumber
-      ? (parsed.displayTitle || contextTitle) : item.title,
-    rawTitle: item.rawTitle && item.rawTitle !== host && isWorkTitle(item.rawTitle)
+    // Título antes do link é a identidade da obra (PDF/site): vincula
+    // com o catálogo pelo nome/ano. Nome do arquivo normal continua
+    // alias; código aleatório nunca aparece em raw/poster/display.
+    title,
+    rawTitle: !rawIsCode && (isWorkTitle(itemRawClean) || explicit.episodeNumber)
       ? item.rawTitle : contextTitle,
-    posterSearchTitle: contextTitle,
-    description: `${contextTitle}\n${sanitizeContextText(entry.context || '', 500)}`.trim(),
-    seriesTitle: item.episodeNumber || parsed.episodeNumber
-      ? (parsed.seriesTitle || contextTitle) : item.seriesTitle,
-    seriesKey: parsed.seriesKey || item.seriesKey,
-    seasonNumber: parsed.seasonNumber || item.seasonNumber,
-    episodeNumber: parsed.episodeNumber || item.episodeNumber,
-    folderName: item.folderName && !isCodeJunkTitle(item.folderName) ? item.folderName : contextTitle,
+    posterSearchTitle: seriesTitle || (isWorkTitle(title) ? title : undefined),
+    description: contextTitle,
+    seriesTitle,
+    seriesKey: seriesTitle ? normalizeSeriesKey(seriesTitle) : undefined,
+    seasonNumber: episodeNumber
+      ? (isFolder ? item.seasonNumber || explicit.seasonNumber || 1
+        : explicit.seasonNumber || 1)
+      : undefined,
+    episodeNumber,
+    episodeTitle: episodeNumber ? explicit.episodeTitle || item.episodeTitle : undefined,
+    folderName: isFolder && episodeNumber && item.folderName
+      && !isCodeJunkTitle(item.folderName) && !isRandomCodeTitle(item.folderName)
+      ? item.folderName : undefined,
     year: parsed.year || item.year || '',
+    officialPageUrl,
   };
 }
 
@@ -2435,7 +3043,7 @@ export function startDriveMaterialize(rawUrl: string, mediaToken: string, force 
         i += batch.length;
         const lists = await Promise.all(batch.map((entry) => driveItemsFromLinks({
           links: [{ kind: entry.kind, id: entry.id }],
-          caption: entry.title || entry.context || '',
+          caption: entry.title || '',
           channelId: sourceId, channelName: state.rootTitle || host, mediaToken,
           date: entry.foundAt || Date.now(), messageId: 0,
           maxItems: Number.POSITIVE_INFINITY,
@@ -2485,10 +3093,13 @@ export function driveMaterializedSnapshot(rawUrl: string) {
   const state = driveIndexState(rawUrl);
   for (const [key, item] of state.webItems) if (!isRealSourceWork(item)) state.webItems.delete(key);
   for (const [key, item] of state.items) if (!isRealSourceWork(item)) state.items.delete(key);
+  const webGrouped = groupWebServerAlternatives([...state.webItems.values()]);
   const items = [...new Map(
-    [...state.webItems.values(), ...state.items.values()].map((item) => [item.videoKey, item]),
+    [...webGrouped, ...state.items.values()].map((item) => [item.videoKey, item]),
   ).values()].filter(isRealSourceWork);
-  const visible = items.filter((item) => !(item.duration > 0 && item.duration < 120));
+  // Página oficial sem stream não é "tem vídeos": só abre no site.
+  const visible = items.filter((item) => item.streamUrl
+    && !(item.duration > 0 && item.duration < 120));
   return {
     items,
     hasVideos: visible.length > 0,
@@ -2530,24 +3141,76 @@ export async function scanWebSource(rawUrl: string, quick = false, mediaToken = 
       if (found.size >= WEB_SOURCE_LIMITS.maxItems) return;
       const url = new URL(candidate.url);
       const key = canonicalUrlKey(url);
-      const title = (isWorkTitle(candidate.title) ? candidate.title : '')
-        || (isWorkTitle(prettifyFileName(url)) ? prettifyFileName(url) : '')
-        || (candidates.length === 1 && isWorkTitle(pageMeta.title) ? usableTitle(pageMeta.title) : '');
+      const fileTitle = prettifyFileName(url);
+      const title = usableTitle(candidate.title)
+        || (isWorkTitle(cleanWorkTitle(fileTitle)) && !isRandomCodeTitle(fileTitle) ? fileTitle : '')
+        || (candidates.length === 1 ? usableTitle(pageMeta.title) : '');
       if ((!title || title === pageMeta.siteName) && !candidate.documentLink) continue;
       const existing = found.get(key);
       if (existing) {
-        if (candidate.provenVideo) existing.provenVideo = true;
-        if (!isWorkTitle(existing.title) && isWorkTitle(title)) existing.title = title;
+        if (candidate.provenVideo && !candidate.officialOnly) existing.provenVideo = true;
+        if (!usableTitle(existing.title) && title) existing.title = title;
         if (!existing.posterUrl && candidate.posterUrl) existing.posterUrl = candidate.posterUrl;
-        const cleanContext = sanitizeContextText(candidate.context || '', 600);
-        if (cleanContext && (!existing.context || isCodeJunkTitle(existing.context)
-          || cleanContext.length > existing.context.length)) existing.context = cleanContext;
+        if (!existing.context && title) existing.context = title;
+        if (!existing.officialPageUrl && candidate.officialPageUrl) {
+          existing.officialPageUrl = cleanOfficialPageUrl(candidate.officialPageUrl) || undefined;
+        }
         if (!existing.refererUrl && candidate.refererUrl) existing.refererUrl = candidate.refererUrl;
         if (!existing.originUrl && candidate.originUrl) existing.originUrl = candidate.originUrl;
         continue;
       }
-      found.set(key, { url: candidate.url, title: title || prettifyFileName(url), posterUrl: candidate.posterUrl, order: order++, context: sanitizeContextText(candidate.context || '', 600), documentLink: candidate.documentLink, provenVideo: candidate.provenVideo, refererUrl: candidate.refererUrl, originUrl: candidate.originUrl });
+      found.set(key, {
+        url: candidate.url, title: title || fileTitle, posterUrl: candidate.posterUrl,
+        order: order++, context: usableTitle(title), documentLink: candidate.documentLink,
+        provenVideo: candidate.officialOnly ? false : candidate.provenVideo,
+        officialPageUrl: cleanOfficialPageUrl(
+          candidate.officialPageUrl || candidate.originUrl || candidate.pageUrl || '',
+        ) || undefined,
+        officialOnly: candidate.officialOnly || undefined,
+        serverIndex: candidate.serverIndex,
+        refererUrl: candidate.refererUrl, originUrl: candidate.originUrl,
+      });
     }
+  };
+
+  // Servidor 1/2 da mesma obra: prova em paralelo e ordena válido
+  // primeiro; inválido fica alternativa, curto/DRM/login sai se há válido.
+  const probeFoundGroups = async () => {
+    const groups = new Map<string, FoundVideo[]>();
+    for (const video of found.values()) {
+      if (video.officialOnly) continue;
+      const parsed = parseCleanMediaTitle(video.title, '', {
+        explicitEpisodeOnly: true, ignoreContext: true,
+      });
+      const identity = [
+        cleanWorkTitle(parsed.seriesTitle || video.title).toLowerCase(),
+        parsed.year, parsed.seasonNumber || '', parsed.episodeNumber || '',
+        parsed.audioType || '',
+      ].join('|');
+      groups.set(identity, [...(groups.get(identity) || []), video]);
+    }
+    const multi = [...groups.values()].filter((group) => group.length > 1);
+    if (!multi.length) return;
+    await Promise.all(multi.map(async (group) => {
+      const ordered = await orderServerAlternatives(
+        group.map((video) => ({
+          url: video.url, refererUrl: video.refererUrl, originUrl: video.originUrl,
+          serverIndex: video.serverIndex, video,
+        })),
+        (option) => probeWebStream(option.url, option.refererUrl || '', option.originUrl || '', 3000),
+      );
+      const hasValid = ordered.some((option) => option.probe.valid);
+      const baseOrder = Math.min(...group.map((video) => video.order));
+      ordered.forEach((option, index) => {
+        if (hasValid && !option.probe.valid
+          && ['short', 'drm', 'login', 'captcha'].includes(option.probe.reason || '')) {
+          found.delete(canonicalUrlKey(new URL(option.video.url)));
+          return;
+        }
+        option.video.order = baseOrder + index / 100;
+        if (option.probe.valid) option.video.provenVideo = true;
+      });
+    }));
   };
 
   let rootPage: PageResult;
@@ -2564,6 +3227,12 @@ export async function scanWebSource(rawUrl: string, quick = false, mediaToken = 
   }
   const finalRootUrl = rootPage.finalUrl;
   addCandidates(rootPage.candidates, rootPage.meta);
+  if (isProtectedRootUrl(finalRootUrl)) {
+    // Protegido (Pluto/Mercado Play/login): só a página oficial
+    // titulada, sem crawl, seeds, sitemap ou stream.
+    collectPage(finalRootUrl, rootPage);
+    return sourceFromFound(finalRootUrl, rootPage, found, [], true);
+  }
   // Adicionar fonte e leve: valida e guarda o site na hora. A procura
   // da obra acontece depois, individualmente, ao abrir filme ou serie.
   collectPage(finalRootUrl, rootPage);
@@ -2571,8 +3240,10 @@ export async function scanWebSource(rawUrl: string, quick = false, mediaToken = 
   // da obra, em lote pequeno, para o filme tocar pelo mesmo servidor.
   if (!rootPage.document && !rootPage.directVideo && rootPage.playerLinks.some((entry) => entry.title)) {
     const playerDeadline = Math.min(deadline, Date.now() + (quick ? 5500 : 9000));
-    const playerQueue = rootPage.playerLinks.filter((entry) => entry.title).slice(0, 16);
-    const playerWorkers = Array.from({ length: Math.min(4, playerQueue.length) }, async () => {
+    const playerQueue = rootPage.playerLinks.filter((entry) => entry.title)
+      .sort((a, b) => (a.serverIndex ?? 999) - (b.serverIndex ?? 999))
+      .slice(0, 16);
+    const playerWorkers = Array.from({ length: Math.min(6, playerQueue.length) }, async () => {
       while (playerQueue.length && Date.now() < playerDeadline - 500) {
         const entry = playerQueue.shift()!;
         const result = await fetchPage(entry.url, finalRootUrl, playerDeadline, 0, entry).catch(() => null);
@@ -2582,6 +3253,7 @@ export async function scanWebSource(rawUrl: string, quick = false, mediaToken = 
       }
     });
     await Promise.all(playerWorkers);
+    await probeFoundGroups();
   }
   if (quick || rootPage.document) {
     void startDriveIndex(finalRootUrl, rootPage);
@@ -2650,11 +3322,27 @@ export async function scanWebSource(rawUrl: string, quick = false, mediaToken = 
         const context = typeof entry === 'string' ? undefined : entry;
         try {
           const url = parsePublicUrl(raw);
+          if (context && (isProtectedOfficialHost(url.hostname) || AUTH_PATH_RE.test(url.pathname))) {
+            collectOfficialContext(finalRootUrl, context);
+            const title = usableTitle(context.title) || officialSlugTitle(url);
+            if (title) addCandidates([{
+              url: url.toString(), title, posterUrl: context.posterUrl || '',
+              pageUrl: context.refererUrl || finalRootUrl, kind: 'link', context: title,
+              documentLink: true, provenVideo: false, officialOnly: true,
+              officialPageUrl: cleanOfficialPageUrl(url.toString()) || undefined,
+              refererUrl: context.refererUrl,
+            }], rootPage.meta);
+            continue;
+          }
           if (isVideoUrl(url)) {
             addCandidates([{
               url: url.toString(), title: context?.title || '', posterUrl: context?.posterUrl || '',
-              pageUrl: context?.refererUrl || finalRootUrl, kind: 'link', context: context?.context,
+              pageUrl: context?.refererUrl || finalRootUrl, kind: 'link',
+              context: usableTitle(context?.title || ''),
               documentLink: Boolean(context?.title), provenVideo: true,
+              officialPageUrl: context?.officialPageUrl
+                || cleanOfficialPageUrl(context?.refererUrl || '') || undefined,
+              serverIndex: context?.serverIndex,
               refererUrl: context?.refererUrl, originUrl: context?.refererUrl,
             }], rootPage.meta);
             continue;
@@ -2704,6 +3392,7 @@ export async function scanWebSource(rawUrl: string, quick = false, mediaToken = 
     }
   }
 
+  await probeFoundGroups();
   void startDriveIndex(finalRootUrl, rootPage);
   if (mediaToken) void startDriveMaterialize(finalRootUrl, mediaToken);
   for (const page of deepResources) collectPage(finalRootUrl, page);
@@ -2728,9 +3417,10 @@ function sourceFromFound(finalRootUrl: string, rootPage: PageResult | null, foun
     .map((video) => itemFromFoundVideo(video, sourceId, siteTitle, now))
     .filter(isRealSourceWork);
   const snapshot = driveMaterializedSnapshot(finalRootUrl);
-  const items = [...new Map(
+  const merged = [...new Map(
     [...snapshot.items, ...foundItems].map((item) => [item.videoKey, { ...item, channelId: sourceId, channelName: siteTitle }]),
   ).values()];
+  const items = groupWebServerAlternatives(merged);
   const mergedDriveIndex = [...new Map(
     [...driveIndexSnapshot(finalRootUrl).entries, ...driveIndex].map((entry) => [`${entry.kind}:${entry.id}`, entry]),
   ).values()];
@@ -2869,6 +3559,10 @@ export async function streamWebSource(
 
   try {
     const target = parsePublicUrl(rawUrl); // 400 antes da rede
+    if (isProtectedOfficialHost(target.hostname) || AUTH_PATH_RE.test(target.pathname)) {
+      res.status(502).json({ error: 'Esse vídeo só abre no site oficial.' });
+      return;
+    }
     // Referer/Origin do player também passam pela mesma validação
     // pública: endereço privado aqui é recusado, nunca usado.
     if (refererUrl) parsePublicUrl(refererUrl);
@@ -2947,6 +3641,18 @@ export async function streamWebSource(
       if (!validManifest) {
         res.status(502).json({ error: 'Esse link não devolveu um vídeo. Talvez ele tenha expirado no site.' });
         return;
+      }
+      if (/SAMPLE-AES|ContentProtection|widevine|fairplay|playready/i.test(text)) {
+        res.status(502).json({ error: 'Esse vídeo só abre no site oficial.' });
+        return;
+      }
+      if (isHlsManifest && /#EXT-X-ENDLIST/.test(text)) {
+        const duration = [...text.matchAll(/#EXTINF:([\d.]+)/g)]
+          .reduce((sum, m) => sum + (Number.parseFloat(m[1]) || 0), 0);
+        if (duration > 0 && duration < 120) {
+          res.status(502).json({ error: 'Esse vídeo é curto demais para ser filme ou série.' });
+          return;
+        }
       }
       const rewritten = isDashManifest
         ? rewriteDashManifest(text, upstream.url.toString(), mediaToken, refererUrl, originUrl)
@@ -3094,7 +3800,6 @@ export async function findInWebSource(rawUrl: string, terms: string[], mediaToke
       && (strongMatch(page.finalUrl) || strongMatch(page.meta.title));
     for (const candidate of candidates) {
       const ownMatch = strongMatch(candidate.title)
-        || strongMatch(candidate.context || '')
         || strongMatch(candidate.url);
       if (!ownMatch && !(pageMatches && genericCandidate(candidate.title))) continue;
       const url = new URL(candidate.url);
@@ -3102,14 +3807,21 @@ export async function findInWebSource(rawUrl: string, terms: string[], mediaToke
       if (found.has(key)) continue;
       found.set(key, {
         url: candidate.url,
-        title: usableTitle(candidate.title) || usableTitle(page.meta.title)
-          || (isWorkTitle(prettifyFileName(url)) ? prettifyFileName(url) : '')
+        title: usableTitle(candidate.title)
+          || (pageMatches ? usableTitle(page.meta.title) : '')
+          || (isWorkTitle(cleanWorkTitle(prettifyFileName(url)))
+            && !isRandomCodeTitle(prettifyFileName(url)) ? prettifyFileName(url) : '')
           || usableTitle(allTerms[0] || '') || prettifyFileName(url),
         posterUrl: candidate.posterUrl,
         order: order++,
-        context: sanitizeContextText(candidate.context || '', 600),
+        context: usableTitle(candidate.title),
         documentLink: candidate.documentLink,
-        provenVideo: candidate.provenVideo,
+        provenVideo: candidate.officialOnly ? false : candidate.provenVideo,
+        officialPageUrl: cleanOfficialPageUrl(
+          candidate.officialPageUrl || candidate.originUrl || candidate.pageUrl || '',
+        ) || undefined,
+        officialOnly: candidate.officialOnly || undefined,
+        serverIndex: candidate.serverIndex,
         refererUrl: candidate.refererUrl,
         originUrl: candidate.originUrl,
       });
@@ -3127,8 +3839,7 @@ export async function findInWebSource(rawUrl: string, terms: string[], mediaToke
   if (mediaToken) void startDriveMaterialize(rawUrl, mediaToken);
   const matchedSnapshot = () => driveMaterializedSnapshot(rawUrl).items.filter((item) =>
     strongMatch(item.title) || strongMatch(item.rawTitle || '')
-    || strongMatch(item.seriesTitle || '') || strongMatch(item.description || '')
-    || strongMatch(item.folderName || ''));
+    || strongMatch(item.seriesTitle || '') || strongMatch(item.folderName || ''));
   // Já materializou e casa: devolve na hora. Antes varria o site inteiro
   // por até 60s mesmo com o vídeo na mão, e abrir a obra demorava demais.
   const alreadyMatched = matchedSnapshot();
@@ -3145,6 +3856,14 @@ export async function findInWebSource(rawUrl: string, terms: string[], mediaToke
   }
   const finalRootUrl = rootPage?.finalUrl || rootUrl;
   if (rootPage) { addMatching(rootPage.candidates, rootPage); collectDrive(rootPage); }
+  if (isProtectedRootUrl(finalRootUrl)) {
+    const { sourceId } = sourceIdentity(finalRootUrl);
+    const host = new URL(finalRootUrl).hostname.toLowerCase().replace(/^www\./, '');
+    return groupWebServerAlternatives([...found.values()]
+      .sort((a, b) => a.order - b.order)
+      .map((video) => itemFromFoundVideo(video, sourceId, host))
+      .filter(isRealSourceWork));
+  }
 
   const seeds = new Set<string>();
   // Todos os titulos conhecidos (portugues, ingles, original e traduzidos)
@@ -3176,21 +3895,43 @@ export async function findInWebSource(rawUrl: string, terms: string[], mediaToke
       const context = typeof entry === 'string' ? undefined : entry;
       try {
         const url = parsePublicUrl(raw);
-        const contextMatches = Boolean(context && (strongMatch(context.title) || strongMatch(context.context)));
+        const contextMatches = Boolean(context && strongMatch(context.title));
+        if (context && contextMatches
+          && (isProtectedOfficialHost(url.hostname) || AUTH_PATH_RE.test(url.pathname))) {
+          collectOfficialContext(rawUrl, context);
+          const key = canonicalUrlKey(url);
+          const title = usableTitle(context.title) || officialSlugTitle(url);
+          if (title && !found.has(key)) found.set(key, {
+            url: url.toString(), title, posterUrl: context.posterUrl || '',
+            order: order++, context: title, documentLink: true, provenVideo: false,
+            officialOnly: true,
+            officialPageUrl: cleanOfficialPageUrl(url.toString()) || undefined,
+            refererUrl: context.refererUrl,
+          });
+          continue;
+        }
         if (isVideoUrl(url)) {
           if (strongMatch(url.toString()) || contextMatches) {
             const key = canonicalUrlKey(url);
             collectWebCandidates(rawUrl, [{
               url: url.toString(), title: context?.title || '', posterUrl: context?.posterUrl || '',
-              pageUrl: context?.refererUrl || rootUrl, kind: 'link', context: context?.context,
+              pageUrl: context?.refererUrl || rootUrl, kind: 'link',
+              context: usableTitle(context?.title || ''),
               documentLink: contextMatches, provenVideo: true,
+              officialPageUrl: context?.officialPageUrl
+                || cleanOfficialPageUrl(context?.refererUrl || '') || undefined,
+              serverIndex: context?.serverIndex,
               refererUrl: context?.refererUrl, originUrl: context?.refererUrl,
             }]);
             if (!found.has(key)) found.set(key, {
               url: url.toString(),
               title: context?.title || prettifyFileName(url),
               posterUrl: context?.posterUrl || '', order: order++,
-              context: context?.context, refererUrl: context?.refererUrl, originUrl: context?.refererUrl,
+              context: usableTitle(context?.title || ''),
+              officialPageUrl: context?.officialPageUrl
+                || cleanOfficialPageUrl(context?.refererUrl || '') || undefined,
+              serverIndex: context?.serverIndex,
+              refererUrl: context?.refererUrl, originUrl: context?.refererUrl,
             });
           }
           continue;
@@ -3198,7 +3939,7 @@ export async function findInWebSource(rawUrl: string, terms: string[], mediaToke
         const key = `${canonicalUrlKey(url)}|${context?.title || ''}`;
         if (visited.has(key)) continue;
         visited.add(key);
-        const score = Math.max(overlap(url.toString()), context ? overlap(`${context.title} ${context.context}`) : 0) * 100
+        const score = Math.max(overlap(url.toString()), context ? overlap(context.title) : 0) * 100
           + bonus + (contextMatches ? 160 : context?.title ? 25 : 0)
           + (PLAYER_HINT_RE.test(`${url.hostname}${url.pathname}`) ? 18 : 0)
           + (LINK_HINT_RE.test(url.pathname) ? 8 : 0) - depth * 4;
@@ -3249,22 +3990,21 @@ export async function findInWebSource(rawUrl: string, terms: string[], mediaToke
   const channelName = rootPage?.meta.siteName || driveIndexState(finalRootUrl).rootTitle || sourceHost;
   const snapshotMatched = driveMaterializedSnapshot(finalRootUrl).items.filter((item) =>
     strongMatch(item.title) || strongMatch(item.rawTitle || '')
-    || strongMatch(item.seriesTitle || '') || strongMatch(item.description || '')
-    || strongMatch(item.folderName || ''));
-  const webItems = [...new Map([
+    || strongMatch(item.seriesTitle || '') || strongMatch(item.folderName || ''));
+  const webItems = groupWebServerAlternatives([...new Map([
     ...snapshotMatched,
     ...[...found.values()].sort((a, b) => a.order - b.order)
       .map((video) => itemFromFoundVideo(video, webSourceId, channelName)),
-  ].map((item) => [item.videoKey, item])).values()].filter(isRealSourceWork);
+  ].map((item) => [item.videoKey, item])).values()].filter(isRealSourceWork));
   if (!mediaToken) return webItems;
   // Espera curta pelo índice de fundo só se ainda não casou nada.
   let index = driveIndexSnapshot(rawUrl).entries;
-  const entryScore = (e: DriveIndexEntry) => Math.max(overlap(e.title), overlap(e.context));
-  // Link do Drive só entra quando o título antes dele/contexto casa
-  // inteiro com a obra. Página que lista muita coisa não arrasta tudo.
+  const entryScore = (e: DriveIndexEntry) => overlap(e.title);
+  // Link do Drive só entra quando o título antes dele casa inteiro com
+  // a obra. Contexto/vizinho não associa; página que lista muita coisa
+  // não arrasta tudo.
   const entryMatches = (e: DriveIndexEntry) => strongMatch(e.title)
-    || strongMatch(e.context)
-    || (genericCandidate(`${e.title} ${e.context}`) && strongMatch(e.pageUrl));
+    || (genericCandidate(e.title) && strongMatch(e.pageUrl));
   if (!index.some(entryMatches)) {
     index = await driveIndexWait(rawUrl, 8000);
   }
@@ -3279,7 +4019,7 @@ export async function findInWebSource(rawUrl: string, terms: string[], mediaToke
     const lists = await Promise.all(matchedEntries.slice(i, i + 16).map((entry) =>
       driveItemsFromLinks({
         links: [{ kind: entry.kind, id: entry.id }],
-        caption: entry.title || entry.context,
+        caption: entry.title || '',
         channelId: sourceId, channelName, mediaToken,
         date: Date.now(), messageId: 0, maxItems: Number.POSITIVE_INFINITY,
       }).catch(() => [] as VideoItem[])));

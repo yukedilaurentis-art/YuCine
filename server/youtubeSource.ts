@@ -131,7 +131,7 @@ function plain(text: string): string {
   return String(text || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 }
 
-const NOT_COMPLETE_RE = /\b(trailer|teaser|preview|clip|clipe|trecho|cena|bastidores|making of|entrevista|review|analise|react|gameplay|vlog|shorts?|reels?|melhores momentos|compilacao|resumo|recap|explicacao|final explicado|teoria|curiosidades|como assistir|onde assistir|anuncio|live|ao vivo|podcast|aula|tutorial|unboxing|amostra|sample|sneak peek|first look|abertura|opening|ending|ost|trilha sonora)\b/;
+const NOT_COMPLETE_RE = /\b(trailer|teaser|preview|clip|clipe|trecho|cena|bastidores|making of|entrevista|review|analise|react|gameplay|vlog|shorts?|reels?|melhores momentos|compilacao|resumo|recap|explicacao|final explicado|teoria|curiosidades|como assistir|onde assistir|anuncio|live|ao vivo|podcast|aula|tutorial|unboxing|amostra|sample|sneak peek|first look|abertura|opening|ending|ost|trilha sonora|resenha|critica|spoiler|talk show|jornal|noticia|noticias|fofoca|polemica|depoimento|biografia|documentario sobre|homenagem|premio|tapete vermelho)\b/;
 
 /**
  * Só filme/série completo: episódio identificado com 10min+, completo
@@ -397,35 +397,62 @@ type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
 const scanCache = new Map<string, { at: number; source: WebSource }>();
 const scanInFlight = new Map<string, Promise<WebSource>>();
-const embeddableCache = new Map<string, boolean>();
+// Embed permitido muda pouco: cache com validade e teto, para a Home e
+// o browse não repetirem dezenas de oEmbed a cada abertura.
+const embeddableCache = new Map<string, { ok: boolean; at: number }>();
+const embeddableInFlight = new Map<string, Promise<boolean>>();
 
 async function checkEmbeddable(videoId: string, fetchImpl: FetchLike): Promise<boolean> {
   const cached = embeddableCache.get(videoId);
-  if (cached !== undefined) return cached;
-  let ok = true;
+  if (cached && Date.now() - cached.at < (cached.ok ? 30 : 10) * 60_000) return cached.ok;
+  const inFlight = embeddableInFlight.get(videoId);
+  if (inFlight) return inFlight;
+  const run = (async (): Promise<boolean> => {
+    let ok = true;
+    try {
+      const res = await fetchImpl(
+        `https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(youtubeWatchUrl(videoId))}`,
+        // Timeout curto de propósito: um oEmbed lento nunca segura a
+        // página inteira; sem resposta, o player oficial decide.
+        { headers: { 'User-Agent': UA, Accept: 'application/json' }, signal: AbortSignal.timeout(2500) },
+      );
+      // 401/403 = dono não permite embed; não entra para não cair em erro.
+      if (res.status === 401 || res.status === 403 || res.status === 404) ok = false;
+    } catch {
+      ok = true; // rede falhou: o player oficial decide, com alternativa
+    }
+    embeddableCache.set(videoId, { ok, at: Date.now() });
+    if (embeddableCache.size > 3000) {
+      const oldest = embeddableCache.keys().next().value;
+      if (oldest) embeddableCache.delete(oldest);
+    }
+    return ok;
+  })();
+  embeddableInFlight.set(videoId, run);
   try {
-    const res = await fetchImpl(
-      `https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(youtubeWatchUrl(videoId))}`,
-      { headers: { 'User-Agent': UA, Accept: 'application/json' }, signal: AbortSignal.timeout(6000) },
-    );
-    // 401/403 = dono não permite embed; não entra para não cair em erro.
-    if (res.status === 401 || res.status === 403 || res.status === 404) ok = false;
-  } catch {
-    ok = true; // rede falhou: o player oficial decide, com alternativa
+    return await run;
+  } finally {
+    embeddableInFlight.delete(videoId);
   }
-  embeddableCache.set(videoId, ok);
-  return ok;
 }
 
 async function onlyEmbeddable(items: VideoItem[], fetchImpl: FetchLike): Promise<VideoItem[]> {
-  const out: VideoItem[] = [];
-  for (let i = 0; i < items.length; i += 4) {
-    const batch = items.slice(i, i + 4);
-    const checks = await Promise.all(batch.map((item) =>
-      item.youtubeVideoId ? checkEmbeddable(item.youtubeVideoId, fetchImpl) : Promise.resolve(false)));
-    batch.forEach((item, index) => { if (checks[index]) out.push(item); });
-  }
-  return out;
+  // Paralelo largo (16): a checagem inteira custa no máximo ~o timeout
+  // curto de um oEmbed, não a soma de todos.
+  const checks = new Array<boolean>(items.length).fill(false);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      const item = items[index];
+      checks[index] = item.youtubeVideoId
+        ? await checkEmbeddable(item.youtubeVideoId, fetchImpl)
+        : false;
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(16, items.length) }, worker));
+  return items.filter((_, index) => checks[index]);
 }
 
 function sourceIdFor(ref: YouTubeSourceRef): string {
@@ -457,7 +484,7 @@ export async function scanYouTubeSource(
           'Accept-Language': 'pt-BR,pt;q=0.9,en;q=0.6',
           Cookie: 'CONSENT=YES+cb; SOCS=CAI',
         },
-        signal: AbortSignal.timeout(15000),
+        signal: AbortSignal.timeout(9000),
       });
       if (res.ok) {
         const html = await res.text();
@@ -494,15 +521,26 @@ export async function scanYouTubeSource(
   }
 }
 
-function strongTitleMatch(item: VideoItem, terms: string[]): boolean {
+const TITLE_STOPWORDS = new Set([
+  'filme', 'serie', 'completo', 'completa', 'dublado', 'legendado', 'episodio',
+  'temporada', 'capitulo', 'full', 'movie', 'episode', 'de', 'da', 'do', 'das',
+  'dos', 'the', 'assistir', 'online', 'gratis',
+]);
+
+/** Match forte de título: obra certa entra, celebridade/aleatório não. */
+export function matchesWorkTitle(item: VideoItem, terms: string[]): boolean {
   const words = (text: string) => new Set(plain(text).split(/[^a-z0-9]+/).filter((w) => w.length > 1));
-  const hay = words(`${item.title} ${item.rawTitle || ''} ${item.seriesTitle || ''}`);
+  const hay = words(`${item.title} ${item.rawTitle || ''} ${item.seriesTitle || ''} ${item.year || ''}`);
   return terms.some((term) => {
-    const wanted = [...words(term)].filter((w) => !['filme', 'serie', 'completo', 'dublado', 'legendado'].includes(w));
+    const wanted = [...words(term)].filter((w) => !TITLE_STOPWORDS.has(w));
     if (!wanted.length) return false;
     const matched = wanted.filter((w) => hay.has(w)).length;
     return matched === wanted.length || (wanted.length >= 4 && matched >= wanted.length - 1);
   });
+}
+
+function strongTitleMatch(item: VideoItem, terms: string[]): boolean {
+  return matchesWorkTitle(item, terms);
 }
 
 /**
@@ -620,37 +658,69 @@ export async function fetchYouTubeHomeMovies(
   fetchImpl: FetchLike = fetch,
   now = Date.now(),
 ): Promise<VideoItem[]> {
-  if (homeCache && now - homeCache.at < 30 * 60_000) return homeCache.items;
+  // Fileira cheia vale 30min; resultado parcial/falha vale só 5min,
+  // para a próxima abertura tentar completar de novo.
+  const homeTtl = homeCache && homeCache.items.length >= 60 ? 30 * 60_000 : 5 * 60_000;
+  if (homeCache && now - homeCache.at < homeTtl) return homeCache.items;
   if (homeInFlight) return homeInFlight;
   const run = (async (): Promise<VideoItem[]> => {
+    // Home é só filme: gêneros, anos, dublado/legendado, nacional e
+    // clássico intercalados, para passar de 60 obras variadas.
     const queries = [
       'filme completo dublado',
       'filme completo legendado',
-      'filmes completos dublado',
+      'filme de ação completo dublado',
+      'filme de drama completo dublado',
+      'filme de comédia completo dublado',
+      'filme de terror completo dublado',
+      'filme de romance completo dublado',
+      'filme completo dublado 2024',
+      'filme de suspense completo dublado',
+      'filme de ficção científica completo dublado',
+      'filme de animação completo dublado',
+      'filme de aventura completo dublado',
+      'filme brasileiro completo',
+      'filme completo dublado 2023',
+      'filme de crime completo dublado',
+      'filme de mistério completo legendado',
       'full movie',
+      'filme clássico completo dublado',
+      'filme completo legendado 2022',
+      'filme de guerra completo dublado',
+      'filme de faroeste completo dublado',
+      'filme nacional completo',
+      'longa metragem completo dublado',
+      'filme completo dublado 2020',
+      'filme de família completo dublado',
+      'cinema filme completo dublado',
+      'filme completo legendado 2019',
+      'filmes completos dublado',
     ];
-    let sources = await Promise.all(queries.map((text) =>
-      scanYouTubeSource(youtubeSearchUrl(text), fetchImpl, now).catch(() => null)));
-    // Falha parcial não pode deixar a fileira vazia: se veio pouco,
-    // tenta outras buscas de filme completo antes de responder.
-    const firstCount = sources.reduce((sum, source) => sum + (source?.items.length || 0), 0);
-    if (firstCount < 12) {
-      const extraQueries = [
-        'filme completo',
-        'cinema filme completo dublado',
-        'longa metragem completo dublado',
-        'filme dublado completo 2024',
-      ];
-      const extra = await Promise.all(extraQueries.map((text) =>
+    // Ondas paralelas de 8: para assim que já dá para montar 60+
+    // filmes únicos, sem esperar consulta à toa.
+    const sources: Array<WebSource | null> = [];
+    const uniqueFilms = () => {
+      const seen = new Set<string>();
+      for (const source of sources) {
+        for (const item of source?.items || []) {
+          if (item.episodeNumber || item.seriesTitle) continue;
+          seen.add(`${plain(item.title)}:${item.year || ''}`);
+        }
+      }
+      return seen.size;
+    };
+    for (let start = 0; start < queries.length; start += 8) {
+      const wave = await Promise.all(queries.slice(start, start + 8).map((text) =>
         scanYouTubeSource(youtubeSearchUrl(text), fetchImpl, now).catch(() => null)));
-      sources = [...sources, ...extra];
+      sources.push(...wave);
+      if (uniqueFilms() >= 72) break;
     }
     const seenVideo = new Set<string>();
     const seenWork = new Set<string>();
     const out: VideoItem[] = [];
     // Intercala as buscas para a fileira não ficar só de uma consulta.
     const lists = sources.map((source) => source?.items || []);
-    for (let index = 0; out.length < 30; index += 1) {
+    for (let index = 0; out.length < 84; index += 1) {
       let progressed = false;
       for (const list of lists) {
         const item = list[index];
@@ -663,7 +733,7 @@ export async function fetchYouTubeHomeMovies(
         seenVideo.add(item.videoKey);
         seenWork.add(workKey);
         out.push(nativeItem(item));
-        if (out.length >= 30) break;
+        if (out.length >= 84) break;
       }
       if (!progressed) break;
     }
@@ -676,4 +746,460 @@ export async function fetchYouTubeHomeMovies(
   } finally {
     homeInFlight = null;
   }
+}
+
+// ---------------------------------------------------------------------
+// Browse infinito da fonte YouTube (sem login, sem link colado).
+// Sem query: filmes/séries completos variados. Com query: busca interna
+// pelo título (filme e episódio/série), match forte. Paginação real
+// pelo continuation token público do YouTube (youtubei/v1/search com a
+// chave/contexto da própria página pública, só em memória, nunca no
+// cursor nem em log); quando o token falta/falha, consultas variadas
+// por cursor continuam a lista sem repetir o que já foi entregue.
+// ---------------------------------------------------------------------
+
+export interface OfficialWorkFields {
+  title: string;
+  year: string;
+  audioType?: VideoItem['audioType'];
+  seriesTitle?: string;
+  seriesKey?: string;
+  seasonNumber?: number;
+  episodeNumber?: number;
+  episodeTitle?: string;
+  posterSearchTitle?: string;
+}
+
+/** Nome limpo/ano/episódio de um título bruto de fonte oficial. */
+export function officialWorkFields(rawTitle: string): OfficialWorkFields | null {
+  const parsed = parseCleanMediaTitle(String(rawTitle || '').trim());
+  const title = isWorkTitle(parsed.displayTitle) ? parsed.displayTitle : cleanWorkTitle(rawTitle);
+  if (!isWorkTitle(title) && !isWorkTitle(parsed.seriesTitle || '')) return null;
+  return {
+    title: title || parsed.seriesTitle || 'Filme',
+    year: parsed.year || '',
+    audioType: parsed.audioType,
+    seriesTitle: parsed.seriesTitle,
+    seriesKey: parsed.seriesKey,
+    seasonNumber: parsed.seasonNumber,
+    episodeNumber: parsed.episodeNumber,
+    episodeTitle: parsed.episodeTitle,
+    posterSearchTitle: parsed.seriesTitle || title || undefined,
+  };
+}
+
+/** Query limitada e limpa; só palavra genérica ("filme completo") vira browse. */
+export function normalizeWorkQuery(raw?: string): string {
+  const query = String(raw || '')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120)
+    .trim();
+  if (query.length < 2) return '';
+  const meaningful = plain(query).split(/[^a-z0-9]+/)
+    .filter((word) => word.length > 1 && !TITLE_STOPWORDS.has(word));
+  return meaningful.length ? query : '';
+}
+
+/** Token de continuação embutido no ytInitialData/resposta youtubei. */
+export function extractYouTubeContinuationToken(value: unknown, depth = 0): string {
+  if (!value || typeof value !== 'object' || depth > 24) return '';
+  if (Array.isArray(value)) {
+    for (const entry of value) {
+      const token = extractYouTubeContinuationToken(entry, depth + 1);
+      if (token) return token;
+    }
+    return '';
+  }
+  const node = value as Record<string, unknown>;
+  const command = node.continuationCommand as Record<string, unknown> | undefined;
+  if (command && typeof command.token === 'string' && command.token.length <= 4096) {
+    return command.token;
+  }
+  if (typeof node.continuation === 'string' && node.continuation.length > 20
+    && node.continuation.length <= 4096 && node.clickTrackingParams) {
+    return node.continuation;
+  }
+  for (const entry of Object.values(node)) {
+    const token = extractYouTubeContinuationToken(entry, depth + 1);
+    if (token) return token;
+  }
+  return '';
+}
+
+interface InnertubeConfig {
+  apiKey: string;
+  context: Record<string, unknown>;
+}
+
+// Chave/contexto públicos da página, só em memória do servidor: nunca
+// vão para o cliente, para o cursor ou para log.
+let innertubeCache: InnertubeConfig | null = null;
+
+function extractJsonAfter(html: string, marker: RegExp): unknown {
+  const match = marker.exec(html);
+  if (!match) return null;
+  let start = match.index + match[0].length;
+  while (start < html.length && /\s/.test(html[start])) start += 1;
+  if (html[start] !== '{') return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < html.length; i++) {
+    const ch = html[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        try { return JSON.parse(html.slice(start, i + 1)); } catch { return null; }
+      }
+    }
+  }
+  return null;
+}
+
+function rememberInnertube(html: string): void {
+  const keyMatch = /"INNERTUBE_API_KEY"\s*:\s*"([^"]{8,128})"/.exec(html);
+  if (!keyMatch) return;
+  const rawContext = extractJsonAfter(html, /"INNERTUBE_CONTEXT"\s*:\s*/) as
+    Record<string, unknown> | null;
+  const rawClient = (rawContext?.client && typeof rawContext.client === 'object')
+    ? rawContext.client as Record<string, unknown>
+    : {};
+  const versionMatch = /"INNERTUBE_CLIENT_VERSION"\s*:\s*"([^"]{3,64})"/.exec(html);
+  // Contexto mínimo: só o cliente web público, sem visitorData/sessão.
+  const client: Record<string, unknown> = {
+    clientName: typeof rawClient.clientName === 'string' ? rawClient.clientName : 'WEB',
+    clientVersion: typeof rawClient.clientVersion === 'string'
+      ? rawClient.clientVersion
+      : (versionMatch?.[1] || '2.20241202.01.00'),
+    hl: 'pt-BR',
+    gl: 'BR',
+  };
+  for (const field of ['osName', 'osVersion', 'platform', 'clientFormFactor', 'browserName', 'browserVersion']) {
+    if (typeof rawClient[field] === 'string') client[field] = rawClient[field];
+  }
+  innertubeCache = { apiKey: keyMatch[1], context: { client } };
+}
+
+interface SearchPage {
+  items: VideoItem[];
+  token: string;
+}
+
+const PAGE_HEADERS = {
+  'User-Agent': UA,
+  Accept: 'text/html,application/xhtml+xml',
+  'Accept-Language': 'pt-BR,pt;q=0.9,en;q=0.6',
+  Cookie: 'CONSENT=YES+cb; SOCS=CAI',
+};
+
+async function fetchSearchPage(text: string, fetchImpl: FetchLike): Promise<SearchPage> {
+  try {
+    const res = await fetchImpl(withLocale(new URL(youtubeSearchUrl(text))), {
+      headers: PAGE_HEADERS,
+      signal: AbortSignal.timeout(9000),
+    });
+    if (!res.ok) return { items: [], token: '' };
+    const html = await res.text();
+    rememberInnertube(html);
+    const token = extractYouTubeContinuationToken(extractYouTubeJson(html, 'ytInitialData'));
+    const parsed = parseYouTubePage(
+      html,
+      { kind: 'search', query: text, url: youtubeSearchUrl(text) },
+      'youtube',
+    );
+    const items = (await onlyEmbeddable(parsed.items, fetchImpl)).map(nativeItem);
+    return { items, token };
+  } catch {
+    return { items: [], token: '' };
+  }
+}
+
+async function fetchContinuationPage(
+  token: string,
+  warmQuery: string,
+  fetchImpl: FetchLike,
+): Promise<SearchPage | null> {
+  let warmItems: VideoItem[] = [];
+  let warmToken = '';
+  if (!innertubeCache) {
+    // Servidor reiniciou: uma página pública repõe chave/contexto.
+    const warm = await fetchSearchPage(warmQuery, fetchImpl);
+    warmItems = warm.items;
+    warmToken = warm.token;
+    if (!innertubeCache) return warmItems.length ? { items: warmItems, token: warmToken } : null;
+  }
+  try {
+    const client = (innertubeCache.context.client || {}) as Record<string, unknown>;
+    const res = await fetchImpl(
+      `https://www.youtube.com/youtubei/v1/search?key=${encodeURIComponent(innertubeCache.apiKey)}&prettyPrint=false`,
+      {
+        method: 'POST',
+        headers: {
+          'User-Agent': UA,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'Accept-Language': 'pt-BR,pt;q=0.9,en;q=0.6',
+          Origin: 'https://www.youtube.com',
+          Referer: 'https://www.youtube.com/',
+          'X-YouTube-Client-Name': '1',
+          'X-YouTube-Client-Version': String(client.clientVersion || ''),
+          Cookie: 'CONSENT=YES+cb; SOCS=CAI',
+        },
+        body: JSON.stringify({ context: innertubeCache.context, continuation: token }),
+        signal: AbortSignal.timeout(8000),
+      },
+    );
+    if (!res.ok) return warmItems.length ? { items: warmItems, token: warmToken } : null;
+    const data: unknown = await res.json().catch(() => null);
+    if (!data) return warmItems.length ? { items: warmItems, token: warmToken } : null;
+    const candidates = new Map<string, YouTubeCandidate>();
+    collectCandidates(data, candidates);
+    const parsedItems = [...candidates.values()]
+      .map((candidate) => itemFromCandidate(candidate, 'youtube', 'YouTube'))
+      .filter((item): item is VideoItem => Boolean(item));
+    const items = (await onlyEmbeddable(parsedItems, fetchImpl)).map(nativeItem);
+    return {
+      items: [...warmItems, ...items],
+      token: extractYouTubeContinuationToken(data) || warmToken,
+    };
+  } catch {
+    return warmItems.length ? { items: warmItems, token: warmToken } : null;
+  }
+}
+
+// Consultas semente do browse sem query: filme e série completos,
+// gêneros/anos/dublado/legendado/nacional/clássico bem variados.
+const BROWSE_SEEDS = [
+  'filme completo dublado',
+  'série episódio completo dublado',
+  'filme completo legendado',
+  'filme de ação completo dublado',
+  'filme de drama completo dublado',
+  'série completa episódio dublado',
+  'filme de comédia completo dublado',
+  'filme de terror completo dublado',
+  'filme completo dublado 2024',
+  'filme de romance completo dublado',
+  'episódio completo de série dublado',
+  'filme de suspense completo dublado',
+  'filme de ficção científica completo dublado',
+  'filme de animação completo dublado',
+  'filme brasileiro completo',
+  'filme completo dublado 2023',
+  'filme de aventura completo dublado',
+  'série episódio completo legendado',
+  'filme de crime completo dublado',
+  'filme de mistério completo legendado',
+  'full movie',
+  'filme clássico completo dublado',
+  'filme completo legendado 2022',
+  'filme de guerra completo dublado',
+  'novela capítulo completo',
+  'filme de faroeste completo dublado',
+  'filme nacional completo',
+  'longa metragem completo dublado',
+  'filme completo dublado 2020',
+  'filme de família completo dublado',
+  'full episode series',
+  'filme completo legendado 2019',
+  'filme musical completo dublado',
+  'filme de fantasia completo dublado',
+  'cinema filme completo dublado',
+  'filme completo dublado 2018',
+  'filme biográfico completo dublado',
+  'filme de esporte completo dublado',
+  'filmes completos dublado',
+  'filme completo legendado 2015',
+];
+
+function browseSeedAt(index: number): string {
+  const base = BROWSE_SEEDS[index % BROWSE_SEEDS.length];
+  const cycle = Math.floor(index / BROWSE_SEEDS.length);
+  if (!cycle) return base;
+  const modifiers = ['2024', '2023', 'legendado', 'dublado', '2022', 'clássico', '2021', 'nacional', '2019', '2016'];
+  for (let offset = 0; offset < modifiers.length; offset++) {
+    const modifier = modifiers[(cycle - 1 + offset) % modifiers.length];
+    if (!plain(base).includes(plain(modifier))) return `${base} ${modifier}`;
+  }
+  return `${base} ${2024 - (cycle % 15)}`;
+}
+
+function queryVariantAt(query: string, index: number): string {
+  const templates = [
+    `${query} filme completo`,
+    `${query} episódio completo dublado`,
+    `${query} filme completo dublado`,
+    `${query} filme completo legendado`,
+    `${query} temporada 1 episódio 1`,
+    `${query} full movie`,
+    `${query} série completa episódio`,
+    `${query} full episode`,
+    `${query} filme inteiro dublado`,
+    `${query} temporada 1 episódio 2`,
+  ];
+  if (index < templates.length) return templates[index];
+  const rest = index - templates.length;
+  if (rest % 4 === 3) return `${query} filme completo ${2024 - (Math.floor(rest / 4) % 20)}`;
+  const season = 1 + Math.floor(rest / 12);
+  const episode = 3 + (rest % 12);
+  return `${query} temporada ${season} episódio ${episode} dublado`;
+}
+
+interface BrowseCursorState {
+  f: number;
+  t?: string;
+  seen: string[];
+}
+
+const MAX_CURSOR_LENGTH = 8192;
+
+function queryHash(query: string): string {
+  return crypto.createHash('sha256').update(plain(query)).digest('hex').slice(0, 16);
+}
+
+function encodeBrowseCursor(query: string, state: BrowseCursorState): string {
+  const seen = [...state.seen];
+  for (;;) {
+    const payload = JSON.stringify({ v: 1, qh: queryHash(query), f: state.f, t: state.t || '', seen });
+    const cursor = Buffer.from(payload, 'utf8').toString('base64url');
+    if (cursor.length <= MAX_CURSOR_LENGTH || !seen.length) return cursor;
+    seen.splice(0, Math.ceil(seen.length / 4));
+  }
+}
+
+function decodeBrowseCursor(query: string, raw?: string): BrowseCursorState {
+  const fresh: BrowseCursorState = { f: 0, seen: [] };
+  const text = String(raw || '').trim();
+  if (!text || text.length > MAX_CURSOR_LENGTH || !/^[A-Za-z0-9_-]+$/.test(text)) return fresh;
+  try {
+    const data = JSON.parse(Buffer.from(text, 'base64url').toString('utf8')) as Record<string, unknown>;
+    if (data.v !== 1 || data.qh !== queryHash(query)) return fresh;
+    const f = Number(data.f);
+    if (!Number.isInteger(f) || f < 0 || f > 100_000) return fresh;
+    const t = typeof data.t === 'string' && data.t.length <= 4096 ? data.t : '';
+    const seen = Array.isArray(data.seen)
+      ? data.seen.filter((entry): entry is string =>
+          typeof entry === 'string' && entry.length > 0 && entry.length <= 64).slice(-160)
+      : [];
+    return { f, t: t || undefined, seen };
+  } catch {
+    return fresh;
+  }
+}
+
+export interface YouTubeBrowseResult {
+  items: VideoItem[];
+  nextCursor: string;
+}
+
+/**
+ * Browse paginado da fonte YouTube. Sem query, muitos filmes/séries
+ * completos variados; com query, busca interna pelo título (filme e
+ * episódio). nextCursor sempre volta: token real quando há, senão a
+ * próxima consulta variada do fallback.
+ */
+export async function browseYouTubeWorks(
+  query = '',
+  cursor = '',
+  fetchImpl: FetchLike = fetch,
+): Promise<YouTubeBrowseResult> {
+  const q = normalizeWorkQuery(query);
+  const state = decodeBrowseCursor(q, cursor);
+  const pageSize = q ? 24 : 36;
+  const seenKeys = new Set(state.seen);
+  const pageKeys = new Set<string>();
+  const out: VideoItem[] = [];
+  const deliveredKeys: string[] = [];
+
+  const workKeyOf = (item: VideoItem) => `w:${crypto.createHash('sha256')
+    .update(`${plain(item.seriesTitle || item.title)}:${item.year || ''}:${item.seasonNumber || ''}:${item.episodeNumber || ''}`)
+    .digest('hex').slice(0, 16)}`;
+  const collect = (lists: VideoItem[][]) => {
+    for (let index = 0; out.length < pageSize; index += 1) {
+      let progressed = false;
+      for (const list of lists) {
+        const item = list[index];
+        if (!item) continue;
+        progressed = true;
+        if (!isCompleteYouTubeWork(item.rawTitle || item.title, item.duration)) continue;
+        if (q && !matchesWorkTitle(item, [q])) continue;
+        const idKey = item.youtubeVideoId || item.videoKey;
+        const workKey = workKeyOf(item);
+        if (seenKeys.has(idKey) || seenKeys.has(workKey)
+          || pageKeys.has(idKey) || pageKeys.has(workKey)) continue;
+        pageKeys.add(idKey);
+        pageKeys.add(workKey);
+        deliveredKeys.push(idKey, workKey);
+        out.push(nativeItem(item));
+        if (out.length >= pageSize) break;
+      }
+      if (!progressed) break;
+    }
+  };
+  const nextQueries = (count: number): string[] => {
+    const queries: string[] = [];
+    for (let i = 0; i < count; i++) {
+      queries.push(q ? queryVariantAt(q, state.f) : browseSeedAt(state.f));
+      state.f += 1;
+    }
+    return queries;
+  };
+
+  let token = state.t || '';
+  if (token) {
+    const warmQuery = q ? queryVariantAt(q, state.f) : browseSeedAt(state.f);
+    const continued = await fetchContinuationPage(token, warmQuery, fetchImpl);
+    if (continued) {
+      collect([continued.items]);
+      token = continued.token;
+    } else {
+      token = '';
+    }
+    // Página fina (ou token morto): completa com consultas variadas.
+    if (out.length < Math.ceil(pageSize * 0.6)) {
+      const pages = await Promise.all(nextQueries(2).map((text) => fetchSearchPage(text, fetchImpl)));
+      collect(pages.map((page) => page.items));
+      if (!token) token = pages.find((page) => page.token)?.token || '';
+    }
+  } else {
+    const pages = await Promise.all(
+      nextQueries(q ? 3 : 4).map((text) => fetchSearchPage(text, fetchImpl)),
+    );
+    collect(pages.map((page) => page.items));
+    token = pages.find((page) => page.token)?.token || '';
+  }
+
+  const seen = [...state.seen, ...deliveredKeys].slice(-160);
+  return {
+    items: out,
+    nextCursor: encodeBrowseCursor(q, { f: state.f, t: token || undefined, seen }),
+  };
+}
+
+/**
+ * Busca por título na fonte YouTube, mesmo sem catálogo: filme/série
+ * completo com match forte; celebridade, trailer e clipe ficam fora.
+ */
+export async function searchYouTubeWorks(
+  query: string,
+  fetchImpl: FetchLike = fetch,
+): Promise<VideoItem[]> {
+  const q = normalizeWorkQuery(query);
+  if (!q) return [];
+  const first = await browseYouTubeWorks(q, '', fetchImpl);
+  if (first.items.length >= 6) return first.items;
+  const second = await browseYouTubeWorks(q, first.nextCursor, fetchImpl).catch(() => null);
+  if (!second) return first.items;
+  const seen = new Set(first.items.map((item) => item.videoKey));
+  return [...first.items, ...second.items.filter((item) => !seen.has(item.videoKey))];
 }

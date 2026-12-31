@@ -1,10 +1,10 @@
 import type { Request, Response } from 'express';
 import { Readable } from 'stream';
 import { streamFfmpegWithRetry } from './ffmpegRetry.js';
-import { cleanSeriesName, cleanWorkTitle, normalizeSeriesKey, parseCleanMediaTitle } from '../shared/titleParser.js';
+import { cleanSeriesName, cleanWorkTitle, normalizeSeriesKey, parseCleanMediaTitle, parseExplicitEpisodeMetadata } from '../shared/titleParser.js';
 import { mimeForExtension, needsTranscodeForIphone } from '../shared/playbackFormat.js';
 import type { TelegramSourceKind, VideoItem } from '../shared/types.js';
-import { hasNonVideoExtension, hasVideoExtension, isCodeJunkTitle, isRealSourceWork, isWorkTitle } from '../shared/workFilter.js';
+import { hasNonVideoExtension, hasVideoExtension, isCodeJunkTitle, isRandomCodeTitle, isRealSourceWork, isWorkTitle } from '../shared/workFilter.js';
 
 // Fonte Google Drive: links publicos (qualquer pessoa com o link) postados
 // nos canais do Telegram que a pessoa segue. Sem login no Drive e sem chave:
@@ -74,7 +74,9 @@ const FILE_NAME_TTL_MS = 24 * 60 * 60 * 1000; // nome de arquivo nao muda
 
 function decodeHtml(s: string): string {
   return s.replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'")
-    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)));
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
+    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)));
 }
 
 async function fetchText(url: string, timeoutMs = 8000): Promise<string> {
@@ -142,14 +144,18 @@ export async function getDriveFileName(fileId: string): Promise<string> {
     || html.match(/"title"\s*:\s*"([^"]{2,300})"/)?.[1]
     || html.match(/<title>([^<]+)<\/title>/i)?.[1] || '';
   const name = decodeHtml(og).replace(/\s*-\s*Google Drive\s*$/i, '').trim();
-  const generic = /^(google drive|drive|sign in|fazer login|entrar)$/i.test(name);
+  const generic = /^(google drive|drive|sign in|fazer login|entrar|request access|solicitar acesso|access denied|acesso negado|you need access|voce precisa de acesso|você precisa de acesso)$/i.test(name);
+  // og:title código aleatório ("YYJÁÉ.mp4") nunca é nome: vale o título
+  // antes do link; sem ele, o item some em vez de mostrar código.
+  const codeName = Boolean(name) && (isCodeJunkTitle(name) || isRandomCodeTitle(name));
   // Nome vazio/genérico pode ser página de consentimento: tenta de novo
-  // logo, não guarda por 24h como se o arquivo não tivesse nome.
+  // logo, não guarda por 24h como se o arquivo não tivesse nome. Código
+  // é o nome real do arquivo e não muda: guarda vazio pelo TTL inteiro.
   fileNameCache.set(fileId, {
-    name: generic ? '' : name,
-    at: name && !generic ? Date.now() : Date.now() - FILE_NAME_TTL_MS + 20_000,
+    name: generic || codeName ? '' : name,
+    at: codeName || (name && !generic) ? Date.now() : Date.now() - FILE_NAME_TTL_MS + 20_000,
   });
-  if (generic) return '';
+  if (generic || codeName) return '';
   if (fileNameCache.size > 100000) fileNameCache.delete(fileNameCache.keys().next().value as string);
   return name;
 }
@@ -295,35 +301,88 @@ function driveVideoItem(args: {
   telegramKind?: TelegramSourceKind;
   documentLink?: boolean;
   folderId?: string; folderName?: string; folderSeason?: number; folderIndex?: number;
+  // Pasta já decidida por quem listou: 'series' = pasta de episódios;
+  // 'film' = pasta com um vídeo só (filme, nunca série de um episódio),
+  // com o nome da pasta só como título de reserva daquele filme.
+  folderMode?: 'series' | 'film';
+  folderFallbackTitle?: string;
 }): VideoItem {
+  // Isolamento por link: só entram o nome deste arquivo e o título
+  // deste link (captionTitle/own caption de link único). Caption com
+  // vários links, contexto da página e nome do canal nunca emprestam
+  // série/episódio para este arquivo.
   const captionClean = cleanWorkTitle(args.captionTitle);
   const fileClean = cleanWorkTitle(args.fileName);
   const captionIsWork = isWorkTitle(captionClean);
   const fileIsWork = isWorkTitle(fileClean);
-  // Nome real conforme o título do Drive limpo. Código aleatório no
-  // arquivo ou na legenda nunca vira nome: vale o outro lado real.
+  const folder = args.folderName ? cleanFolderSeriesName(args.folderName) : null;
+  const folderTitle = folder && isWorkTitle(folder.title) ? folder.title : '';
+  const fallbackClean = cleanWorkTitle(args.folderFallbackTitle || '');
+  const fallbackIsWork = isWorkTitle(fallbackClean);
+  const folderSeries = args.folderMode === 'series' && Boolean(folderTitle);
+
+  // Episódio de arquivo individual só com marcador explícito no próprio
+  // nome ou no título daquele link. Número/ano/Parte no nome é filme.
+  const explicitFile = parseExplicitEpisodeMetadata(args.fileName);
+  const explicitCaption = parseExplicitEpisodeMetadata(
+    `${args.captionTitle}\n${args.caption === args.captionTitle ? '' : args.caption}`,
+  );
+  const explicitFolder = parseExplicitEpisodeMetadata(args.folderFallbackTitle || args.folderName || '');
+  const explicit = explicitFile.episodeNumber ? explicitFile
+    : explicitCaption.episodeNumber ? explicitCaption
+    : explicitFolder.episodeNumber ? explicitFolder : {};
+  const bareMatch = args.fileName.replace(VIDEO_EXT_RE, '')
+    .match(/(?:^|[\s._\-–—#])0*(\d{1,4})\s*$/);
+  const bareNumber = bareMatch ? Number.parseInt(bareMatch[1], 10) : undefined;
+  const bareEpisode = bareNumber && bareNumber <= 400
+    && !(bareNumber >= 1900 && bareNumber <= 2099) ? bareNumber : undefined;
+  const episodeNumber = folderSeries
+    ? explicit.episodeNumber || bareEpisode || (args.folderIndex || 0) + 1
+    : explicit.episodeNumber;
+
   const rawBase = (fileIsWork ? args.fileName
     : captionIsWork ? args.captionTitle
-    : VIDEO_EXT_RE.test(args.fileName) ? args.fileName
-    : args.captionTitle || args.fileName) || 'Filme';
-  const parsed = parseCleanMediaTitle(rawBase, `${args.caption} ${args.fileName}`);
-  // Pasta do Drive: nome da pasta e o nome da serie, arquivos sao episodios.
-  const folder = args.folderName ? cleanFolderSeriesName(args.folderName) : null;
-  const folderTitle = folder && folder.title.length >= 2 ? folder.title : '';
-  const bareNumber = args.fileName.replace(VIDEO_EXT_RE, '').match(/(?:^|[\s._\-–—#])0*(\d{1,4})\s*$/);
-  const episodeNumber = parsed.episodeNumber
-    || (folderTitle && bareNumber ? Number.parseInt(bareNumber[1], 10) : undefined)
-    || (folderTitle ? (args.folderIndex || 0) + 1 : undefined);
+    : fallbackIsWork ? args.folderFallbackTitle || ''
+    : '') || 'Filme';
+  const parsed = parseCleanMediaTitle(rawBase, '', {
+    explicitEpisodeOnly: true, ignoreContext: true,
+  });
+  const captionParsed = captionIsWork
+    ? parseCleanMediaTitle(args.captionTitle, '', { explicitEpisodeOnly: true, ignoreContext: true })
+    : null;
+  const seriesTitle = episodeNumber
+    ? (folderSeries ? folderTitle
+      : cleanWorkTitle(explicit.seriesTitle || '')
+        || (captionIsWork && captionClean !== cleanWorkTitle(`Episódio ${episodeNumber}`) ? captionClean : '')
+        || (fileIsWork && !explicitFile.seriesTitle ? '' : fileClean))
+    : '';
+  const cleanSeriesTitle = seriesTitle && isWorkTitle(seriesTitle) ? seriesTitle : '';
+  const title = cleanSeriesTitle && episodeNumber ? cleanSeriesTitle
+    : isWorkTitle(parsed.displayTitle) ? parsed.displayTitle
+    : captionIsWork ? captionClean
+    : fileIsWork ? fileClean
+    : fallbackIsWork ? fallbackClean
+    : episodeNumber ? 'Série' : 'Filme';
+  const fileNameIsCode = isCodeJunkTitle(args.fileName) || isRandomCodeTitle(args.fileName);
+  const rawTitle = !fileNameIsCode && (fileIsWork || explicitFile.episodeNumber)
+    ? args.fileName
+    : captionIsWork ? args.captionTitle
+    : fallbackIsWork ? args.folderFallbackTitle || ''
+    : '';
+  const posterSearchTitle = cleanSeriesTitle
+    || (isWorkTitle(title) ? title : '')
+    || (captionIsWork ? captionClean : '')
+    || (fileIsWork ? fileClean : '')
+    || (fallbackIsWork ? fallbackClean : '')
+    || undefined;
   const token = encodeURIComponent(args.mediaToken);
   const ext = args.fileName.match(VIDEO_EXT_RE)?.[1]?.toLowerCase() || 'mp4';
   return {
     videoKey: `drive_${args.fileId}`,
     source: 'drive',
-    title: isWorkTitle(parsed.displayTitle) ? parsed.displayTitle
-      : folderTitle && isWorkTitle(folderTitle) ? folderTitle
-      : captionIsWork ? captionClean : fileIsWork ? fileClean : 'Filme',
-    rawTitle: isCodeJunkTitle(args.fileName) ? (captionIsWork ? args.captionTitle : '') : args.fileName || rawBase,
-    posterSearchTitle: isWorkTitle(parsed.displayTitle) ? parsed.displayTitle : (isWorkTitle(folderTitle) ? folderTitle : captionIsWork ? captionClean : fileIsWork ? fileClean : undefined),
+    title,
+    rawTitle,
+    posterSearchTitle,
     description: captionIsWork ? args.captionTitle : '',
     channelId: args.channelId, // mesmo canal: ocultar o canal oculta o Drive dele
     channelName: args.channelName,
@@ -334,20 +393,23 @@ function driveVideoItem(args: {
     streamUrl: `/api/drive/${needsTranscodeForIphone({ fileName: args.fileName }) ? 'transcode' : 'stream'}/${encodeURIComponent(args.fileId)}?mt=${token}`,
     duration: 0,
     sizeBytes: 0,
-    year: parsed.year || folder?.year || '',
+    year: parsed.year || captionParsed?.year || folder?.year || '',
     date: args.date,
     mimeType: mimeForExtension(ext),
     messageId: args.messageId,
     telegramKind: args.telegramKind || 'channel',
-    audioType: parsed.audioType || folder?.audioType,
-    seriesTitle: (isWorkTitle(folderTitle) ? folderTitle : undefined) || parsed.seriesTitle || (episodeNumber && !isCodeJunkTitle(args.folderName || '') && !isCodeJunkTitle(args.captionTitle) ? args.channelName : undefined),
-    // Identidade pelo nome limpo: pastas de temporadas diferentes (e
-    // copias em canais diferentes) sao a mesma serie, um card so.
-    seriesKey: folderTitle ? normalizeSeriesKey(folderTitle) : parsed.seriesKey || (episodeNumber ? `canal_${args.channelId.replace(/[^a-zA-Z0-9_-]/g, '_')}` : undefined),
-    seasonNumber: args.folderSeason || folder?.season || parsed.seasonNumber,
+    audioType: parsed.audioType || captionParsed?.audioType || folder?.audioType,
+    // Sem episódio explícito (ou pasta de episódios) não há série:
+    // nada de seriesTitle/Key/temporada herdados de pasta/canal/contexto.
+    seriesTitle: episodeNumber && cleanSeriesTitle ? cleanSeriesTitle : undefined,
+    seriesKey: episodeNumber && cleanSeriesTitle ? normalizeSeriesKey(cleanSeriesTitle) : undefined,
+    seasonNumber: episodeNumber
+      ? (folderSeries ? args.folderSeason || folder?.season || explicit.seasonNumber || 1
+        : explicit.seasonNumber || 1)
+      : undefined,
     episodeNumber,
-    episodeTitle: parsed.episodeTitle,
-    folderName: isWorkTitle(folderTitle) ? folderTitle : undefined,
+    episodeTitle: episodeNumber ? explicit.episodeTitle || parsed.episodeTitle : undefined,
+    folderName: folderSeries ? folderTitle : undefined,
     isNovelinha: false,
     documentLink: args.documentLink || undefined,
   };
@@ -355,7 +417,13 @@ function driveVideoItem(args: {
 
 const norm = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 
+const GENERIC_FOLDER_RE =
+  /^(videos?|filmes?|series?|séries?|drive|pasta|temporadas?|cat[aá]logo( de (filmes?|series?|séries?|videos?))?|cole[cç][aã]o( de (filmes?|series?|séries?|videos?))?|downloads?|arquivos?|para assistir|assistir)$/i;
+
 // Resolve os links de uma mensagem em videos (arquivo = 1, pasta = videos de dentro).
+// Cada link é lido individualmente: caption/contexto compartilhado com
+// vários links nunca titula nem vira episódio de nenhum deles; só link
+// único usa a caption inteira como título/contexto dele.
 export async function driveItemsFromLinks(args: {
   links: DriveLink[]; caption: string; channelId: string; channelName: string;
   mediaToken: string; date: number; messageId: number; query?: string; maxItems?: number;
@@ -363,46 +431,59 @@ export async function driveItemsFromLinks(args: {
   documentLink?: boolean;
 }): Promise<VideoItem[]> {
   const max = args.maxItems ?? Number.POSITIVE_INFINITY;
-  const rawCaptionTitle = (args.caption || '').split(/\r?\n/)[0]?.trim()
-    .replace(/https?:\/\/\S+/g, '').trim() || '';
-  const captionTitle = isCodeJunkTitle(rawCaptionTitle) ? '' : rawCaptionTitle;
+  const singleLink = args.links.length === 1;
+  const rawCaptionTitle = singleLink
+    ? (args.caption || '').split(/\r?\n/)[0]?.trim()
+      .replace(/https?:\/\/\S+/g, '').trim() || ''
+    : '';
+  const captionTitle = isCodeJunkTitle(rawCaptionTitle) || isRandomCodeTitle(rawCaptionTitle)
+    ? '' : rawCaptionTitle;
+  const ownCaption = singleLink ? args.caption : '';
   const items: VideoItem[] = [];
   const seenFiles = new Set<string>();
   const q = args.query ? norm(args.query) : '';
-  const accept = (name: string) => !q || norm(`${name} ${captionTitle}`).includes(q);
+  const accept = (name: string) => !q || norm(name).includes(q)
+    || (captionTitle ? norm(captionTitle).includes(q) : false);
 
-  const addFile = (fileId: string, fileName: string, useCaption: boolean,
-    folder?: { id: string; name: string; season?: number; index: number }) => {
+  interface FolderArg {
+    id: string; name: string; season?: number; index: number;
+    mode: 'series' | 'film'; fallbackTitle?: string;
+  }
+  const addFile = (fileId: string, fileName: string, useCaption: boolean, folder?: FolderArg) => {
     if (seenFiles.has(fileId) || items.length >= max) return;
     seenFiles.add(fileId);
     items.push(driveVideoItem({
-      fileId, fileName, captionTitle: useCaption ? captionTitle : '',
-      caption: args.caption, channelId: args.channelId, channelName: args.channelName,
+      fileId, fileName,
+      captionTitle: useCaption ? captionTitle : '',
+      caption: useCaption ? ownCaption : '',
+      channelId: args.channelId, channelName: args.channelName,
       mediaToken: args.mediaToken, date: args.date, messageId: args.messageId,
       telegramKind: args.telegramKind,
       documentLink: args.documentLink,
       folderId: folder?.id, folderName: folder?.name,
       folderSeason: folder?.season, folderIndex: folder?.index,
+      folderMode: folder?.mode, folderFallbackTitle: folder?.fallbackTitle,
     }));
   };
 
   const resolveFolder = async (link: DriveLink) => {
-    // Pasta e subpastas: todos os vídeos, sem corte. Subpastas listam em
-    // paralelo e arquivo sem extensão só entra com prova de vídeo.
+    // Pasta e subpastas: coleta todos os vídeos primeiro (subpastas em
+    // paralelo, sem extensão só com prova) e só então decide se é pasta
+    // de episódios ou filme(s) solto(s). Um vídeo só nunca vira série.
     const [rootName, rootEntries] = await Promise.all([
       getDriveFileName(link.id).catch(() => ''),
       listDriveFolder(link.id).catch(() => [] as DriveEntry[]),
     ]);
     const rootClean = cleanFolderSeriesName(rootName);
-    const genericRoot = !rootClean.title
-      || /^(videos?|filmes?|series?|séries?|drive|pasta|temporadas?|cat[aá]logo|cole[cç][aã]o|downloads?|arquivos?)$/i.test(rootClean.title);
+    const genericRoot = !rootClean.title || GENERIC_FOLDER_RE.test(rootClean.title);
     const rootSeries = genericRoot ? captionTitle : rootName;
-    const indexBySeason = new Map<string, number>();
     interface QueueItem { entry: DriveEntry; depth: number; season?: number; seriesName: string }
+    interface Collected { fileId: string; fileName: string; season?: number; seriesName: string }
+    const collected: Collected[] = [];
     let queue: QueueItem[] = rootEntries
       .map((entry) => ({ entry, depth: 0, season: rootClean.season, seriesName: rootSeries }));
     const seenFolders = new Set<string>([link.id]);
-    while (queue.length && items.length < max) {
+    while (queue.length) {
       const level = queue;
       queue = [];
       const unknown: QueueItem[] = [];
@@ -411,11 +492,7 @@ export async function driveItemsFromLinks(args: {
         const { entry, season, seriesName } = job;
         if (hasVideoExtension(entry.name)) {
           if (accept(entry.name) || (seriesName && accept(seriesName))) {
-            const indexKey = `${normalizeSeriesKey(seriesName)}:${season || 1}`;
-            const index = indexBySeason.get(indexKey) || 0;
-            indexBySeason.set(indexKey, index + 1);
-            addFile(entry.id, entry.name, false,
-              seriesName ? { id: link.id, name: seriesName, season, index } : undefined);
+            collected.push({ fileId: entry.id, fileName: entry.name, season, seriesName });
           }
         } else if (hasNonVideoExtension(entry.name)) {
           continue; // PDF/foto/áudio/zip dentro da pasta nunca vira obra
@@ -429,8 +506,6 @@ export async function driveItemsFromLinks(args: {
           unknown.push(job); // extensão desconhecida: só com prova
         }
       }
-      // Subpastas do mesmo nível em paralelo (antes era uma por uma e a
-      // série demorava horrores para materializar).
       const listed = await Promise.all(subfolders.map(async (job) => {
         if (seenFolders.has(job.entry.id)) return { job, inner: [] as DriveEntry[] };
         seenFolders.add(job.entry.id);
@@ -441,27 +516,60 @@ export async function driveItemsFromLinks(args: {
         if (!inner.length) continue;
         listedIds.add(job.entry.id);
         const sub = cleanFolderSeriesName(job.entry.name);
-        const subGeneric = !sub.title
-          || /^(videos?|filmes?|series?|séries?|drive|pasta|temporadas?|cat[aá]logo|cole[cç][aã]o|downloads?|arquivos?)$/i.test(sub.title);
+        const subGeneric = !sub.title || GENERIC_FOLDER_RE.test(sub.title);
         const nextSeries = subGeneric ? job.seriesName
-          : (!job.seriesName || genericRoot && job.depth === 0 ? job.entry.name : job.seriesName);
+          : (!job.seriesName || (genericRoot && job.depth === 0) ? job.entry.name : job.seriesName);
         queue.push(...inner.map((e) => ({
           entry: e, depth: job.depth + 1, season: sub.season || job.season, seriesName: nextSeries,
         })));
       }
       const toProbe = unknown.filter((job) => !listedIds.has(job.entry.id));
-      for (let i = 0; i < toProbe.length && items.length < max; i += 8) {
+      for (let i = 0; i < toProbe.length; i += 8) {
         const batch = toProbe.slice(i, i + 8);
         const proofs = await Promise.all(batch.map((job) => probeDriveFileIsVideo(job.entry.id).catch(() => false)));
         batch.forEach((job, j) => {
           if (!proofs[j]) return;
           const { entry, season, seriesName } = job;
           if (!(accept(entry.name) || (seriesName && accept(seriesName)))) return;
-          const indexKey = `${normalizeSeriesKey(seriesName)}:${season || 1}`;
-          const index = indexBySeason.get(indexKey) || 0;
-          indexBySeason.set(indexKey, index + 1);
-          addFile(entry.id, /\.[a-z0-9]{2,8}$/i.test(entry.name) ? entry.name : `${entry.name}.mp4`, false,
-            seriesName ? { id: link.id, name: seriesName, season, index } : undefined);
+          collected.push({
+            fileId: entry.id,
+            fileName: /\.[a-z0-9]{2,8}$/i.test(entry.name) ? entry.name : `${entry.name}.mp4`,
+            season, seriesName,
+          });
+        });
+      }
+    }
+    if (!collected.length) return;
+    const seriesNameWork = collected.some((entry) =>
+      isWorkTitle(cleanFolderSeriesName(entry.seriesName).title));
+    const explicitAny = collected.some((entry) =>
+      parseExplicitEpisodeMetadata(entry.fileName).episodeNumber)
+      || parseExplicitEpisodeMetadata(rootName).episodeNumber
+      || parseExplicitEpisodeMetadata(captionTitle).episodeNumber;
+    // Pasta de episódios continua série; pasta com um vídeo só é filme
+    // (a menos que o episódio esteja explícito no nome/título dele);
+    // pasta genérica/coleção sem nome de série são filmes individuais.
+    const seriesFolder = seriesNameWork
+      && (collected.length > 1 || Boolean(explicitAny));
+    const indexBySeason = new Map<string, number>();
+    for (const entry of collected) {
+      if (items.length >= max) break;
+      if (seriesFolder) {
+        const indexKey = `${normalizeSeriesKey(entry.seriesName)}:${entry.season || 1}`;
+        const index = indexBySeason.get(indexKey) || 0;
+        indexBySeason.set(indexKey, index + 1);
+        addFile(entry.fileId, entry.fileName, false, {
+          id: link.id, name: entry.seriesName, season: entry.season, index, mode: 'series',
+        });
+      } else {
+        // Filme solto: nome do arquivo manda; nome da pasta/título do
+        // link só resgata arquivo com nome código/genérico quando a
+        // pasta tem um vídeo só (aí o título é daquele filme).
+        const fallbackTitle = collected.length === 1
+          ? (rootName && !genericRoot ? rootName : captionTitle)
+          : '';
+        addFile(entry.fileId, entry.fileName, collected.length === 1, {
+          id: link.id, name: '', season: entry.season, index: 0, mode: 'film', fallbackTitle,
         });
       }
     }
@@ -469,7 +577,7 @@ export async function driveItemsFromLinks(args: {
 
   // Todos os links, sem corte. Arquivo só entra com prova de vídeo
   // (extensão ou começo do arquivo); link open?id que na verdade é
-  // pasta resolve como pasta.
+  // pasta resolve como pasta. Arquivos em paralelo, um por um isolados.
   const fileLinks = args.links.filter((l) => l.kind === 'file');
   const folderLinks = [...args.links.filter((l) => l.kind === 'folder')];
   for (let i = 0; i < fileLinks.length && items.length < max; i += 24) {
@@ -491,7 +599,7 @@ export async function driveItemsFromLinks(args: {
       if (!video) continue;
       const fileName = name && hasVideoExtension(name) ? name
         : `${captionTitle || name || 'Filme'}.mp4`;
-      if (accept(fileName) || accept(captionTitle)) addFile(link.id, fileName, true);
+      if (accept(fileName)) addFile(link.id, fileName, true);
     }
   }
   for (let i = 0; i < folderLinks.length && items.length < max; i += 4) {

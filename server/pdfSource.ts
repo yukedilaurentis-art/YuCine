@@ -1,4 +1,5 @@
 import zlib from 'zlib';
+import { isCodeJunkTitle, isRandomCodeTitle } from '../shared/workFilter.js';
 
 // Fonte em PDF: catálogo em PDF cheio de links, cada link com o título da
 // obra antes/perto dele. Lê texto (Tj/TJ, com posição quando dá) e as
@@ -489,6 +490,7 @@ const GENERIC_LINE_RE =
 function isTitleLine(text: string): boolean {
   const line = cleanLine(text);
   return line.length >= 2 && !GENERIC_LINE_RE.test(line)
+    && !isCodeJunkTitle(line) && !isRandomCodeTitle(line)
     && !/(?:https?:\/\/|\/\/|(?:[a-z0-9-]+\.)+[a-z]{2,}\/)/i.test(line)
     && !/\.(mp4|mkv|webm|mov|m3u8|mpd)(?:[?#]|$)/i.test(line);
 }
@@ -511,9 +513,14 @@ export function parsePdf(buffer: Buffer): PdfDocument {
       if (docTitle) break;
     }
   }
+  const docTitleFromMetadata = Boolean(docTitle);
   if (!docTitle) docTitle = lines.find((l) => isTitleLine(l.text))?.text || '';
 
-  const titleLines = lines.filter((l) => isTitleLine(l.text));
+  // Linha igual ao /Title do documento é cabeçalho do catálogo, não
+  // título do primeiro link. Sem metadado, a primeira linha pode ser
+  // a primeira obra e continua valendo.
+  const titleLines = lines.filter((l) => isTitleLine(l.text)
+    && !(docTitleFromMetadata && cleanLine(l.text) === cleanLine(docTitle)));
   const usedTitleOrders = new Set<number>();
   const links: PdfLink[] = [];
   const byUrl = new Map<string, PdfLink>();
@@ -547,14 +554,19 @@ export function parsePdf(buffer: Buffer): PdfDocument {
       }
     } catch { /* segue com o texto cru */ }
     if (!/^(?:https?:\/\/|\/)/i.test(cleanUrl)) return;
-    const cleanTitle = cleanLine(title).slice(0, 300);
+    const cleanTitle = isTitleLine(title) ? cleanLine(title).slice(0, 300) : '';
     const existing = byUrl.get(cleanUrl);
     if (existing) {
-      if (!existing.title && cleanTitle) existing.title = cleanTitle;
-      if (context.length > existing.context.length) existing.context = context.slice(0, 600);
+      if (!existing.title && cleanTitle) {
+        existing.title = cleanTitle;
+        existing.context = cleanTitle;
+      }
       return;
     }
-    const link = { url: cleanUrl, title: cleanTitle, context: cleanLine(context).slice(0, 600) };
+    // Contexto é só o título deste link: título do documento e títulos
+    // vizinhos nunca vazam série/episódio para este item.
+    void context;
+    const link = { url: cleanUrl, title: cleanTitle, context: cleanTitle };
     byUrl.set(cleanUrl, link);
     links.push(link);
   };
@@ -590,7 +602,7 @@ export function parsePdf(buffer: Buffer): PdfDocument {
         usedTitleOrders.add(candidate.order);
       }
     }
-    addLink(annotation.url, title, `${docTitle} ${title}`.trim());
+    addLink(annotation.url, title, title);
   });
 
   // 2) URL escrita no texto: título é o texto antes dela na linha ou a
@@ -600,23 +612,31 @@ export function parsePdf(buffer: Buffer): PdfDocument {
       const before = cleanLine(line.text.slice(0, m.index || 0).replace(/[-–—:·|]+$/, ''));
       let title = isTitleLine(before) ? before : '';
       if (!title) {
-        for (let back = index - 1; back >= 0; back -= 1) {
+        for (let back = index - 1; back >= Math.max(0, index - 3); back -= 1) {
+          // Linha com link é o item anterior: título dele não é deste.
+          if (/(?:https?:\/\/|drive\.google\.com\/|docs\.google\.com\/)/i.test(lines[back].text)) break;
           if (isTitleLine(lines[back].text)) { title = lines[back].text; break; }
-          if (/^https?:\/\//i.test(lines[back].text)) break;
         }
       }
-      addLink(m[0], title, `${docTitle} ${title} ${line.text}`.trim());
+      addLink(m[0], title, title);
     }
   });
   // URL quebrada entre linhas do PDF (muito comum em catálogo): junta as
   // linhas sem espaço só para achar o link inteiro do Drive/vídeo; o
   // título é a linha de obra mais perto antes dele na ordem do texto.
   const joinedLines = lines.map((l) => l.text).join('');
-  for (const m of joinedLines.matchAll(/(?:https?:\/\/|\/\/|(?:[a-z0-9-]+\.)+[a-z]{2,}\/)[^\s<>"']+/gi)) {
-    const beforeText = joinedLines.slice(Math.max(0, (m.index || 0) - 600), m.index || 0);
-    const title = [...titleLines].reverse().find((l) => beforeText.includes(l.text))?.text || '';
-    addLink(m[0], title, `${docTitle} ${title}`.trim());
-  }
+  const joinedUrls = [...joinedLines.matchAll(/(?:https?:\/\/|\/\/|(?:[a-z0-9-]+\.)+[a-z]{2,}\/)[^\s<>"']+/gi)];
+  joinedUrls.forEach((m, urlIndex) => {
+    const start = m.index || 0;
+    const previous = joinedUrls[urlIndex - 1];
+    const segmentStart = previous ? (previous.index || 0) + previous[0].length : 0;
+    const segment = joinedLines.slice(segmentStart, start);
+    // Só título entre o link anterior e este (URL quebrada em linhas):
+    // título de outro item, antes do link anterior, não entra.
+    const title = [...titleLines].reverse()
+      .find((l) => segment.includes(l.text) && !(docTitleFromMetadata && cleanLine(l.text) === cleanLine(docTitle)))?.text || '';
+    addLink(m[0], title, title);
+  });
   // URL solta fora do texto extraído (script/objeto): entra sem título e
   // só materializa se for Drive/vídeo com título achado em outro lugar.
   // Também lê strings literais/hexadecimais soltas: anotação indireta e
@@ -624,7 +644,7 @@ export function parsePdf(buffer: Buffer): PdfDocument {
   for (const chunk of chunks) {
     const decoded = chunk.replace(/\\\//g, '/').replace(/\\u0026/gi, '&');
     for (const m of decoded.matchAll(/(?:https?:\/\/|\/\/|(?:[a-z0-9-]+\.)+[a-z]{2,}\/)[^\s<>"'\\()]+/gi)) {
-      addLink(m[0], '', docTitle);
+      addLink(m[0], '', '');
     }
     let i = 0;
     while (i < chunk.length) {
@@ -633,7 +653,7 @@ export function parsePdf(buffer: Buffer): PdfDocument {
         if (parsed) {
           const value = parsed.value.trim();
           if (/^(?:https?:\/\/|\/\/|(?:[a-z0-9-]+\.)+[a-z]{2,}\/|\/)/i.test(value)) {
-            addLink(value, '', docTitle);
+            addLink(value, '', '');
           }
           i = Math.max(parsed.end, i + 1);
           continue;
@@ -649,7 +669,7 @@ export function parsePdf(buffer: Buffer): PdfDocument {
       try {
         const decoded = Buffer.from(m[0].replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
         for (const url of decoded.matchAll(/(?:https?:\/\/|\/\/|(?:[a-z0-9-]+\.)+[a-z]{2,}\/)[^\s<>"']+/gi)) {
-          addLink(url[0], '', docTitle);
+          addLink(url[0], '', '');
         }
       } catch { /* token qualquer */ }
     }
