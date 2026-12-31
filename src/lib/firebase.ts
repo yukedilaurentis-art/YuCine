@@ -374,7 +374,6 @@ export function normalizeWebSources(raw: unknown): WebSource[] {
         });
       }
     }
-    if (!items.length) continue;
     const now = Date.now();
     out.push({
       id,
