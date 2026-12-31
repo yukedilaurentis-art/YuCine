@@ -262,6 +262,7 @@ service cloud.firestore {
         data.stars is number &&
         data.stars >= 1 &&
         data.stars <= 5 &&
+        (!('comment' in data) || (data.comment is string && data.comment.size() <= 1000)) &&
         data.updatedAt is timestamp;
     }
 
@@ -434,7 +435,7 @@ service cloud.firestore {
           isValidUserRating(incoming()) &&
           incoming().ratingKey == ratingKey &&
           incoming().keys().hasAll(['ownerId', 'ratingKey', 'title', 'stars', 'updatedAt']) &&
-          incoming().keys().hasOnly(['ownerId', 'ratingKey', 'title', 'stars', 'updatedAt']) &&
+          incoming().keys().hasOnly(['ownerId', 'ratingKey', 'title', 'stars', 'comment', 'updatedAt']) &&
           incoming().updatedAt == request.time;
         allow update: if isSignedIn() &&
           isValidId(userId) &&
@@ -444,7 +445,7 @@ service cloud.firestore {
           incoming().ownerId == existing().ownerId &&
           incoming().ratingKey == existing().ratingKey &&
           incoming().updatedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'stars', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'stars', 'comment', 'updatedAt']);
         allow delete: if isSignedIn() && isValidId(userId) && isValidId(ratingKey) && isOwner(userId);
       }
     }

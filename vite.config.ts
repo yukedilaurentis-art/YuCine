@@ -94,7 +94,7 @@ export default defineConfig(() => {
             {
               // Capa real da serie (TVmaze/iTunes): guardada no aparelho,
               // reabrir o app nao baixa de novo.
-              urlPattern: /^https:\/\/(static\.tvmaze\.com|is\d+-ssl\.mzstatic\.com)\/.*/i,
+              urlPattern: /^https:\/\/(static\.tvmaze\.com|is\d+-ssl\.mzstatic\.com|upload\.wikimedia\.org|commons\.wikimedia\.org|thumb\.wikimedia\.org)\/.*/i,
               handler: 'CacheFirst',
               options: {
                 cacheName: 'yucine-web-posters-cache',
