@@ -216,7 +216,14 @@ function YuCineApp() {
   const featuredRef = useRef<VideoItem | null>(null);
   const seriesBackfillRef = useRef<Set<string>>(new Set());
   const [activeTab, setActiveTab] = useState<AppTab>('home');
+  // Abas ja visitadas ficam montadas (escondidas): sair da Home e voltar
+  // nao desmonta as capas, entao nada recarrega nem pisca.
+  const [visitedTabs, setVisitedTabs] = useState<Set<AppTab>>(() => new Set<AppTab>(['home']));
+  useEffect(() => {
+    setVisitedTabs((prev) => (prev.has(activeTab) ? prev : new Set(prev).add(activeTab)));
+  }, [activeTab]);
   const [libraryTab, setLibraryTab] = useState<LibraryTab>('favorites');
+  const [libraryTabNonce, setLibraryTabNonce] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState<SettingsPage | null>(null);
   const [selectedChannel, setSelectedChannel] = useState<ChannelItem | null>(null);
 
@@ -1113,7 +1120,8 @@ function YuCineApp() {
 
   return (
     <div className="min-h-screen yc-bg">
-      {activeTab === 'home' && (
+      {visitedTabs.has('home') && (
+        <div style={{ display: activeTab === 'home' ? undefined : 'none' }}>
         <HomeScreen
           userName={userName}
           userPhoto={userPhoto}
@@ -1137,12 +1145,15 @@ function YuCineApp() {
           onOpenProfile={() => setActiveTab('profile')}
           onOpenLibrary={(section) => {
             setLibraryTab(section);
+            setLibraryTabNonce((n) => n + 1);
             setActiveTab('library');
           }}
         />
+        </div>
       )}
 
-      {activeTab === 'search' && (
+      {visitedTabs.has('search') && (
+        <div style={{ display: activeTab === 'search' ? undefined : 'none' }}>
         <SearchScreen
           channels={visibleChannels}
           publicSources={visiblePublicSources}
@@ -1161,9 +1172,11 @@ function YuCineApp() {
             setActiveTab('channels');
           }}
         />
+        </div>
       )}
 
-      {activeTab === 'channels' && (
+      {visitedTabs.has('channels') && (
+        <div style={{ display: activeTab === 'channels' ? undefined : 'none' }}>
         <ChannelsScreen
           channels={visibleChannels}
           publicSources={visiblePublicSources}
@@ -1176,11 +1189,14 @@ function YuCineApp() {
           onOpenTelegramSettings={() => setSettingsOpen('telegram')}
           seriesOverrides={prefs.seriesOverrides || []}
         />
+        </div>
       )}
 
-      {activeTab === 'library' && (
+      {visitedTabs.has('library') && (
+        <div style={{ display: activeTab === 'library' ? undefined : 'none' }}>
         <LibraryScreen
           initialTab={libraryTab}
+          tabNonce={libraryTabNonce}
           favorites={favorites}
           lists={lists}
           history={history}
@@ -1202,9 +1218,11 @@ function YuCineApp() {
             if (user) await clearAllProgressFromCloud(user.uid, keys).catch(() => undefined);
           }}
         />
+        </div>
       )}
 
-      {activeTab === 'profile' && (
+      {visitedTabs.has('profile') && (
+        <div style={{ display: activeTab === 'profile' ? undefined : 'none' }}>
         <ProfileScreen
           userName={userName}
           userEmail={user?.email || undefined}
@@ -1277,6 +1295,7 @@ function YuCineApp() {
             if (user) void logoutUser();
           }}
         />
+        </div>
       )}
 
       {/* Clean Liquid Glass Settings Overlay without top photo banner */}
@@ -1298,6 +1317,7 @@ function YuCineApp() {
           onOpenLibraryLists={() => {
             setSettingsOpen(null);
             setLibraryTab('lists');
+            setLibraryTabNonce((n) => n + 1);
             setActiveTab('library');
           }}
           onRemoveRating={async (ratingKey) => {
