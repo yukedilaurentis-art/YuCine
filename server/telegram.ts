@@ -50,10 +50,12 @@ const channelCaches = new Map<string, CachedChannels>();
 const mediaCache = new Map<string, CachedBuffer>();
 const mediaInFlight = new Map<string, Promise<CachedBuffer | null>>();
 const mediaNegativeAt = new Map<string, number>();
-const MEDIA_NEGATIVE_TTL_MS = 30 * 1000;
+// Curto de proposito: falha lembrada por muito tempo fazia a capa ficar
+// vazia mesmo com o app tentando de novo.
+const MEDIA_NEGATIVE_TTL_MS = 8 * 1000;
 const entityCache = new WeakMap<TelegramClient, Map<string, unknown>>();
 
-const CHANNEL_CACHE_TTL_MS = 3 * 60 * 1000;
+const CHANNEL_CACHE_TTL_MS = 15 * 60 * 1000;
 export const SAVED_MESSAGES_ID = 'saved';
 
 export function normalizeTelegramSources(
@@ -85,7 +87,7 @@ function kindForChannelId(channelId: string): TelegramSourceKind {
   if (channelId.startsWith('chat_')) return 'group';
   return 'channel';
 }
-const MEDIA_CACHE_MAX_ITEMS = 320;
+const MEDIA_CACHE_MAX_ITEMS = 600;
 const PENDING_TTL_MS = 10 * 60 * 1000;
 
 function getApiCredentials(): { apiId: number; apiHash: string } | null {
@@ -102,9 +104,11 @@ export function isTelegramConfigured(): boolean {
 }
 
 function setMediaCache(key: string, entry: CachedBuffer) {
-  if (mediaCache.size >= MEDIA_CACHE_MAX_ITEMS) {
+  mediaCache.delete(key);
+  while (mediaCache.size >= MEDIA_CACHE_MAX_ITEMS) {
     const oldestKey = mediaCache.keys().next().value;
-    if (oldestKey) mediaCache.delete(oldestKey);
+    if (!oldestKey) break;
+    mediaCache.delete(oldestKey);
   }
   mediaCache.set(key, entry);
 }
@@ -196,34 +200,65 @@ function writePosterDisk(key: string, data: Buffer) {
   void fs.promises.mkdir(POSTER_CACHE_DIR, { recursive: true }).then(() => fs.promises.writeFile(posterDiskPath(key), data)).catch(() => undefined);
 }
 const warmQueued = new Set<string>();
+const warmQueue: Array<{ uid: string; channelId: string; messageId: number }> = [];
+let warmActive = 0;
+function pumpWarmQueue() {
+  while (warmActive < 2 && warmQueue.length) {
+    const job = warmQueue.shift()!;
+    warmActive += 1;
+    void getVideoPosterBuffer(job.uid, job.channelId, job.messageId)
+      .catch(() => null)
+      .finally(() => {
+        warmActive -= 1;
+        warmQueued.delete(`${job.uid}:${job.channelId}:${job.messageId}`);
+        pumpWarmQueue();
+      });
+  }
+}
 export function warmVideoPosters(uid: string, items: VideoItem[]) {
-  const queue = items.slice(0, 14).filter((it) => { const k = uid + it.posterUrl.split('?')[0]; if (warmQueued.has(k)) return false; warmQueued.add(k); return true; });
-  let i = 0;
-  const worker = async () => { while (i < queue.length) { const it = queue[i++]; const m = it.posterUrl.match(/\/poster\/([^/]+)\/(\d+)/); if (m) await getVideoPosterBuffer(uid, decodeURIComponent(m[1]), Number(m[2])).catch(() => null); } };
-  void Promise.all([worker(), worker(), worker()]);
+  for (const it of items.slice(0, 14)) {
+    const m = it.posterUrl.match(/\/poster\/([^/]+)\/(\d+)/);
+    if (!m) continue;
+    const channelId = decodeURIComponent(m[1]);
+    const messageId = Number(m[2]);
+    const k = `${uid}:${channelId}:${messageId}`;
+    if (warmQueued.has(k) || warmQueue.length >= 120) continue;
+    if (mediaCache.has(`${uid}:th:${channelId}:${messageId}`)) continue;
+    warmQueued.add(k);
+    warmQueue.push({ uid, channelId, messageId });
+  }
+  pumpWarmQueue();
 }
 async function dedupeMedia(
   cacheKey: string,
   load: () => Promise<CachedBuffer | null>
 ): Promise<CachedBuffer | null> {
   const hit = mediaCache.get(cacheKey);
-  if (hit) return hit;
+  if (hit) { setMediaCache(cacheKey, hit); return hit; }
+  const existing = mediaInFlight.get(cacheKey);
+  if (existing) return existing;
   const disk = await readPosterDisk(cacheKey);
   if (disk) { setMediaCache(cacheKey, disk); return disk; }
   if (Date.now() - (mediaNegativeAt.get(cacheKey) || 0) < MEDIA_NEGATIVE_TTL_MS) return null;
-  const existing = mediaInFlight.get(cacheKey);
-  if (existing) return existing;
-  const promise = load()
-    .then((out) => {
-      if (out) { setMediaCache(cacheKey, out); writePosterDisk(cacheKey, out.data); }
-      else mediaNegativeAt.set(cacheKey, Date.now());
-      return out;
-    })
-    .catch(() => {
-      mediaNegativeAt.set(cacheKey, Date.now());
-      return null;
-    })
-    .finally(() => mediaInFlight.delete(cacheKey));
+  // Retry no servidor: falha passageira do Telegram nao vira capa vazia.
+  // Ate 3 tentativas com espera curta antes de desistir (e lembrar a falha
+  // so por poucos segundos, para o app conseguir na proxima tentativa).
+  const promise = (async (): Promise<CachedBuffer | null> => {
+    for (const waitMs of [0, 400, 1000]) {
+      if (waitMs) await new Promise((r) => setTimeout(r, waitMs));
+      try {
+        const out = await load();
+        if (out && out.data.length) {
+          setMediaCache(cacheKey, out);
+          writePosterDisk(cacheKey, out.data);
+          mediaNegativeAt.delete(cacheKey);
+          return out;
+        }
+      } catch { /* tenta de novo */ }
+    }
+    mediaNegativeAt.set(cacheKey, Date.now());
+    return null;
+  })().finally(() => mediaInFlight.delete(cacheKey));
   mediaInFlight.set(cacheKey, promise);
   return promise;
 }
@@ -534,7 +569,7 @@ function extractVideoMeta(
   const rawCaption = (msg.message || '').trim();
   const firstLine = rawCaption.split(/\r?\n/)[0]?.trim() || '';
   const rawBase = firstLine.length >= 2 ? firstLine : fileName || `Vídeo ${msg.id}`;
-  const parsed = parseCleanMediaTitle(rawBase, rawCaption);
+  const parsed = parseCleanMediaTitle(rawBase, `${rawCaption} ${fileName}`);
 
   const lines = rawCaption.split(/\r?\n/);
   const description = lines.length > 1 ? lines.slice(1).join('\n').trim().slice(0, 600) : '';
@@ -662,36 +697,51 @@ async function scanChannelDriveItems(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   uid: string, client: TelegramClient, entity: any,
   channelId: string, channelName: string, mediaToken: string,
-  telegramKind: TelegramSourceKind = kindForChannelId(channelId)
+  telegramKind: TelegramSourceKind = kindForChannelId(channelId),
+  fast = false
 ): Promise<VideoItem[]> {
   const key = `${uid}:${channelId}`;
   const cached = driveScanCache.get(key);
-  if (cached && Date.now() - cached.at < DRIVE_SCAN_TTL_MS) {
+  const startScan = (): Promise<VideoItem[]> => {
+    const existing = driveScanInFlight.get(key);
+    if (existing) return existing;
+    const promise = withDriveScanSlot(async () => {
+      const withLinks: Api.Message[] = [];
+      let offsetId: number | undefined;
+      for (let page = 0; page < 20; page++) {
+        const messages = await client.getMessages(entity, { limit: 100, offsetId });
+        const msgList = messages.filter((m): m is Api.Message => m instanceof Api.Message);
+        if (!msgList.length) break;
+        for (const msg of msgList) if (driveLinksInMessage(msg).length) withLinks.push(msg);
+        const lastId = msgList[msgList.length - 1].id;
+        if (msgList.length < 100 || lastId === offsetId) break;
+        offsetId = lastId;
+      }
+      const items = await driveItemsInMessages(withLinks, channelId, channelName, mediaToken, undefined, 1000, telegramKind);
+      items.sort((a, b) => (b.date || 0) - (a.date || 0));
+      driveScanCache.set(key, { items, at: Date.now() });
+      if (driveScanCache.size > 60) driveScanCache.delete(driveScanCache.keys().next().value as string);
+      return items;
+    }).catch(() => cached?.items || [] as VideoItem[]);
+    driveScanInFlight.set(key, promise);
+    void promise.finally(() => driveScanInFlight.delete(key));
+    return promise;
+  };
+  if (cached) {
+    // Cache velho volta na hora; a varredura nova roda em segundo plano
+    // e so entra na proxima leitura. Nada de home esperando 2000 mensagens.
+    if (Date.now() - cached.at >= DRIVE_SCAN_TTL_MS) void startScan();
     return retokenizeDriveItems(cached.items, mediaToken);
   }
-  const inFlight = driveScanInFlight.get(key);
-  if (inFlight) return retokenizeDriveItems(await inFlight, mediaToken);
-  const promise = withDriveScanSlot(async () => {
-    const withLinks: Api.Message[] = [];
-    let offsetId: number | undefined;
-    for (let page = 0; page < 20; page++) {
-      const messages = await client.getMessages(entity, { limit: 100, offsetId });
-      const msgList = messages.filter((m): m is Api.Message => m instanceof Api.Message);
-      if (!msgList.length) break;
-      for (const msg of msgList) if (driveLinksInMessage(msg).length) withLinks.push(msg);
-      const lastId = msgList[msgList.length - 1].id;
-      if (msgList.length < 100 || lastId === offsetId) break;
-      offsetId = lastId;
-    }
-    const items = await driveItemsInMessages(withLinks, channelId, channelName, mediaToken, undefined, 1000, telegramKind);
-    items.sort((a, b) => (b.date || 0) - (a.date || 0));
-    driveScanCache.set(key, { items, at: Date.now() });
-    if (driveScanCache.size > 60) driveScanCache.delete(driveScanCache.keys().next().value as string);
-    return items;
-  }).catch(() => [] as VideoItem[]);
-  driveScanInFlight.set(key, promise);
-  try { return retokenizeDriveItems(await promise, mediaToken); }
-  finally { driveScanInFlight.delete(key); }
+  const promise = startScan();
+  if (!fast) return retokenizeDriveItems(await promise, mediaToken);
+  // Home sem cache: espera so um pouquinho; se a varredura demorar, ela
+  // continua em segundo plano e o Drive entra na proxima abertura/atualizacao.
+  const items = await Promise.race([
+    promise,
+    new Promise<VideoItem[]>((resolve) => setTimeout(() => resolve([]), 2500)),
+  ]);
+  return retokenizeDriveItems(items, mediaToken);
 }
 const normDriveQuery = (v: string) => v.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 function filterDriveByQuery(items: VideoItem[], query?: string): VideoItem[] {
@@ -801,16 +851,33 @@ export async function getVideoPosterBuffer(uid: string, channelId: string, messa
     if (!msg) return null;
 
     let buf: Buffer | string | undefined;
-    if (msg.media instanceof Api.MessageMediaPhoto) {
-      const sizes = (msg.media.photo instanceof Api.Photo ? msg.media.photo.sizes : []) as Api.TypePhotoSize[];
+    const isImage = (b: Buffer | string | undefined): b is Buffer => {
+      if (!b || typeof b === 'string' || b.length <= 200) return false;
+      return (b[0] === 0xff && b[1] === 0xd8) || // jpeg
+        (b[0] === 0x89 && b[1] === 0x50) || // png
+        (b.toString('ascii', 0, 4) === 'RIFF' && b.toString('ascii', 8, 12) === 'WEBP');
+    };
+    const downloadPhotoMsg = async (photoMsg: Api.Message): Promise<Buffer | undefined> => {
+      const media = photoMsg.media;
+      const photo = media instanceof Api.MessageMediaPhoto ? media.photo
+        : media instanceof Api.MessageMediaWebPage && media.webpage instanceof Api.WebPage ? media.webpage.photo
+        : undefined;
+      const sizes = (photo instanceof Api.Photo ? photo.sizes : []) as Api.TypePhotoSize[];
       const widthOf = (x: Api.TypePhotoSize) => ('w' in x ? Number(x.w || 0) : 0);
       const usable = sizes.filter((t) => !(t instanceof Api.PhotoSizeEmpty) && widthOf(t) > 0).sort((a, b) => widthOf(a) - widthOf(b));
       const chosen = usable.find((t) => widthOf(t) >= 320) || usable[usable.length - 1];
-      buf = chosen ? await entry.client.downloadMedia(msg, { thumb: chosen }) : await entry.client.downloadMedia(msg, {});
-      if (!buf || (typeof buf !== 'string' && buf.length < 800)) {
-        const full = await entry.client.downloadMedia(msg, {});
-        if (full && typeof full !== 'string' && full.length) buf = full;
+      try {
+        const first = chosen ? await entry.client.downloadMedia(photoMsg, { thumb: chosen }) : await entry.client.downloadMedia(photoMsg, {});
+        if (isImage(first) && first.length >= 800) return first;
+        const full = await entry.client.downloadMedia(photoMsg, {});
+        if (isImage(full)) return full;
+        return isImage(first) ? first : undefined;
+      } catch {
+        return undefined;
       }
+    };
+    if (msg.media instanceof Api.MessageMediaPhoto || msg.media instanceof Api.MessageMediaWebPage) {
+      buf = await downloadPhotoMsg(msg);
     } else if (msg.media instanceof Api.MessageMediaDocument && msg.media.document instanceof Api.Document) {
       const thumbs = msg.media.document.thumbs || [];
       // Tenta da maior miniatura do video para a menor ate vir imagem de verdade.
@@ -830,15 +897,32 @@ export async function getVideoPosterBuffer(uid: string, channelId: string, messa
           if (candidate && typeof candidate !== 'string' && candidate.length > 0 && !buf) buf = candidate;
         } catch { /* tenta a proxima */ }
       }
-      if (!buf) {
+      if (!isImage(buf)) {
+        for (const thumbIndex of [0, 1, 2]) {
+          try {
+            const candidate = await entry.client.downloadMedia(msg, { thumb: thumbIndex });
+            if (isImage(candidate)) { buf = candidate; break; }
+          } catch { /* tenta o proximo indice */ }
+        }
+      }
+      if (!isImage(buf)) {
+        // Sem miniatura no video: canal de filme costuma postar a capa
+        // como foto logo antes/depois. Busca as mensagens vizinhas.
         try {
-          const candidate = await entry.client.downloadMedia(msg, { thumb: 0 });
-          if (candidate && typeof candidate !== 'string' && candidate.length > 0) buf = candidate;
-        } catch { /* sem miniatura: frontend usa capa da internet/gradiente */ }
+          const neighborIds = [messageId - 1, messageId + 1, messageId - 2, messageId + 2].filter((id) => id > 0);
+          const neighbors = await entry.client.getMessages(entity, { ids: neighborIds });
+          for (const neighbor of neighbors) {
+            if (!(neighbor instanceof Api.Message)) continue;
+            if (!(neighbor.media instanceof Api.MessageMediaPhoto)) continue;
+            if (Math.abs((neighbor.date || 0) - (msg.date || 0)) > 300) continue;
+            const photo = await downloadPhotoMsg(neighbor);
+            if (photo) { buf = photo; break; }
+          }
+        } catch { /* frontend usa capa da internet/gradiente bonito */ }
       }
     }
 
-    if (!buf || (typeof buf === 'string') || buf.length === 0) return null;
+    if (!isImage(buf)) return null;
     const data = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
     return { data, contentType: 'image/jpeg', fetchedAt: Date.now() };
   } catch {
@@ -875,7 +959,8 @@ export async function getChannelVideos(
   channelId: string,
   mediaToken: string,
   offsetId = 0,
-  limit = 24
+  limit = 24,
+  fast = false
 ): Promise<{ items: VideoItem[]; nextOffsetId: number; channel?: ChannelItem }> {
   const entry = await getActiveClient(uid);
   if (!entry) return { items: [], nextOffsetId: 0 };
@@ -910,7 +995,7 @@ export async function getChannelVideos(
     // Links do Drive postados no canal entram junto, na ordem da data.
     const driveItems = offsetId
       ? await driveItemsInMessages(msgList, channelId, channelName, mediaToken, undefined, 1000, telegramKind)
-      : await scanChannelDriveItems(uid, entry.client, entity, channelId, channelName, mediaToken, telegramKind);
+      : await scanChannelDriveItems(uid, entry.client, entity, channelId, channelName, mediaToken, telegramKind, fast);
     const seenKeys = new Set<string>();
     const merged = [...items, ...driveItems]
       .sort((a, b) => (b.date || 0) - (a.date || 0))
@@ -956,7 +1041,7 @@ export async function searchTelegramVideos(
   if (!channels.length) return [];
 
   const results: VideoItem[] = [];
-  const concurrency = 4;
+  const concurrency = 6;
 
   for (let i = 0; i < channels.length; i += concurrency) {
     const slice = channels.slice(i, i + concurrency);
@@ -969,7 +1054,7 @@ export async function searchTelegramVideos(
           // mensagem com link do Drive tambem entra.
           const msgList: Api.Message[] = [];
           let searchOffset: number | undefined;
-          for (let page = 0; page < 3; page++) {
+          for (let page = 0; page < (queryText ? 3 : 1); page++) {
             const messages = await entry.client.getMessages(entity, {
               search: queryText || undefined,
               limit: 100,

@@ -44,7 +44,8 @@ const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/6
 interface DriveEntry { id: string; name: string; isFolder: boolean }
 const folderCache = new Map<string, { entries: DriveEntry[]; at: number }>();
 const fileNameCache = new Map<string, { name: string; at: number }>();
-const CACHE_TTL_MS = 10 * 60 * 1000;
+const CACHE_TTL_MS = 30 * 60 * 1000;
+const FILE_NAME_TTL_MS = 24 * 60 * 60 * 1000; // nome de arquivo nao muda
 
 function decodeHtml(s: string): string {
   return s.replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'")
@@ -62,9 +63,20 @@ async function fetchText(url: string, timeoutMs = 8000): Promise<string> {
 }
 
 // Pasta publica: embeddedfolderview lista os itens sem login/chave.
+const folderInFlight = new Map<string, Promise<DriveEntry[]>>();
 export async function listDriveFolder(folderId: string, depth = 0): Promise<DriveEntry[]> {
   const cached = folderCache.get(folderId);
   if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.entries;
+  const existing = folderInFlight.get(folderId);
+  if (existing) return cached ? cached.entries : existing;
+  const promise = listDriveFolderFresh(folderId, depth);
+  folderInFlight.set(folderId, promise);
+  void promise.finally(() => folderInFlight.delete(folderId));
+  // Velho mas presente: devolve ja e atualiza atras.
+  return cached ? cached.entries : promise;
+}
+
+async function listDriveFolderFresh(folderId: string, depth = 0): Promise<DriveEntry[]> {
   const html = await fetchText(`https://drive.google.com/embeddedfolderview?id=${encodeURIComponent(folderId)}#list`);
   const entries: DriveEntry[] = [];
   const seen = new Set<string>();
@@ -84,7 +96,7 @@ export async function listDriveFolder(folderId: string, depth = 0): Promise<Driv
 
 export async function getDriveFileName(fileId: string): Promise<string> {
   const cached = fileNameCache.get(fileId);
-  if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.name;
+  if (cached && Date.now() - cached.at < FILE_NAME_TTL_MS) return cached.name;
   const html = await fetchText(`https://drive.google.com/file/d/${encodeURIComponent(fileId)}/view`);
   const og = html.match(/<meta property="og:title" content="([^"]+)"/)?.[1]
     || html.match(/<title>([^<]+)<\/title>/)?.[1] || '';
@@ -94,13 +106,32 @@ export async function getDriveFileName(fileId: string): Promise<string> {
   return name;
 }
 
+function cleanFolderSeriesName(name: string): { title: string; season?: number } {
+  const seasonMatch = name.match(/\b(?:temporada|season|temp)\.?\s*0*(\d{1,2})\b/i);
+  const title = name
+    .replace(/\b(?:temporada|season|temp)\.?\s*0*\d{1,2}\b/gi, ' ')
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/[-–—:|]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return { title, season: seasonMatch ? Number.parseInt(seasonMatch[1], 10) : undefined };
+}
+
 function driveVideoItem(args: {
   fileId: string; fileName: string; captionTitle: string; caption: string;
   channelId: string; channelName: string; mediaToken: string; date: number; messageId: number;
   telegramKind?: TelegramSourceKind;
+  folderId?: string; folderName?: string; folderSeason?: number; folderIndex?: number;
 }): VideoItem {
   const rawBase = (VIDEO_EXT_RE.test(args.fileName) ? args.fileName : (args.captionTitle && args.captionTitle.length >= 2 ? args.captionTitle : args.fileName)) || 'Vídeo do Drive';
   const parsed = parseCleanMediaTitle(rawBase, `${args.caption} ${args.fileName}`);
+  // Pasta do Drive: nome da pasta e o nome da serie, arquivos sao episodios.
+  const folder = args.folderName ? cleanFolderSeriesName(args.folderName) : null;
+  const folderTitle = folder && folder.title.length >= 2 ? folder.title : '';
+  const bareNumber = args.fileName.replace(VIDEO_EXT_RE, '').match(/(?:^|[\s._\-–—#])0*(\d{1,4})\s*$/);
+  const episodeNumber = parsed.episodeNumber
+    || (folderTitle && bareNumber ? Number.parseInt(bareNumber[1], 10) : undefined)
+    || (folderTitle ? (args.folderIndex || 0) + 1 : undefined);
   const token = encodeURIComponent(args.mediaToken);
   const ext = args.fileName.match(VIDEO_EXT_RE)?.[1]?.toLowerCase() || 'mp4';
   return {
@@ -122,10 +153,11 @@ function driveVideoItem(args: {
     messageId: args.messageId,
     telegramKind: args.telegramKind || 'channel',
     audioType: parsed.audioType,
-    seriesTitle: parsed.seriesTitle,
-    seriesKey: parsed.seriesKey,
-    seasonNumber: parsed.seasonNumber,
-    episodeNumber: parsed.episodeNumber,
+    seriesTitle: folderTitle || parsed.seriesTitle,
+    seriesKey: folderTitle && args.folderId ? `drivefolder_${args.folderId}` : parsed.seriesKey,
+    seasonNumber: parsed.seasonNumber || args.folderSeason || folder?.season,
+    episodeNumber,
+    folderName: folderTitle || undefined,
     isNovelinha: false,
   };
 }
@@ -146,7 +178,8 @@ export async function driveItemsFromLinks(args: {
   const q = args.query ? norm(args.query) : '';
   const accept = (name: string) => !q || norm(`${name} ${captionTitle}`).includes(q);
 
-  const addFile = (fileId: string, fileName: string, useCaption: boolean) => {
+  const addFile = (fileId: string, fileName: string, useCaption: boolean,
+    folder?: { id: string; name: string; season?: number; index: number }) => {
     if (seenFiles.has(fileId) || items.length >= max) return;
     seenFiles.add(fileId);
     items.push(driveVideoItem({
@@ -154,6 +187,8 @@ export async function driveItemsFromLinks(args: {
       caption: args.caption, channelId: args.channelId, channelName: args.channelName,
       mediaToken: args.mediaToken, date: args.date, messageId: args.messageId,
       telegramKind: args.telegramKind,
+      folderId: folder?.id, folderName: folder?.name,
+      folderSeason: folder?.season, folderIndex: folder?.index,
     }));
   };
 
@@ -172,19 +207,28 @@ export async function driveItemsFromLinks(args: {
     if (items.length >= max) break;
     try {
       // Pasta e subpastas (BFS): todos os videos, sem corte de subpastas.
-      const queue: Array<{ entry: DriveEntry; depth: number }> =
+      // Nome da pasta raiz = nome da serie; subpasta "Temporada N" vira temporada.
+      const rootName = await getDriveFileName(link.id).catch(() => '');
+      const seriesName = rootName && !/^(videos?|filmes?|series?|drive|pasta)$/i.test(rootName.trim())
+        ? rootName : captionTitle;
+      let folderIndex = 0;
+      const queue: Array<{ entry: DriveEntry; depth: number; season?: number }> =
         (await listDriveFolder(link.id)).map((entry) => ({ entry, depth: 0 }));
       const seenFolders = new Set<string>([link.id]);
       let folders = 0;
       while (queue.length && items.length < max) {
-        const { entry, depth } = queue.shift()!;
+        const { entry, depth, season } = queue.shift()!;
         if (VIDEO_EXT_RE.test(entry.name)) {
-          if (accept(entry.name)) addFile(entry.id, entry.name, false);
+          if (accept(entry.name) || (seriesName && accept(seriesName))) {
+            addFile(entry.id, entry.name, false,
+              seriesName ? { id: link.id, name: seriesName, season, index: folderIndex++ } : undefined);
+          }
         } else if (depth < 3 && folders < 80 && !seenFolders.has(entry.id) && !/\.[a-z0-9]{2,5}$/i.test(entry.name)) {
           seenFolders.add(entry.id);
           folders += 1;
+          const subSeason = cleanFolderSeriesName(entry.name).season;
           const inner = await listDriveFolder(entry.id).catch(() => []);
-          queue.push(...inner.map((e) => ({ entry: e, depth: depth + 1 })));
+          queue.push(...inner.map((e) => ({ entry: e, depth: depth + 1, season: subSeason || season })));
         }
       }
     } catch { /* link privado/quebrado: ignora */ }
@@ -192,18 +236,53 @@ export async function driveItemsFromLinks(args: {
   return items;
 }
 
-// Capa: miniatura publica do Drive.
+// Capa: miniatura publica do Drive, com cache no servidor e deduplicacao.
+// w400 basta para card e destaque e baixa bem mais rapido que w640.
+const drivePosterCache = new Map<string, { data: Buffer; type: string }>();
+const drivePosterInFlight = new Map<string, Promise<{ data: Buffer; type: string } | null>>();
+async function fetchDrivePoster(fileId: string): Promise<{ data: Buffer; type: string } | null> {
+  const hit = drivePosterCache.get(fileId);
+  if (hit) { drivePosterCache.delete(fileId); drivePosterCache.set(fileId, hit); return hit; }
+  const existing = drivePosterInFlight.get(fileId);
+  if (existing) return existing;
+  const promise = (async () => {
+    // Retry no servidor em tamanhos diferentes: falha passageira do Drive
+    // nao vira capa vazia no app.
+    for (const [size, waitMs] of [['w400', 0], ['w640', 400], ['w200', 1000]] as Array<[string, number]>) {
+      if (waitMs) await new Promise((r) => setTimeout(r, waitMs));
+      try {
+        const upstream = await fetch(`https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=${size}`, {
+          headers: { 'User-Agent': UA }, redirect: 'follow',
+        });
+        const type = upstream.headers.get('content-type') || '';
+        if (!upstream.ok || !type.startsWith('image/')) continue;
+        const data = Buffer.from(await upstream.arrayBuffer());
+        const looksImage = data.length > 200 &&
+          ((data[0] === 0xff && data[1] === 0xd8) || (data[0] === 0x89 && data[1] === 0x50) ||
+            (data.toString('ascii', 0, 4) === 'RIFF' && data.toString('ascii', 8, 12) === 'WEBP'));
+        if (!looksImage) continue;
+        const entry = { data, type };
+        while (drivePosterCache.size >= 240) {
+          const oldest = drivePosterCache.keys().next().value;
+          if (!oldest) break;
+          drivePosterCache.delete(oldest);
+        }
+        drivePosterCache.set(fileId, entry);
+        return entry;
+      } catch { /* tenta o proximo tamanho */ }
+    }
+    return null;
+  })().finally(() => drivePosterInFlight.delete(fileId));
+  drivePosterInFlight.set(fileId, promise);
+  return promise;
+}
+
 export async function proxyDrivePoster(req: Request, res: Response, fileId: string): Promise<void> {
-  try {
-    const upstream = await fetch(`https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w640`, {
-      headers: { 'User-Agent': UA }, redirect: 'follow',
-    });
-    const type = upstream.headers.get('content-type') || '';
-    if (!upstream.ok || !type.startsWith('image/') || !upstream.body) { res.status(404).end(); return; }
-    res.setHeader('Content-Type', type);
-    res.setHeader('Cache-Control', 'private, max-age=2592000, immutable');
-    Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]).pipe(res);
-  } catch { if (!res.headersSent) res.status(404).end(); }
+  const poster = await fetchDrivePoster(fileId);
+  if (!poster) { res.status(404).end(); return; }
+  res.setHeader('Content-Type', poster.type);
+  res.setHeader('Cache-Control', 'private, max-age=2592000, immutable');
+  res.send(poster.data);
   void req;
 }
 
