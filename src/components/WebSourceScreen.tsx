@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { workDisplayTitle } from '../../shared/displayTitle';
 import { isRealSourceWork } from '../../shared/workFilter';
-import { ChevronLeft, Globe, Loader2, Play, Search } from 'lucide-react';
+import { ChevronLeft, FileText, Globe, Loader2, Play, Search } from 'lucide-react';
 import type { SeriesOverride, VideoItem, WebSource } from '../../shared/types';
 import { groupDuplicateVideos, withoutTooShortVideos } from '../lib/dedupe';
 import { linkSourceItems } from '../lib/catalogLink';
@@ -61,8 +61,11 @@ export const WebSourceScreen: React.FC<WebSourceScreenProps> = ({
     });
   }, [displayItems, query]);
 
-  const linkCount = (source.driveIndex?.length || 0)
-    + (source.items || []).filter((item) => item.source === 'website' && isRealSourceWork(item)).length;
+  const linkCount = Math.max(
+    source.linkCount || 0,
+    (source.driveIndex?.length || 0)
+      + (source.items || []).filter((item) => item.source === 'website' && isRealSourceWork(item)).length,
+  );
   const hasVideos = displayItems.length > 0;
 
   const openItem = (item: VideoItem) => {
@@ -88,7 +91,7 @@ export const WebSourceScreen: React.FC<WebSourceScreenProps> = ({
             <ChevronLeft className="h-5 w-5" />
           </button>
           <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl yc-icon-ring text-[var(--yc-text)]">
-            <Globe className="h-5 w-5" />
+            {source.sourceKind?.startsWith('pdf') ? <FileText className="h-5 w-5" /> : <Globe className="h-5 w-5" />}
           </span>
           <div className="min-w-0 flex-1">
             <h1 className="truncate font-display text-[19px] font-semibold text-[var(--yc-text)]">

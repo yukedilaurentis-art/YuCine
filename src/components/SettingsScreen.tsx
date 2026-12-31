@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   BadgeCheck,
   Check,
@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Eye,
   EyeOff,
+  FileText,
   Globe,
   Info,
   ListVideo,
@@ -90,6 +91,15 @@ interface SettingsScreenProps {
   sourcesUpdatedAt?: number;
   sourcesRefreshError?: boolean;
   onAddWebSource?: (url: string) => Promise<{ ok: boolean; error?: string; count?: number }>;
+  onImportPdf?: (
+    input: { file?: File; url?: string },
+    onProgress?: (text: string) => void,
+  ) => Promise<{
+    ok: boolean;
+    error?: string;
+    title?: string;
+    stats?: { pdfLinkCount: number; mediaLinkCount: number; videoCount: number; indexing: boolean };
+  }>;
   onRemoveWebSource?: (sourceId: string) => void;
   onRefreshWebSource?: (source: WebSource) => Promise<{ ok: boolean; error?: string; count?: number }>;
   onOpenChannel?: (channel: ChannelItem) => void;
@@ -130,6 +140,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   sourcesUpdatedAt = 0,
   sourcesRefreshError = false,
   onAddWebSource,
+  onImportPdf,
   onRemoveWebSource,
   onRefreshWebSource,
   onOpenChannel,
@@ -163,6 +174,11 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [sourceBusy, setSourceBusy] = useState(false);
   const [refreshingSourceId, setRefreshingSourceId] = useState('');
   const [sourceMsg, setSourceMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [pdfUrl, setPdfUrl] = useState('');
+  const [pdfBusy, setPdfBusy] = useState(false);
+  const [pdfProgress, setPdfProgress] = useState('');
+  const [pdfMsg, setPdfMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const pdfFileRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => { if (!usernameOpen) setEditUsername(username); }, [username, usernameOpen]);
   useEffect(() => {
     if (!usernameOpen || !onCheckUsername) return;
@@ -218,6 +234,35 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     } else {
       setSourceMsg({ ok: false, text: res.error || 'Não há vídeos nesse site.' });
     }
+  };
+
+  const runPdfImport = async (input: { file?: File; url?: string }) => {
+    if (!onImportPdf || pdfBusy) return;
+    setPdfBusy(true);
+    setPdfMsg(null);
+    setPdfProgress(input.file ? 'Enviando o PDF…' : 'Lendo os links do PDF…');
+    const res = await onImportPdf(input, setPdfProgress);
+    setPdfBusy(false);
+    setPdfProgress('');
+    if (res.ok) {
+      setPdfUrl('');
+      const stats = res.stats;
+      setPdfMsg({
+        ok: true,
+        text: stats
+          ? `${res.title || 'PDF'} entrou como uma fonte só · ${stats.mediaLinkCount} ${stats.mediaLinkCount === 1 ? 'link' : 'links'} de vídeo · ${stats.videoCount} ${stats.videoCount === 1 ? 'vídeo pronto' : 'vídeos prontos'}${stats.indexing ? ' · procurando o resto sozinho' : ''}`
+          : 'PDF importado como uma fonte só',
+      });
+    } else {
+      setPdfMsg({ ok: false, text: res.error || 'Não consegui ler esse PDF agora.' });
+    }
+  };
+
+  const handleImportPdfUrl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const url = pdfUrl.trim();
+    if (!url) return;
+    await runPdfImport({ url });
   };
 
   const handleRefreshSource = async (source: WebSource) => {
@@ -440,6 +485,67 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               </button>
             </form>
 
+            <div className="rounded-[26px] yc-glass-panel p-4 space-y-3">
+              <div className="flex items-center gap-3">
+                <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl yc-icon-ring text-[var(--yc-text)]">
+                  <FileText className="h-5 w-5" />
+                </span>
+                <div className="min-w-0">
+                  <p className="font-display text-[16px] font-semibold text-[var(--yc-text)]">Importar PDF</p>
+                  <p className="text-[12.5px] yc-muted">Um PDF vira uma fonte só, com todos os vídeos dele dentro</p>
+                </div>
+              </div>
+              <input
+                ref={pdfFileRef}
+                type="file"
+                accept="application/pdf,.pdf"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (file) void runPdfImport({ file });
+                }}
+              />
+              <button
+                type="button"
+                disabled={pdfBusy || !onImportPdf}
+                onClick={() => pdfFileRef.current?.click()}
+                className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-gradient-to-r from-blue-600 to-violet-600 text-[15px] font-semibold text-white disabled:opacity-60"
+              >
+                {pdfBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
+                <span>{pdfBusy ? (pdfProgress || 'Lendo o PDF…') : 'Escolher PDF do aparelho'}</span>
+              </button>
+              <form onSubmit={handleImportPdfUrl} className="space-y-3">
+                <input
+                  type="url"
+                  inputMode="url"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  value={pdfUrl}
+                  onChange={(e) => setPdfUrl(e.target.value)}
+                  placeholder="Ou cole o link do PDF"
+                  className="h-12 w-full rounded-2xl yc-surface px-4 text-[15px] text-[var(--yc-text)] placeholder:text-[var(--yc-text-muted)] focus:outline-none focus:border-violet-500"
+                />
+                <button
+                  type="submit"
+                  disabled={pdfBusy || !pdfUrl.trim() || !onImportPdf}
+                  className="flex h-12 w-full items-center justify-center gap-2 rounded-full yc-surface text-[15px] font-semibold text-[var(--yc-text)] disabled:opacity-60"
+                >
+                  {pdfBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
+                  <span>{pdfBusy ? (pdfProgress || 'Lendo o PDF…') : 'Importar pelo link'}</span>
+                </button>
+              </form>
+              {pdfBusy && pdfProgress && (
+                <p className="text-[13.5px] yc-muted" role="status">{pdfProgress}</p>
+              )}
+              {pdfMsg && (
+                <p className={`text-[13.5px] ${pdfMsg.ok ? 'text-emerald-400' : 'text-rose-400'}`} role="status">
+                  {pdfMsg.text}
+                </p>
+              )}
+            </div>
+
             <section className="space-y-3">
               <div>
                 <h2 className="font-display text-[17px] font-semibold text-[var(--yc-text)]">Suas fontes</h2>
@@ -488,8 +594,11 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                       : !isKnownTooShortDuration(item.duration));
                   const hasVideos = visibleItems.length > 0;
                   const indexing = driveIndexingIds.has(source.id) || sourcesRefreshing;
-                  const linkCount = (source.driveIndex?.length || 0)
-                    + (source.items || []).filter((item) => item.source === 'website' && isRealSourceWork(item)).length;
+                  const linkCount = Math.max(
+                    source.linkCount || 0,
+                    (source.driveIndex?.length || 0)
+                      + (source.items || []).filter((item) => item.source === 'website' && isRealSourceWork(item)).length,
+                  );
                   return (
                     <div key={source.id} className="flex items-center gap-2 px-2 py-2">
                       <button
@@ -499,7 +608,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                         aria-label={`Abrir fonte ${source.title}`}
                       >
                         <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl yc-icon-ring text-[var(--yc-text)]">
-                          <Globe className="h-5 w-5" />
+                          {source.sourceKind?.startsWith('pdf')
+                            ? <FileText className="h-5 w-5" />
+                            : <Globe className="h-5 w-5" />}
                         </span>
                         <span className="min-w-0 flex-1">
                           <span className="block truncate text-[15px] font-semibold text-[var(--yc-text)]">{source.title}</span>
