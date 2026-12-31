@@ -703,3 +703,32 @@ export async function fetchOfficialFreeSites(
     return [];
   }
 }
+
+export interface SiteFrameProbe {
+  ok: boolean;
+  status: number;
+  finalUrl: string;
+  frameBlocked: boolean;
+  mode: 'iframe' | 'external';
+}
+
+// Só bloqueio real de frame (X-Frame-Options/CSP) libera o botão
+// "Abrir site". Erro de rede/anti-bot devolve frameBlocked false.
+export async function fetchSiteFrameProbe(
+  url: string,
+  signal?: AbortSignal,
+): Promise<SiteFrameProbe | null> {
+  try {
+    const res = await fetch('/api/sources/probe-site', {
+      method: 'POST',
+      headers: await authHeaders(),
+      body: JSON.stringify({ url }),
+      signal,
+    });
+    const data = await res.json().catch(() => null) as
+      { ok?: boolean; probe?: SiteFrameProbe } | null;
+    return res.ok && data?.ok && data.probe ? data.probe : null;
+  } catch {
+    return null;
+  }
+}

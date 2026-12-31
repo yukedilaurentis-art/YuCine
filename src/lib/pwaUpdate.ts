@@ -9,6 +9,10 @@ function currentBundle(): string {
   return document.querySelector('script[src*="/assets/index-"]')?.getAttribute('src') || '';
 }
 
+function internalBrowserOpen(): boolean {
+  return document.body.classList.contains('yc-internal-browser-open');
+}
+
 function videoPlaying(): boolean {
   return [...document.querySelectorAll('video')].some((v) => !v.paused && !v.ended && v.readyState > 2);
 }
@@ -20,9 +24,11 @@ function reloadOnce(target: string) {
     sessionStorage.setItem(key, target);
   } catch { /* segue sem guarda */ }
   const go = () => window.location.reload();
-  if (!videoPlaying()) { go(); return; }
+  // Nunca recarrega com vídeo tocando nem com o navegador interno
+  // aberto: recarregar no meio do login derruba a sessão do site.
+  if (!videoPlaying() && !internalBrowserOpen()) { go(); return; }
   const timer = window.setInterval(() => {
-    if (!videoPlaying()) { window.clearInterval(timer); go(); }
+    if (!videoPlaying() && !internalBrowserOpen()) { window.clearInterval(timer); go(); }
   }, 3000);
 }
 
@@ -34,7 +40,7 @@ export function startPwaAutoUpdate() {
   let lastCheckAt = 0;
 
   const checkLatest = async (force = false) => {
-    if (checking || document.visibilityState !== 'visible') return;
+    if (checking || document.visibilityState !== 'visible' || internalBrowserOpen()) return;
     if (!force && Date.now() - lastCheckAt < 5 * 60_000) return;
     lastCheckAt = Date.now();
     checking = true;
