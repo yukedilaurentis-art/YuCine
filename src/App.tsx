@@ -29,6 +29,7 @@ import { ProfileScreen } from './components/ProfileScreen';
 import { SearchScreen } from './components/SearchScreen';
 import { SeriesScreen } from './components/SeriesScreen';
 import { CatalogScreen } from './components/CatalogScreen';
+import { CinemaScreen } from './components/CinemaScreen';
 import { fetchCatalogHome, getCachedCatalogSearch, searchCatalog, type CatalogHome } from './lib/catalog';
 import { episodeDisplayTitle, progressDisplayTitle } from '../shared/displayTitle';
 import { canonicalCatalogKey, catalogCardsFromLibraryItems, catalogSearchTerms, findSourceForCatalog, linkCatalogCard, linkCatalogItems, linkSourceItems, mergeSourceCards, overrideChannelsForCatalog, sameWork, sourceCardsFromLibraryItems, wrapSourceAsCatalog } from './lib/catalogLink';
@@ -625,6 +626,14 @@ function YuCineApp() {
   // obra em todas as fileiras, sem duplicar fonte de um lado e catalogo
   // do outro.
   const catalogPool = useMemo(() => [
+    ...(catalogHome.highlights || []),
+    ...(catalogHome.nowPlaying || []),
+    ...(catalogHome.upcoming || []),
+    ...(catalogHome.trendingMovies || []),
+    ...(catalogHome.trendingSeries || []),
+    ...(catalogHome.popularMovies || []),
+    ...(catalogHome.popularSeries || []),
+    ...(catalogHome.newEpisodes || []),
     ...catalogHome.releases,
     ...catalogHome.news,
     ...catalogHome.movies,
@@ -637,6 +646,14 @@ function YuCineApp() {
       catalogHome.news,
       catalogHome.movies,
       catalogHome.series,
+      catalogHome.highlights || [],
+      catalogHome.nowPlaying || [],
+      catalogHome.upcoming || [],
+      catalogHome.trendingMovies || [],
+      catalogHome.trendingSeries || [],
+      catalogHome.popularMovies || [],
+      catalogHome.popularSeries || [],
+      catalogHome.newEpisodes || [],
       ...catalogHome.genres.map((row) => row.items),
     ];
     const linked = linkCatalogItems(pools.flat(), homeCombined, effectiveSeriesOverrides);
@@ -650,8 +667,16 @@ function YuCineApp() {
     const news = takePool(catalogHome.news);
     const movies = takePool(catalogHome.movies);
     const series = takePool(catalogHome.series);
+    const highlights = takePool(catalogHome.highlights || []);
+    const nowPlaying = takePool(catalogHome.nowPlaying || []);
+    const upcoming = takePool(catalogHome.upcoming || []);
+    const trendingMovies = takePool(catalogHome.trendingMovies || []);
+    const trendingSeries = takePool(catalogHome.trendingSeries || []);
+    const popularMovies = takePool(catalogHome.popularMovies || []);
+    const popularSeries = takePool(catalogHome.popularSeries || []);
+    const newEpisodes = takePool(catalogHome.newEpisodes || []);
     const genres = catalogHome.genres.map((row) => ({ ...row, items: takePool(row.items) }));
-    return { releases, news, movies, series, genres };
+    return { releases, news, movies, series, genres, highlights, nowPlaying, upcoming, trendingMovies, trendingSeries, popularMovies, popularSeries, newEpisodes };
   }, [catalogHome, homeCombined, effectiveSeriesOverrides]);
   const linkedHomeItems = useMemo(
     () => linkSourceItems(homeCombined, catalogPool, effectiveSeriesOverrides),
@@ -1746,6 +1771,7 @@ function YuCineApp() {
           ratings={ratings}
           channels={visibleChannels}
           catalogReleases={linkedCatalogHome.releases}
+          catalogHighlights={linkedCatalogHome.highlights || []}
           catalogNews={linkedCatalogHome.news}
           catalogMovies={linkedCatalogHome.movies}
           catalogSeries={linkedCatalogHome.series}
@@ -1781,6 +1807,31 @@ function YuCineApp() {
           onSearchSubmit={(q) => void runSearch(q)}
           onPlay={(v, q) => void handlePlayVideo(v, q)}
           onEditEpisode={setEditingItem}
+        />
+        </div>
+      )}
+
+      {visitedTabs.has('cinema') && (
+        <div style={{ display: activeTab === 'cinema' ? undefined : 'none' }}>
+        <CinemaScreen
+          userName={userName}
+          userPhoto={userPhoto}
+          highlights={linkedCatalogHome.highlights || []}
+          nowPlaying={linkedCatalogHome.nowPlaying || []}
+          upcoming={linkedCatalogHome.upcoming || []}
+          releases={linkedCatalogHome.releases}
+          trendingMovies={linkedCatalogHome.trendingMovies || []}
+          trendingSeries={linkedCatalogHome.trendingSeries || []}
+          popularMovies={linkedCatalogHome.popularMovies || linkedCatalogHome.movies}
+          popularSeries={linkedCatalogHome.popularSeries || linkedCatalogHome.series}
+          newEpisodes={linkedCatalogHome.newEpisodes || []}
+          genres={linkedCatalogHome.genres}
+          favorites={visibleSavedFavorites}
+          loading={catalogLoading}
+          onPlay={(v, q) => void handlePlayVideo(v, q)}
+          onToggleFavorite={(v) => void handleToggleFavorite(v)}
+          onOpenSearch={() => setActiveTab('search')}
+          onOpenProfile={() => setActiveTab('profile')}
         />
         </div>
       )}
@@ -2015,6 +2066,7 @@ function YuCineApp() {
           userRating={ratings[normalizeMediaKey(openCatalog.title, openCatalog.year)]?.stars || 0}
           userRatingComment={ratings[normalizeMediaKey(openCatalog.title, openCatalog.year)]?.comment || ''}
           lists={visibleSavedLists}
+          recommendations={catalogPool}
           onBack={() => setOpenCatalog(null)}
           onWatch={(video, queue) => void handlePlayVideo(video, queue)}
           onToggleFavorite={(item) => void handleToggleFavorite(item)}
