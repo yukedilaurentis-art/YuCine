@@ -57,23 +57,23 @@ export const WEB_SOURCE_LIMITS = {
   maxItems: 100000,
   maxCandidatesPerPage: 5000,
   maxLinksPerPage: 2000,
-  maxRedirects: 5,
-  pageBytes: 2 * 1024 * 1024,
-  manifestBytes: 4 * 1024 * 1024,
-  requestTimeoutMs: 9000,
+  maxRedirects: 10,
+  pageBytes: 8 * 1024 * 1024,
+  manifestBytes: 16 * 1024 * 1024,
+  requestTimeoutMs: 20000,
   scanTimeoutMs: 90000,
   deepScanExtraMs: 150000,
   deepMaxPages: 1500,
   deepMaxDepth: 8,
   deepConcurrency: 10,
-  streamHeaderTimeoutMs: 15000,
-  streamIdleTimeoutMs: 90000,
+  streamHeaderTimeoutMs: 30000,
+  streamIdleTimeoutMs: 180000,
 } as const;
 
 const UA =
   'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
-const VIDEO_EXT_RE = /\.(mp4|webm|mov|m4v|m3u8)$/i;
-const ALLOWED_PORTS = new Set([80, 443, 8000, 8008, 8080, 8081, 8443, 8888, 9000, 9090]);
+const VIDEO_EXT_RE = /\.(mp4|webm|mov|m4v|m3u8|mkv|avi|ts|m2ts|mts|mpg|mpeg|ogv|3gp|3gpp|flv|wmv|asf|divx|vob|rm|rmvb|f4v)$/i;
+const ALLOWED_PORTS = new Set([80, 443, 1935, 3000, 5000, 7000, 8000, 8008, 8080, 8081, 8082, 8443, 8888, 9000, 9090, 10000, 18080, 28080]);
 const BLOCKED_HOST_SUFFIXES = ['.localhost', '.local', '.internal', '.intranet', '.home', '.lan', '.corp'];
 const BLOCKED_HOSTS = new Set(['localhost', 'metadata.google', 'metadata.google.internal', 'instance-data']);
 
@@ -242,12 +242,12 @@ export async function validatePublicUrl(input: string): Promise<ValidatedUrl> {
   try {
     records = await Promise.race([
       dns.promises.lookup(host, { all: true, verbatim: true }),
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('dns-timeout')), 5000)),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('dns-timeout')), 10000)),
     ]);
   } catch {
     throw new WebSourceError(400, 'Não consegui encontrar esse site. Confira o endereço e tente de novo.');
   }
-  const addresses = records.slice(0, 16);
+  const addresses = records.slice(0, 64);
   if (!addresses.length) {
     throw new WebSourceError(400, 'Não consegui encontrar esse site. Confira o endereço e tente de novo.');
   }
@@ -601,7 +601,7 @@ export function extractVideoCandidates(html: string, pageUrl: string): VideoCand
     .replace(/\\u003d/gi, '=')
     .replace(/\\"/g, '"');
   const rawRe =
-    /(?:https?:\/\/[^\s"'<>\\]+?|\/\/[^\s"'<>\\]+?|\/[^\s"'<>\\]+?|[\w][\w\-./~%]*?)\.(?:mp4|webm|mov|m4v|m3u8)(?:\?[^\s"'<>\\]*)?/gi;
+    /(?:https?:\/\/[^\s"'<>\\]+?|\/\/[^\s"'<>\\]+?|\/[^\s"'<>\\]+?|[\w][\w\-./~%]*?)\.(?:mp4|webm|mov|m4v|m3u8|mkv|avi|ts|m2ts|mts|mpg|mpeg|ogv|3gp|3gpp|flv|wmv|asf|divx|vob|rm|rmvb|f4v)(?:\?[^\s"'<>\\]*)?/gi;
   for (const m of unescaped.matchAll(rawRe)) {
     let raw = m[0].replace(/[),.;]+$/, '');
     if (raw.startsWith('//')) raw = `https:${raw}`;
@@ -624,7 +624,7 @@ export function extractVideoCandidates(html: string, pageUrl: string): VideoCand
     try { attempts.push(decodeURIComponent(encoded)); } catch { /* segue */ }
     try { attempts.push(Buffer.from(encoded.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8')); } catch { /* segue */ }
     for (const decoded of attempts) {
-      for (const found of decoded.matchAll(/(?:https?:\/\/[^\s"'<>\\]+?|\/\/[^\s"'<>\\]+?|\/[^\s"'<>\\]+?)\.(?:mp4|webm|mov|m4v|m3u8)(?:\?[^\s"'<>\\]*)?/gi)) {
+      for (const found of decoded.matchAll(/(?:https?:\/\/[^\s"'<>\\]+?|\/\/[^\s"'<>\\]+?|\/[^\s"'<>\\]+?)\.(?:mp4|webm|mov|m4v|m3u8|mkv|avi|ts|m2ts|mts|mpg|mpeg|ogv|3gp|3gpp|flv|wmv|asf|divx|vob|rm|rmvb|f4v)(?:\?[^\s"'<>\\]*)?/gi)) {
         push(found[0].startsWith('//') ? `https:${found[0]}` : found[0], meta.title, meta.posterUrl, 'raw');
       }
     }
@@ -632,8 +632,8 @@ export function extractVideoCandidates(html: string, pageUrl: string): VideoCand
   for (const m of unescaped.matchAll(/["']([A-Za-z0-9+/]{32,}={0,2})["']/g)) {
     try {
       const decoded = Buffer.from(m[1], 'base64').toString('utf8');
-      if (!/\.(mp4|webm|mov|m4v|m3u8)(\?|$)/i.test(decoded)) continue;
-      for (const found of decoded.matchAll(/(?:https?:\/\/[^\s"'<>\\]+?|\/\/[^\s"'<>\\]+?|\/[^\s"'<>\\]+?)\.(?:mp4|webm|mov|m4v|m3u8)(?:\?[^\s"'<>\\]*)?/gi)) {
+      if (!/\.(mp4|webm|mov|m4v|m3u8|mkv|avi|ts|m2ts|mts|mpg|mpeg|ogv|3gp|3gpp|flv|wmv|asf|divx|vob|rm|rmvb|f4v)(\?|$)/i.test(decoded)) continue;
+      for (const found of decoded.matchAll(/(?:https?:\/\/[^\s"'<>\\]+?|\/\/[^\s"'<>\\]+?|\/[^\s"'<>\\]+?)\.(?:mp4|webm|mov|m4v|m3u8|mkv|avi|ts|m2ts|mts|mpg|mpeg|ogv|3gp|3gpp|flv|wmv|asf|divx|vob|rm|rmvb|f4v)(?:\?[^\s"'<>\\]*)?/gi)) {
         push(found[0].startsWith('//') ? `https:${found[0]}` : found[0], meta.title, meta.posterUrl, 'raw');
       }
     } catch { /* nao era base64 de video */ }
@@ -646,7 +646,7 @@ export function extractVideoCandidates(html: string, pageUrl: string): VideoCand
 }
 
 const SKIP_PATH_RE =
-  /\/(login|logout|sign-?in|sign-?up|register|admin|wp-admin|wp-login|cart|carrinho|checkout|account|minha-conta|perfil|settings|configuracoes)(\/|$|\?)/i;
+  /\/(login|logout|sign-?in|sign-?up|register|admin|wp-admin|wp-login|cart|carrinho|checkout)(\/|$|\?)/i;
 const SKIP_EXT_RE = /\.(jpg|jpeg|png|gif|webp|svg|ico|css|js|json|xml|pdf|zip|rar|7z|mp3|ogg|wav|srt|vtt|ass|woff2?|ttf|eot)$/i;
 const LINK_HINT_RE =
   /(filme|serie|série|episodio|episódio|video|vídeo|assistir|watch|temporada|season|episode|categoria|catalogo|catálogo|genero|gênero|pagina|página|page|novela|anime|dublado|legendado)/i;
@@ -699,7 +699,7 @@ export function extractInternalLinks(html: string, pageUrl: string, rootUrl: str
 }
 
 const PLAYER_HINT_RE = /(player|embed|stream|watch|video|assistir|dood|streamtape|filemoon|vidhide|voe|mixdrop|upstream|fembed|uqload|supervideo|vudeo|playtube|dailymotion|vimeo|youtube)/i;
-const PLAYER_SKIP_RE = /(facebook|instagram|twitter|x\.com|google|doubleclick|googlesyndication|recaptcha|hcaptcha|turnstile|analytics|tagmanager)/i;
+const PLAYER_SKIP_RE = /(facebook|instagram|twitter|x\.com|doubleclick|googlesyndication|recaptcha|hcaptcha|turnstile|analytics|tagmanager)/i;
 
 /** Players externos embutidos: na busca funda a pagina do player e visitada. */
 export function extractPlayerLinks(html: string, pageUrl: string): string[] {
@@ -726,7 +726,7 @@ export function extractPlayerLinks(html: string, pageUrl: string): string[] {
     const raw = m[0].replace(/[),.;]+$/, '');
     if (PLAYER_HINT_RE.test(raw) && !/\.(jpg|jpeg|png|gif|webp|svg|css|js)(\?|$)/i.test(raw)) consider(raw, 2);
   }
-  return [...out.entries()].sort((a, b) => b[1] - a[1]).slice(0, 500).map(([url]) => url);
+  return [...out.entries()].sort((a, b) => b[1] - a[1]).slice(0, 2000).map(([url]) => url);
 }
 
 /** Scripts e feeds declarados na pagina, para a busca funda. */
@@ -750,7 +750,7 @@ export function extractDeepResources(html: string, pageUrl: string): { scripts: 
     if (rel.includes('alternate') && /(rss|atom|xml|json)/.test(type)) feeds.add(url.toString());
     if (rel.includes('sitemap')) feeds.add(url.toString());
   }
-  return { scripts: [...scripts].slice(0, 60), feeds: [...feeds].slice(0, 30) };
+  return { scripts: [...scripts].slice(0, 200), feeds: [...feeds].slice(0, 100) };
 }
 
 function registrableHost(hostname: string): string {
@@ -796,6 +796,14 @@ function mimeFor(url: URL): string {
   if (ext === 'webm') return 'video/webm';
   if (ext === 'mov') return 'video/quicktime';
   if (ext === 'm4v') return 'video/x-m4v';
+  if (ext === 'mkv') return 'video/x-matroska';
+  if (ext === 'avi' || ext === 'divx') return 'video/x-msvideo';
+  if (ext === 'ts' || ext === 'm2ts' || ext === 'mts') return 'video/mp2t';
+  if (ext === 'mpg' || ext === 'mpeg') return 'video/mpeg';
+  if (ext === 'ogv') return 'video/ogg';
+  if (ext === '3gp' || ext === '3gpp') return 'video/3gpp';
+  if (ext === 'flv' || ext === 'f4v') return 'video/x-flv';
+  if (ext === 'wmv' || ext === 'asf') return 'video/x-ms-wmv';
   return 'video/mp4';
 }
 
@@ -864,7 +872,7 @@ async function fetchPage(url: string, rootUrl: string, deadline: number): Promis
   };
 }
 
-async function fetchTextPublic(url: string, deadline: number, cap = 2 * 1024 * 1024): Promise<string> {
+async function fetchTextPublic(url: string, deadline: number, cap = 8 * 1024 * 1024): Promise<string> {
   const parsed = parsePublicUrl(url);
   const res = await fetchPublic(url, {
     headers: { ...baseHeaders(parsed, 'text/html,application/xhtml+xml,application/json,application/xml,text/plain,*/*;q=0.5'), 'Accept-Encoding': 'gzip, deflate, br' },
@@ -902,7 +910,7 @@ async function sitemapLinks(rootUrl: string, deadline: number, deep = false): Pr
     if (seenMaps.has(key)) continue;
     seenMaps.add(key);
     try {
-      const xml = await fetchTextPublic(mapUrl, deadline, 4 * 1024 * 1024);
+      const xml = await fetchTextPublic(mapUrl, deadline, 16 * 1024 * 1024);
       for (const m of xml.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/gi)) {
         const url = resolveUrl(decodeHtmlEntities(m[1]), rootUrl);
         if (!url || isVideoUrl(url)) continue;
@@ -1210,7 +1218,7 @@ export async function streamWebSource(
   uid: string
 ): Promise<void> {
   const perUser = streamInFlightByUser.get(uid) || 0;
-  if (perUser >= 24 || streamInFlightTotal >= 64) {
+  if (perUser >= 64 || streamInFlightTotal >= 256) {
     res.status(429).json({ error: 'Muitas reproduções ao mesmo tempo. Tente de novo em instantes.' });
     return;
   }
@@ -1267,7 +1275,7 @@ export async function streamWebSource(
       return;
     }
     const bareType = contentType.split(';')[0].trim().toLowerCase();
-    if (!isManifest && (bareType === 'text/html' || bareType === 'application/json')) {
+    if (!isManifest && !isVideoUrl(upstream.url) && (bareType === 'text/html' || bareType === 'application/json')) {
       upstream.body.destroy();
       res.status(502).json({ error: 'Esse link não devolveu um vídeo. Talvez ele tenha expirado no site.' });
       return;
@@ -1386,27 +1394,26 @@ export async function findInWebSource(rawUrl: string, terms: string[]): Promise<
   const finalRootUrl = rootPage?.finalUrl || rootUrl;
   if (rootPage) addMatching(rootPage.candidates, rootPage);
 
-  const query = terms[0];
-  const slug = normalizedWords(query).join('-');
-  const seeds = new Set<string>([
-    new URL(`/?s=${encodeURIComponent(query)}`, finalRootUrl).toString(),
-    new URL(`/search?q=${encodeURIComponent(query)}`, finalRootUrl).toString(),
-    new URL(`/busca?q=${encodeURIComponent(query)}`, finalRootUrl).toString(),
-    new URL(`/pesquisa?q=${encodeURIComponent(query)}`, finalRootUrl).toString(),
-    new URL(`/wp-json/wp/v2/search?search=${encodeURIComponent(query)}&per_page=50`, finalRootUrl).toString(),
-    new URL(`/${slug}`, finalRootUrl).toString(),
-    new URL(`/filme/${slug}`, finalRootUrl).toString(),
-    new URL(`/serie/${slug}`, finalRootUrl).toString(),
-    new URL(`/assistir/${slug}`, finalRootUrl).toString(),
-    new URL(`/filmes/${slug}`, finalRootUrl).toString(),
-    new URL(`/series/${slug}`, finalRootUrl).toString(),
-    new URL(`/assistir-filme/${slug}`, finalRootUrl).toString(),
-    new URL(`/assistir-serie/${slug}`, finalRootUrl).toString(),
-    new URL(`/watch/${slug}`, finalRootUrl).toString(),
-    new URL(`/movie/${slug}`, finalRootUrl).toString(),
-    new URL(`/movies/${slug}`, finalRootUrl).toString(),
-    new URL(`/tv/${slug}`, finalRootUrl).toString(),
-  ]);
+  const seeds = new Set<string>();
+  // Todos os titulos conhecidos (portugues, ingles, original e traduzidos)
+  // viram busca e caminho provavel. Antes so o primeiro termo semeava a
+  // procura, entao fonte com o titulo no outro idioma nao associava.
+  for (const query of [...new Set(terms.map((term) => term.trim()).filter(Boolean))]) {
+    const slug = normalizedWords(query).join('-');
+    for (const path of [
+      `/?s=${encodeURIComponent(query)}`,
+      `/search?q=${encodeURIComponent(query)}`,
+      `/busca?q=${encodeURIComponent(query)}`,
+      `/pesquisa?q=${encodeURIComponent(query)}`,
+      `/wp-json/wp/v2/search?search=${encodeURIComponent(query)}&per_page=100`,
+      ...(slug ? [
+        `/${slug}`, `/filme/${slug}`, `/serie/${slug}`, `/assistir/${slug}`,
+        `/filmes/${slug}`, `/series/${slug}`, `/assistir-filme/${slug}`,
+        `/assistir-serie/${slug}`, `/watch/${slug}`, `/movie/${slug}`,
+        `/movies/${slug}`, `/tv/${slug}`,
+      ] : []),
+    ]) seeds.add(new URL(path, finalRootUrl).toString());
+  }
 
   type Job = { url: string; depth: number; score: number };
   const visited = new Set<string>([canonicalUrlKey(new URL(finalRootUrl))]);
@@ -1465,7 +1472,7 @@ export async function findInWebSource(rawUrl: string, terms: string[]): Promise<
       enqueue(result.feeds, job.depth + 1, 12);
       enqueue(result.scripts, job.depth + 1, 10);
     }
-    if (found.size >= 1 && pages >= 24) break;
+    if (found.size >= 3 && pages >= 24) break;
   }
   return sourceFromFound(finalRootUrl, rootPage, found).items;
 }
@@ -1473,10 +1480,10 @@ export async function findInWebSource(rawUrl: string, terms: string[]): Promise<
 export async function handleWebSourceFind(req: Request, res: Response): Promise<void> {
   const body = (req.body || {}) as { sources?: unknown; terms?: unknown };
   const sources = Array.isArray(body.sources)
-    ? body.sources.filter((value): value is string => typeof value === 'string' && value.length <= 4096).slice(0, 20)
+    ? body.sources.filter((value): value is string => typeof value === 'string' && value.length <= 8192).slice(0, 100)
     : [];
   const terms = Array.isArray(body.terms)
-    ? body.terms.filter((value): value is string => typeof value === 'string' && value.trim().length >= 2).map((value) => value.trim().slice(0, 160)).slice(0, 8)
+    ? body.terms.filter((value): value is string => typeof value === 'string' && value.trim().length >= 2).map((value) => value.trim().slice(0, 300)).slice(0, 16)
     : [];
   if (!sources.length || !terms.length) {
     res.json({ ok: true, items: [] });

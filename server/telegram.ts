@@ -160,7 +160,7 @@ async function warmUpDialogsOnce(client: TelegramClient): Promise<void> {
     return;
   }
   const p = client
-    .getDialogs({ limit: 250 })
+    .getDialogs({ limit: 1000 })
     .then(() => undefined)
     .finally(() => {
       dialogsWarmupPromises.delete(client);
@@ -581,7 +581,7 @@ function extractVideoMeta(
   const fileAttr = doc.attributes.find((a) => a instanceof Api.DocumentAttributeFilename) as Api.DocumentAttributeFilename | undefined;
   const fileName = fileAttr?.fileName || '';
   const isVideoMime =
-    mime.startsWith('video/') || /\.(mp4|mkv|webm|mov|m4v|avi|flv|wmv|ts|mpg|mpeg)$/i.test(fileName);
+    mime.startsWith('video/') || /\.(mp4|mkv|webm|mov|m4v|avi|flv|wmv|ts|m2ts|mts|mpg|mpeg|ogv|3gp|3gpp|asf|divx|vob|rm|rmvb|f4v)$/i.test(fileName);
   if (!videoAttr && !isVideoMime) return null;
 
   const rawCaption = (msg.message || '').trim();
@@ -598,7 +598,7 @@ function extractVideoMeta(
   const posterMsgId = pairedPosterMsgId || msg.id; // sempre tenta a miniatura do proprio video
 
   const needsRemuxContainer =
-    /\.(mkv|avi|flv|wmv|ts|mpg|mpeg)$/i.test(fileName) ||
+    /\.(mkv|avi|flv|wmv|ts|m2ts|mts|mpg|mpeg|ogv|3gp|3gpp|asf|divx|vob|rm|rmvb|f4v)$/i.test(fileName) ||
     mime.includes('matroska') ||
     mime.includes('msvideo') ||
     mime.includes('x-flv') ||
@@ -803,7 +803,7 @@ export async function listFollowedChannels(
     return finish(cached.items);
   }
 
-  const dialogs = await entry.client.getDialogs({ limit: 250 });
+  const dialogs = await entry.client.getDialogs({ limit: 1000 });
   const channels: ChannelItem[] = [];
 
   for (const dialog of dialogs) {
@@ -1043,7 +1043,7 @@ export async function getChannelVideos(
     // Pagina do canal: se as mensagens recentes forem so texto/foto/aviso,
     // continua para tras ate achar videos (antes parava na primeira pagina
     // e o canal parecia vazio). Home (fast) nao espera essa varredura.
-    const maxScannedMessages = fast ? firstPageMessages : Math.max(firstPageMessages, 1500);
+    const maxScannedMessages = fast ? firstPageMessages : Math.max(firstPageMessages, 10000);
     const msgList: Api.Message[] = [];
     const items: VideoItem[] = [];
     const seenMessageIds = new Set<number>();
@@ -1140,12 +1140,12 @@ export async function searchTelegramVideos(
   const channels = channelId
     ? (await listFollowedChannels(uid, mediaToken, { channels: true, groups: true, saved: true }))
         .filter((c) => c.id === channelId)
-    : (await listFollowedChannels(uid, mediaToken, rawSources)).slice(0, 14);
+    : await listFollowedChannels(uid, mediaToken, rawSources);
 
   if (!channels.length) return [];
 
   const results: VideoItem[] = [];
-  const concurrency = 6;
+  const concurrency = 10;
 
   for (let i = 0; i < channels.length; i += concurrency) {
     const slice = channels.slice(i, i + concurrency);
@@ -1158,7 +1158,7 @@ export async function searchTelegramVideos(
           // mensagem com link do Drive tambem entra.
           const msgList: Api.Message[] = [];
           let searchOffset: number | undefined;
-          for (let page = 0; page < (channelId ? 5 : queryText ? 3 : 1); page++) {
+          for (let page = 0; page < (channelId ? 20 : queryText ? 10 : 1); page++) {
             const page = await fetchChannelMessages(entry, ch.id, searchOffset || 0, 100, queryText || '');
             entity = page.entity;
             const batch = page.messages;
@@ -1253,13 +1253,13 @@ async function fetchTelegramVideoLocation(
   return entry;
 }
 
-const CHUNK_TIMEOUT_MS = 15000;
+const CHUNK_TIMEOUT_MS = 30000;
 // Janela grande por requisicao: antes 1 MB forcava dezenas de idas e
 // voltas (cada uma reabria o download no Telegram) e o video travava
 // carregando mesmo sendo curto.
-const DEFAULT_STREAM_WINDOW_BYTES = 8 * 1024 * 1024;
+const DEFAULT_STREAM_WINDOW_BYTES = 32 * 1024 * 1024;
 const PART_BYTES = 512 * 1024; // maximo do upload.getFile
-const PARALLEL_PARTS = 4; // partes baixadas ao mesmo tempo, escritas em ordem
+const PARALLEL_PARTS = 8; // partes baixadas ao mesmo tempo, escritas em ordem
 const HEAD_CACHE_PARTS = 4; // inicio do video (2 MB) guardado em memoria
 const HEAD_CACHE_MAX_VIDEOS = 24;
 const headPartCache = new Map<string, Map<number, Buffer>>();
@@ -1487,8 +1487,8 @@ async function probeInternalMedia(key: string, internalUrl: string): Promise<Pro
   try {
     const { stdout } = await execFileAsync(
       'ffprobe',
-      ['-v', 'quiet', '-analyzeduration', '500000', '-probesize', '500000', '-print_format', 'json', '-show_streams', internalUrl],
-      { timeout: 10000, maxBuffer: 512 * 1024 }
+      ['-v', 'quiet', '-analyzeduration', '2000000', '-probesize', '2000000', '-print_format', 'json', '-show_streams', internalUrl],
+      { timeout: 30000, maxBuffer: 2 * 1024 * 1024 }
     );
     const parsed = JSON.parse(stdout) as {
       streams?: Array<{ codec_type?: string; codec_name?: string; pix_fmt?: string }>;
@@ -1537,9 +1537,9 @@ export async function transcodeTelegramVideo(
     '-loglevel',
     'error',
     '-analyzeduration',
-    '500000',
+    '2000000',
     '-probesize',
-    '500000',
+    '2000000',
     '-seekable',
     '1',
     ...(startSec > 0 ? ['-ss', startSec.toFixed(2)] : []),
@@ -1555,11 +1555,11 @@ export async function transcodeTelegramVideo(
           '-c:v',
           'libx264',
           '-preset',
-          'ultrafast',
+          'veryfast',
           '-tune',
           'zerolatency',
           '-crf',
-          '23',
+          '18',
           '-pix_fmt',
           'yuv420p',
           '-profile:v',
@@ -1571,7 +1571,7 @@ export async function transcodeTelegramVideo(
       ? ['-an']
       : canCopyAudio
         ? ['-c:a', 'copy']
-        : ['-c:a', 'aac', '-ac', '2', '-b:a', '160k']),
+        : ['-c:a', 'aac', '-ac', '2', '-b:a', '192k']),
     '-avoid_negative_ts',
     'make_zero',
     '-movflags',
