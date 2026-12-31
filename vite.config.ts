@@ -11,7 +11,8 @@ export default defineConfig(() => {
       react(),
       tailwindcss(),
       VitePWA({
-        registerType: 'autoUpdate', // sem reload automatico: atualiza na proxima abertura
+        registerType: 'autoUpdate',
+        injectRegister: false, // registro proprio em src/lib/pwaUpdate.ts: forca update + reload
         includeAssets: [
           'apple-touch-icon.png',
           'favicon-32x32.png',
@@ -55,6 +56,7 @@ export default defineConfig(() => {
         workbox: {
           skipWaiting: true,
           clientsClaim: true,
+          cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,webp,jpg,woff,woff2}'],
           // Imagens pesadas nao usadas na abertura e copias duplicadas nao
