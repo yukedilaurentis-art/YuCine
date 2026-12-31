@@ -171,6 +171,32 @@ export interface SeriesOverride {
   updatedAt?: number;
 }
 
+// Intenção escolhida ao adicionar um site:
+// - internal (Fonte interna): o servidor lê os vídeos reais, o catálogo
+//   carrega no YuCine e o play é no player do YuCine. Se não carregar,
+//   continua interna procurando de novo; NUNCA vira navegador sozinha.
+// - external (Fonte de fora): sempre navegador (navegador interno do
+//   YuCine quando o site permite frame; fora quando ele bloqueia).
+//   O servidor não varre nem extrai nada dela.
+// O navegador interno só existe para Fonte de fora escolhida e para os
+// sites oficiais gratuitos (que também são Fonte de fora).
+export type SourceOpenMode = 'internal' | 'external';
+
+// Site oficial gratuito sem API/embed público de catálogo: abre como
+// Fonte de fora, sem fingir catálogo/busca internos. mode 'iframe' =
+// navegador interno (sem bloqueio de frame na checagem); 'external' =
+// frame bloqueado (X-Frame-Options/CSP), abre no navegador de fora.
+export interface OfficialFreeSiteSource {
+  id: string;
+  title: string;
+  url: string;
+  host: string;
+  aliases: string[];
+  mode: 'iframe' | 'external';
+  note: string;
+  subtitle: string;
+}
+
 // Fonte adicionada pela pessoa colando a URL de um site. Os itens já
 // vêm lidos pelo servidor e só servem para liberar o Assistir dentro do
 // card do catálogo; não viram resultado de busca nem fileira da Home.
@@ -192,6 +218,11 @@ export interface WebSource {
   // Um PDF importado é uma fonte só: todos os links/vídeos dele ficam
   // dentro desta fonte, nunca cada link vira uma fonte diferente.
   sourceKind?: 'website' | 'pdf' | 'pdf-file' | 'youtube';
+  // Intenção escolhida (ver SourceOpenMode). Ausente = internal, que é
+  // o comportamento de toda fonte antiga. Fonte external também leva
+  // id com prefixo web_ext_ para a intenção sobreviver à normalização
+  // e à sincronização, que não guardam este campo.
+  openMode?: SourceOpenMode;
   pdfLinkCount?: number;
   items: VideoItem[];
   // Índice leve de todos os links Drive encontrados no site. Só URL,
