@@ -48,6 +48,7 @@ import {
   requestTelegramCode,
   requestTelegramDisconnect,
   findWebSourceItems,
+  importPdfSource,
   indexWebSources,
   scanWebSource,
   searchTelegramApi,
@@ -129,7 +130,7 @@ function mergeWebSourceLists(...lists: WebSource[][]): WebSource[] {
   const byId = new Map<string, WebSource>();
   for (const list of lists) {
     for (const source of normalizeWebSources(list)) {
-      const mergeKey = (() => { try { const u=new URL(source.url); return `${u.hostname}${u.pathname.replace(/\/$/,'')}`; } catch { return source.id; } })();
+      const mergeKey = (() => { try { const u=new URL(source.url); return source.sourceKind?.startsWith('pdf') || /\.pdf$/i.test(u.pathname) ? `pdf:${u.hostname}${u.pathname}${u.search}` : `${u.hostname}${u.pathname.replace(/\/$/,'')}`; } catch { return source.id; } })();
       const previous = byId.get(mergeKey);
       if (!previous) { byId.set(mergeKey, source); continue; }
       const driveByKey = new Map((previous.driveIndex || []).map((e) => [`${e.kind}:${e.id}`, e]));
@@ -142,7 +143,8 @@ function mergeWebSourceLists(...lists: WebSource[][]): WebSource[] {
         items: [...itemsByKey.values()],
         driveIndex,
         driveLinkCount: driveIndex.length,
-        linkCount: driveIndex.length + [...itemsByKey.values()].filter((item) => item.source === 'website').length,
+        linkCount: Math.max(previous.linkCount || 0, source.linkCount || 0, driveIndex.length + [...itemsByKey.values()].filter((item) => item.source === 'website').length),
+        pdfLinkCount: Math.max(previous.pdfLinkCount || 0, source.pdfLinkCount || 0) || undefined,
         driveIndexComplete: Boolean(previous.driveIndexComplete || source.driveIndexComplete),
         driveIndexUpdatedAt: Math.max(previous.driveIndexUpdatedAt || 0, source.driveIndexUpdatedAt || 0),
       });
@@ -916,7 +918,7 @@ function YuCineApp() {
     let ok = false;
     try {
       // Site: reler rapido em paralelo, mesclando sem apagar o achado.
-      const scans = await Promise.allSettled(sources.map((source) => scanWebSource(source.url)));
+      const scans = await Promise.allSettled(sources.map((source) => source.sourceKind === 'pdf-file' ? Promise.resolve({ ok: false as const, error: '' }) : scanWebSource(source.url)));
       let next = webSourcesRef.current.map((source, i) => {
         const res = scans[i];
         if (res.status !== 'fulfilled' || !res.value.ok) return source;
@@ -2058,8 +2060,33 @@ function YuCineApp() {
     return { ok: true };
   };
 
+  const handleImportPdf = async (
+    input: { file?: File; url?: string },
+    onProgress?: (text: string) => void,
+  ) => {
+    await ensureSourceAuth();
+    const cleanInput = input.url
+      ? { url: /^https?:\/\//i.test(input.url.trim()) ? input.url.trim() : `https://${input.url.trim()}` }
+      : input;
+    const res = await importPdfSource(cleanInput, onProgress).catch(() => null);
+    if (!res?.ok) return { ok: false, error: res?.error || 'Não consegui ler esse PDF agora.' };
+    const source = normalizeWebSources([res.source])[0];
+    if (!source) return { ok: false, error: 'Não consegui ler esse PDF agora.' };
+    // Um PDF = uma fonte só: reimportar o mesmo PDF atualiza a mesma
+    // fonte, com todos os links/vídeos dentro dela.
+    const next = mergeWebSourceLists(prefs.webSources || [], [source]);
+    await handleUpdatePrefs({ webSources: next });
+    webSourcesRef.current = next;
+    void refreshAllSources(true);
+    return { ok: true, stats: res.stats, title: source.title };
+  };
+
   const handleRefreshWebSource = async (source: WebSource) => {
     await ensureSourceAuth();
+    if (source.sourceKind === 'pdf-file') {
+      await refreshAllSources(true);
+      return { ok: true };
+    }
     const res = await scanWebSource(source.url).catch(() => null);
     if (!res?.ok) return { ok: true };
     const fresh = normalizeWebSources([{
@@ -2460,6 +2487,7 @@ function YuCineApp() {
           sourcesUpdatedAt={sourcesUpdatedAt}
           sourcesRefreshError={sourcesRefreshError}
           onAddWebSource={handleAddWebSource}
+          onImportPdf={handleImportPdf}
           onRemoveWebSource={handleRemoveWebSource}
           onRefreshWebSource={handleRefreshWebSource}
           onOpenChannel={(channel) => {
