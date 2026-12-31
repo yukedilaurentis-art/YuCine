@@ -130,7 +130,7 @@ function mergeWebSourceLists(...lists: WebSource[][]): WebSource[] {
       if (!previous || source.updatedAt >= previous.updatedAt) byId.set(source.id, source);
     }
   }
-  return [...byId.values()].slice(0, 20);
+  return [...byId.values()].slice(0, 100);
 }
 
 const SERIES_OVERRIDES_STORAGE_KEY = 'yucine-series-overrides';
@@ -410,8 +410,7 @@ function YuCineApp() {
       setTgChannels(channels);
       if (replace) setHomeTgVideos([]);
       const targets = channels
-        .filter((c) => (c.source === 'telegram' || !c.source) && !hiddenIdsRef.current.has(c.id))
-        .slice(0, 14);
+        .filter((c) => (c.source === 'telegram' || !c.source) && !hiddenIdsRef.current.has(c.id));
       // Progressivo: 4 canais por vez, cada resposta ja entra na tela.
       // fast=1: Drive vem do cache do servidor; varredura nova roda em
       // segundo plano e entra na proxima atualizacao, sem travar a home.
@@ -1026,11 +1025,11 @@ function YuCineApp() {
           setCatalogSearchingSource(true);
           try {
             const baseTerms = catalogSearchTerms(linked, overrides);
-            const translated = await Promise.all(baseTerms.slice(0, 2).flatMap((term) => [
+            const translated = await Promise.all(baseTerms.slice(0, 5).flatMap((term) => [
               fetch(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(term)}&langpair=en|pt-BR`).then((r) => r.json()).then((d) => d?.responseData?.translatedText || '').catch(() => ''),
               fetch(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(term)}&langpair=pt-BR|en`).then((r) => r.json()).then((d) => d?.responseData?.translatedText || '').catch(() => ''),
             ]));
-            const terms = [...new Set([...baseTerms, ...translated.filter(Boolean)])].slice(0, 8);
+            const terms = [...new Set([...baseTerms, ...translated.filter(Boolean)])].slice(0, 16);
             const overrideChannels = overrideChannelsForCatalog(linked, overrides)
               .filter((entry) => !hiddenIdsRef.current.has(entry.channelId));
             const [searched, channelItems, webFound] = await Promise.all([
@@ -1075,10 +1074,10 @@ function YuCineApp() {
             }
             const found = groupDuplicateVideos(
               [...searched.flat(), ...channelItems.flat(), ...webFound]
-                .filter(longEnough)
                 .filter((v) => !hiddenIdsRef.current.has(v.channelId))
                 .filter((v) => (v.source !== 'telegram' && v.source !== 'drive')
-                  || sourceKindEnabled(kindOfItem(v), telegramSourcesRef.current))
+                  || sourceKindEnabled(kindOfItem(v), telegramSourcesRef.current)),
+              true
             );
             const source = findSourceForCatalog(linked, found, overrides) || found.find((item) => item.source === 'website') || local;
             setCatalogSource(source);
