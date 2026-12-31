@@ -179,7 +179,8 @@ export async function logoutUser(): Promise<void> {
 }
 
 export const DEFAULT_PREFERENCES: UserPreferences = {
-  theme: 'oled-blue',
+  theme: 'oled-pro',
+  accentColor: 'purple',
   autoNextEpisode: true,
   defaultSpeed: 1,
   defaultQuality: 'Auto',
@@ -194,7 +195,10 @@ export async function loadOrCreateProfile(user: User): Promise<UserPreferences> 
     if (snap.exists()) {
       const d = snap.data();
       return {
-        theme: (['oled-blue', 'black', 'light'].includes(d.theme) ? d.theme : 'oled-blue') as ThemeMode,
+        theme: (d.theme === 'light' ? 'light' : 'oled-pro') as ThemeMode,
+        accentColor: (['purple', 'pink', 'blue', 'orange', 'green', 'red'].includes(d.accentColor)
+          ? d.accentColor
+          : (() => { try { const s = localStorage.getItem('yucine-accent'); return ['purple','pink','blue','orange','green','red'].includes(s || '') ? s : 'purple'; } catch { return 'purple'; } })()) as UserPreferences['accentColor'],
         autoNextEpisode: Boolean(d.autoNextEpisode ?? true),
         defaultSpeed: clamp(Number(d.defaultSpeed || 1), 0.5, 2.5),
         defaultQuality: String(d.defaultQuality || 'Auto').slice(0, 20),
@@ -209,6 +213,7 @@ export async function loadOrCreateProfile(user: User): Promise<UserPreferences> 
       displayName,
       photoUrl,
       theme: DEFAULT_PREFERENCES.theme,
+      accentColor: DEFAULT_PREFERENCES.accentColor,
       autoNextEpisode: DEFAULT_PREFERENCES.autoNextEpisode,
       defaultSpeed: DEFAULT_PREFERENCES.defaultSpeed,
       defaultQuality: DEFAULT_PREFERENCES.defaultQuality,
@@ -227,8 +232,11 @@ export async function saveUserPreferences(uid: string, patch: Partial<UserPrefer
   try {
     const ref = doc(db, 'users', uid);
     const updatePayload: Record<string, unknown> = { updatedAt: serverTimestamp() };
-    if (patch.theme && ['oled-blue', 'black', 'light'].includes(patch.theme)) {
+    if (patch.theme && ['oled-pro', 'light'].includes(patch.theme)) {
       updatePayload.theme = patch.theme;
+    }
+    if (patch.accentColor && ['purple', 'pink', 'blue', 'orange', 'green', 'red'].includes(patch.accentColor)) {
+      updatePayload.accentColor = patch.accentColor;
     }
     if (typeof patch.autoNextEpisode === 'boolean') {
       updatePayload.autoNextEpisode = patch.autoNextEpisode;
@@ -287,6 +295,7 @@ export async function updateUserProfileInfo(
         displayName: cleanName,
         photoUrl: cleanPhoto,
         theme: DEFAULT_PREFERENCES.theme,
+      accentColor: DEFAULT_PREFERENCES.accentColor,
         autoNextEpisode: DEFAULT_PREFERENCES.autoNextEpisode,
         defaultSpeed: DEFAULT_PREFERENCES.defaultSpeed,
         defaultQuality: DEFAULT_PREFERENCES.defaultQuality,
