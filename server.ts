@@ -149,7 +149,7 @@ async function bootstrap() {
       return;
     }
     const offsetId = Math.max(0, Number.parseInt(String(req.query.offsetId || '0'), 10) || 0);
-    const limit = Math.min(40, Math.max(1, Number.parseInt(String(req.query.limit || '24'), 10) || 24));
+    const limit = Math.min(200, Math.max(1, Number.parseInt(String(req.query.limit || '24'), 10) || 24));
     const mediaToken = issueMediaToken(uid);
     const data = await getChannelVideos(uid, channelId, mediaToken, offsetId, limit, req.query.fast === '1');
     res.json(data);
@@ -167,7 +167,7 @@ async function bootstrap() {
     const sources = normalizeTelegramSources(
       typeof req.query.sources === 'string' ? req.query.sources : undefined
     );
-    const items = await searchTelegramVideos(uid, q, mediaToken, channelId, channelId ? 24 : 10, sources);
+    const items = await searchTelegramVideos(uid, q, mediaToken, channelId, channelId ? 300 : 60, sources);
     res.json({ items });
   });
 
