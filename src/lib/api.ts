@@ -314,7 +314,32 @@ export async function fetchPublicCatalog(
 // Adianta o comeco do video: busca o primeiro trecho (aquece o cache do
 // servidor e a conexao) para tocar quase na hora ao abrir o card.
 const prefetchedStarts = new Set<string>();
+const prefetchControllers = new Map<string, AbortController>();
 let prefetchInFlight = 0;
+
+// Play começou: pré-aquecimento do mesmo vídeo para na hora, senão ele
+// disputa banda com o próprio player e o primeiro frame demora mais.
+export function cancelPrefetchVideoStart(streamUrl?: string) {
+  if (!streamUrl) {
+    for (const controller of prefetchControllers.values()) controller.abort();
+    prefetchControllers.clear();
+    return;
+  }
+  const directUrl = streamUrl
+    .replace('/api/telegram/transcode/', '/api/telegram/stream/')
+    .replace('/api/web-source/transcode', '/api/web-source/stream');
+  let wanted = directUrl.split('?')[0];
+  try {
+    const inner = new URL(directUrl, 'https://yucine.invalid').searchParams.get('url');
+    if (inner) wanted = inner;
+  } catch { /* caminho já identifica */ }
+  for (const [key, controller] of prefetchControllers) {
+    if (key === wanted) {
+      controller.abort();
+      prefetchControllers.delete(key);
+    }
+  }
+}
 export function prefetchVideoStart(streamUrl?: string) {
   if (!streamUrl) return;
   // MKV/transcode também pré-aquece: busca o começo pelo stream direto
@@ -326,7 +351,13 @@ export function prefetchVideoStart(streamUrl?: string) {
   streamUrl = directUrl;
   const token = getCachedMediaToken();
   const url = withFreshMediaToken(streamUrl, token);
-  const dedupeKey = url.split('?')[0];
+  // Endpoint de site é o mesmo caminho para todo vídeo: a identidade é
+  // a URL interna, senão só o primeiro vídeo da sessão pré-aquecia.
+  let dedupeKey = url.split('?')[0];
+  try {
+    const inner = new URL(url, 'https://yucine.invalid').searchParams.get('url');
+    if (inner) dedupeKey = inner;
+  } catch { /* caminho já identifica */ }
   if (prefetchedStarts.has(dedupeKey) || prefetchInFlight >= 2) return;
   prefetchedStarts.add(dedupeKey);
   if (prefetchedStarts.size > 60) {
@@ -334,12 +365,19 @@ export function prefetchVideoStart(streamUrl?: string) {
     if (oldest) prefetchedStarts.delete(oldest);
   }
   prefetchInFlight += 1;
-  fetch(url, { headers: { Range: 'bytes=0-2097151' } })
+  const controller = new AbortController();
+  prefetchControllers.set(dedupeKey, controller);
+  // 768 KB enche o cache de cabeça do servidor sem baixar 2 MB que o
+  // navegador descarta e que competia com o play logo em seguida.
+  fetch(url, { headers: { Range: 'bytes=0-786431' }, signal: controller.signal })
     .then(async (res) => {
       try { await res.arrayBuffer(); } catch { /* so aquecimento */ }
     })
     .catch(() => undefined)
-    .finally(() => { prefetchInFlight -= 1; });
+    .finally(() => {
+      prefetchInFlight -= 1;
+      if (prefetchControllers.get(dedupeKey) === controller) prefetchControllers.delete(dedupeKey);
+    });
 }
 
 // Avisa o servidor que o player está ativo: indexação/materialização de
