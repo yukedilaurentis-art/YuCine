@@ -266,7 +266,7 @@ export const SeriesScreen: React.FC<SeriesScreenProps> = ({ series, history, onB
                   className="flex min-w-0 flex-1 items-center gap-3.5 py-3 pr-8 text-left hover:opacity-85 transition"
                 >
                   <span className="relative h-[72px] w-[54px] shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
-                    <VideoPoster src={series.posterIsCustom ? series.posterUrl : episode.posterUrl || series.posterUrl} title={episode.title} aspect="video" className="h-full w-full" />
+                    <VideoPoster src={series.posterIsCustom ? series.posterUrl : episode.posterUrl || series.posterUrl} title={episode.title} year={series.year} customPoster={Boolean(series.posterIsCustom || episode.posterIsCustom)} webPosterTitle={series.posterSearchTitle || series.seriesTitle || series.title} aspect="video" className="h-full w-full" />
                     {progress?.completed && (
                       <span className="absolute inset-0 flex items-center justify-center bg-black/45 text-white">
                         <Check className="h-5 w-5" />
