@@ -5,6 +5,7 @@ import type {
   HiddenChannel,
   TelegramSourceKind,
   TelegramSourcePrefs,
+  SeriesOverride,
   TelegramStatus,
   ThemeMode,
   AccentColor,
@@ -42,7 +43,7 @@ import {
   submitTelegramSignIn,
   withFreshMediaToken,
 } from './lib/api';
-import { canonicalSeriesKey, canonicalSeriesTitle, groupDuplicateVideos, normalizeMediaKey } from './lib/dedupe';
+import { canonicalSeriesKey, canonicalSeriesTitle, getSeriesOverride, groupDuplicateVideos, normalizeMediaKey, setSeriesOverrides } from './lib/dedupe';
 import {
   DEFAULT_PREFERENCES,
   addFavoriteToCloud,
@@ -63,6 +64,7 @@ import {
   loadUserProfileInfo,
   loadRatingsFromCloud,
   logoutUser,
+  normalizeSeriesOverrides,
   normalizeTelegramSourcePrefs,
   removeFavoriteFromCloud,
   removeProgressFromCloud,
@@ -97,6 +99,15 @@ function getInitialTelegramSources(): TelegramSourcePrefs {
 
 function saveTelegramSourcesLocal(sources: TelegramSourcePrefs) {
   try { localStorage.setItem(TELEGRAM_SOURCES_STORAGE_KEY, JSON.stringify(sources)); } catch { /* ignore */ }
+}
+
+const SERIES_OVERRIDES_STORAGE_KEY = 'yucine-series-overrides';
+function getInitialSeriesOverrides(): SeriesOverride[] {
+  try { return normalizeSeriesOverrides(JSON.parse(localStorage.getItem(SERIES_OVERRIDES_STORAGE_KEY) || '[]')); }
+  catch { return []; }
+}
+function saveSeriesOverridesLocal(list: SeriesOverride[]) {
+  try { localStorage.setItem(SERIES_OVERRIDES_STORAGE_KEY, JSON.stringify(list)); } catch { /* ignore */ }
 }
 
 function kindOfItem(v: { channelId: string; telegramKind?: TelegramSourceKind }): TelegramSourceKind {
@@ -198,7 +209,7 @@ function YuCineApp() {
     }
   });
 
-  const [prefs, setPrefs] = useState<UserPreferences>({ ...DEFAULT_PREFERENCES, hiddenChannels: getInitialHidden(), telegramSources: getInitialTelegramSources(), theme: getInitialTheme(), accentColor: getInitialAccent() });
+  const [prefs, setPrefs] = useState<UserPreferences>({ ...DEFAULT_PREFERENCES, hiddenChannels: getInitialHidden(), telegramSources: getInitialTelegramSources(), seriesOverrides: getInitialSeriesOverrides(), theme: getInitialTheme(), accentColor: getInitialAccent() });
   const hiddenIdsRef = useRef<Set<string>>(new Set(getInitialHidden().map((c) => c.id)));
   const telegramSourcesRef = useRef<TelegramSourcePrefs>(getInitialTelegramSources());
   const hydratedUidRef = useRef<string>('');
@@ -241,6 +252,11 @@ function YuCineApp() {
   const [playerStartAt, setPlayerStartAt] = useState(0);
   const [playerExpanded, setPlayerExpanded] = useState(false);
   const [openSeries, setOpenSeries] = useState<VideoItem | null>(null);
+
+  useEffect(() => {
+    setSeriesOverrides(prefs.seriesOverrides || []);
+    saveSeriesOverridesLocal(prefs.seriesOverrides || []);
+  }, [prefs.seriesOverrides]);
 
   useEffect(() => {
     hiddenIdsRef.current = new Set((prefs.hiddenChannels || []).map((c) => c.id));
@@ -422,9 +438,15 @@ function YuCineApp() {
       void saveUserPreferences(user.uid, { telegramSources: accountSources }).catch(() => undefined);
       const mergedHidden = [...(profilePrefs.hiddenChannels || [])];
       for (const c of getInitialHidden()) if (!mergedHidden.some((h) => h.id === c.id)) mergedHidden.push(c);
-      setPrefs({ ...profilePrefs, hiddenChannels: mergedHidden });
+      const mergedOverrides = [...(profilePrefs.seriesOverrides || [])];
+      for (const o of getInitialSeriesOverrides()) if (!mergedOverrides.some((x) => x.id === o.id)) mergedOverrides.push(o);
+      setSeriesOverrides(mergedOverrides);
+      setPrefs({ ...profilePrefs, hiddenChannels: mergedHidden, seriesOverrides: mergedOverrides });
       if (mergedHidden.length !== (profilePrefs.hiddenChannels || []).length) {
         void saveUserPreferences(user.uid, { hiddenChannels: mergedHidden }).catch(() => undefined);
+      }
+      if (mergedOverrides.length !== (profilePrefs.seriesOverrides || []).length) {
+        void saveUserPreferences(user.uid, { seriesOverrides: mergedOverrides }).catch(() => undefined);
       }
       setFavorites(favs);
       setLists(userLists);
@@ -473,7 +495,7 @@ function YuCineApp() {
     // Telegram primeiro (com capa na frente), outras fontes depois.
     // Nenhum video do Telegram e excluido, so muda a ordem da home.
     return groupDuplicateVideos(stripHidden([...homeTgVideos, ...homePublicVideos].filter(longEnough)));
-  }, [homeTgVideos, homePublicVideos, stripHidden]);
+  }, [homeTgVideos, homePublicVideos, stripHidden, prefs.seriesOverrides]);
 
   const completedKeys = useMemo(() => new Set(history.filter((h) => h.completed).map((h) => h.videoKey)), [history]);
 
@@ -562,13 +584,14 @@ function YuCineApp() {
         return (a.episodeNumber || 0) - (b.episodeNumber || 0);
       });
 
-      const title = canonicalSeriesTitle(sorted[0]);
-      const posterUrl = sorted.find((it) => it.posterUrl)?.posterUrl || '';
+      const override = getSeriesOverride(seriesKey);
+      const title = override?.title?.trim() || canonicalSeriesTitle(sorted[0]);
+      const posterUrl = override?.posterUrl || sorted.find((it) => it.posterUrl)?.posterUrl || '';
       const audioType = sorted.find((it) => it.audioType)?.audioType;
-      groups.push({ seriesKey, title, posterUrl, audioType, episodes: sorted });
+      groups.push({ seriesKey, title, posterUrl, posterIsCustom: Boolean(override?.posterUrl), audioType, episodes: sorted });
     }
     return groups.sort((a, b) => Number(Boolean(b.posterUrl)) - Number(Boolean(a.posterUrl)) || b.episodes.length - a.episodes.length);
-  }, [homeTgVideos, hiddenIds, telegramSources]);
+  }, [homeTgVideos, hiddenIds, telegramSources, prefs.seriesOverrides]);
 
   // Sugestoes da tela de pesquisa vazia: Filmes e Series aleatorios dos
   // canais nao ocultos (homeCombined ja vem sem canal oculto).
@@ -860,6 +883,33 @@ function YuCineApp() {
     void handleUpdatePrefs({ hiddenChannels: next });
   };
 
+  const handleSaveSeriesOverride = async (series: VideoItem, override: { title?: string; posterUrl?: string }) => {
+    const id = series.seriesKey || canonicalSeriesKey(series);
+    if (!id) return;
+    const entry: SeriesOverride = {
+      id,
+      ...(override.title?.trim() ? { title: override.title.trim().slice(0, 90) } : {}),
+      ...(override.posterUrl ? { posterUrl: override.posterUrl } : {}),
+    };
+    const next = [...(prefs.seriesOverrides || []).filter((o) => o.id !== id), entry].slice(-60);
+    setSeriesOverrides(next);
+    await handleUpdatePrefs({ seriesOverrides: next });
+    if (featuredRef.current && (featuredRef.current.seriesKey === id || canonicalSeriesKey(featuredRef.current) === id)) {
+      featuredRef.current = { ...featuredRef.current, title: entry.title || featuredRef.current.title, seriesTitle: entry.title || featuredRef.current.seriesTitle, posterUrl: entry.posterUrl || featuredRef.current.posterUrl, posterIsCustom: Boolean(entry.posterUrl) };
+    }
+    setOpenSeries((prev) => prev ? {
+      ...prev,
+      title: entry.title || prev.title,
+      seriesTitle: entry.title || prev.seriesTitle,
+      posterUrl: entry.posterUrl || prev.posterUrl,
+      posterIsCustom: Boolean(entry.posterUrl),
+    } : prev);
+    // Resultados ja na tela reagrupam com nome/capa novos.
+    setSearchResults((prev) => prev.length
+      ? groupDuplicateVideos(prev.flatMap((v) => v.episodes?.length ? v.episodes : [v]))
+      : prev);
+  };
+
   const handleUpdatePrefs = async (patch: Partial<UserPreferences>) => {
     const nextSources = patch.telegramSources
       ? normalizeTelegramSourcePrefs(patch.telegramSources)
@@ -871,6 +921,7 @@ function YuCineApp() {
       if (patch.accentColor) localStorage.setItem(ACCENT_STORAGE_KEY, patch.accentColor);
       if (patch.hiddenChannels) saveHiddenLocal(patch.hiddenChannels);
       if (nextSources) saveTelegramSourcesLocal(nextSources);
+      if (patch.seriesOverrides) { setSeriesOverrides(patch.seriesOverrides); saveSeriesOverridesLocal(patch.seriesOverrides); }
     } catch { /* ignore */ }
     if (user) {
       await saveUserPreferences(user.uid, patch).catch(() => undefined);
@@ -1036,6 +1087,7 @@ function YuCineApp() {
           onSelectChannel={setSelectedChannel}
           onPlay={(v, q) => void handlePlayVideo(v, q)}
           onOpenTelegramSettings={() => setSettingsOpen('telegram')}
+          seriesOverrides={prefs.seriesOverrides || []}
         />
       )}
 
@@ -1218,6 +1270,7 @@ function YuCineApp() {
           history={history}
           onBack={() => setOpenSeries(null)}
           onPlayEpisode={(episode, episodes) => void handlePlayVideo(episode, episodes)}
+          onSaveOverride={handleSaveSeriesOverride}
         />
       )}
 
