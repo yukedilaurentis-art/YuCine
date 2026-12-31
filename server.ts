@@ -153,7 +153,7 @@ async function bootstrap() {
       return;
     }
     const offsetId = Math.max(0, Number.parseInt(String(req.query.offsetId || '0'), 10) || 0);
-    const limit = Math.min(1000, Math.max(1, Number.parseInt(String(req.query.limit || '24'), 10) || 24));
+    const limit = Math.max(1, Number.parseInt(String(req.query.limit || '24'), 10) || 24);
     const mediaToken = issueMediaToken(uid);
     const data = await getChannelVideos(uid, channelId, mediaToken, offsetId, limit, req.query.fast === '1', req.query.refresh === '1');
     res.json(data);
@@ -161,7 +161,7 @@ async function bootstrap() {
 
   app.get('/api/telegram/search', requireFirebaseAuth, requireNonAnonymous, async (req: AuthedRequest, res) => {
     const uid = req.user!.uid;
-    const q = String(req.query.q || '').trim().slice(0, 300);
+    const q = String(req.query.q || '').trim();
     const channelId = req.query.channelId ? String(req.query.channelId) : undefined;
     if (channelId && !TELEGRAM_PEER_ID_RE.test(channelId)) {
       res.status(400).json({ error: 'Canal inválido.' });
@@ -171,7 +171,7 @@ async function bootstrap() {
     const sources = normalizeTelegramSources(
       typeof req.query.sources === 'string' ? req.query.sources : undefined
     );
-    const items = await searchTelegramVideos(uid, q, mediaToken, channelId, channelId ? 1000 : 300, sources, req.query.refresh === '1');
+    const items = await searchTelegramVideos(uid, q, mediaToken, channelId, Number.POSITIVE_INFINITY, sources, req.query.refresh === '1');
     res.json({ items });
   });
 
