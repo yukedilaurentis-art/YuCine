@@ -37,6 +37,7 @@ import firebaseConfig from '../../firebase-applet-config.json';
 import { DEFAULT_TELEGRAM_SOURCES } from '../../shared/types';
 import { episodeDisplayTitle } from '../../shared/displayTitle';
 import { cleanPtOverview, officialPtTitle } from '../../shared/ptTitles';
+import { isRealSourceWork } from '../../shared/workFilter';
 import type {
   TelegramSourcePrefs,
   ThemeMode,
@@ -403,15 +404,16 @@ export function normalizeWebSources(raw: unknown): WebSource[] {
       }
     }
     const now = Date.now();
+    const realItems = items.filter(isRealSourceWork);
     out.push({
       id,
       title,
       url,
       host,
-      items,
+      items: realItems,
       driveIndex,
       driveLinkCount: driveIndex.length,
-      linkCount: Math.max(driveIndex.length + items.filter((item) => item.source === 'website').length, clamp(Math.round(Number(e.linkCount || 0)), 0, 100000000)),
+      linkCount: driveIndex.length + realItems.filter((item) => item.source === 'website').length,
       driveIndexUpdatedAt: clamp(Math.round(Number(e.driveIndexUpdatedAt || now)), 0, 4102444800000),
       driveIndexComplete: e.driveIndexComplete === true,
       addedAt: clamp(Math.round(Number(e.addedAt || now)), 0, 4102444800000),
