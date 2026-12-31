@@ -89,13 +89,14 @@ export type PosterKind = 'movie' | 'series';
 function cacheKeyFor(cleanTitle: string, year?: string, kind: PosterKind = 'movie'): string {
   // Uma capa e um nome so por obra e tipo: filme e serie de mesmo nome
   // nao trocam capa entre si.
-  return `yucine-capa-auto:v8:${kind}:${cleanTitle.toLowerCase()}|${year || ''}`;
+  return `yucine-capa-auto:v9:${kind}:${cleanTitle.toLowerCase()}|${year || ''}`;
 }
 
 function readCachedArt(cleanTitle: string, year?: string, kind: PosterKind = 'movie'): WebArt | null {
   try {
-    const raw = localStorage.getItem(cacheKeyFor(cleanTitle, year, kind))
-      || localStorage.getItem(`yucine-capa-auto:v7:${cleanTitle.toLowerCase()}|${year || ''}`);
+    // v9: capas antigas podiam ser de outra obra (primeira que chegava).
+    // Não reaproveita cache anterior; só capa estrita entra aqui.
+    const raw = localStorage.getItem(cacheKeyFor(cleanTitle, year, kind));
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<WebArt>;
       if (parsed && (parsed.poster || parsed.name)) {
@@ -133,45 +134,107 @@ function stripSeasonSuffix(name: string): string {
     .trim();
 }
 
-// iTunes: filme e temporada de serie na mesma pesquisa, primeira capa,
-// com o nome certinho e o ano da mesma obra.
-async function searchItunes(term: string, kind: PosterKind): Promise<WebArt> {
-  // Palavra-chave do tipo na pesquisa e entidade so daquele tipo: o link
-  // que volta e capa de filme (movie) ou de temporada de serie (tvSeason).
+function normalizedTitleWords(title: string): string[] {
+  return cleanPosterSearchTitle(stripSeasonSuffix(title || ''))
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
+
+// Correspondência estrita da capa oficial: título igual (ou quase, com
+// subtítulo curto), ano compatível e tipo certo. Nome parecido de outra
+// obra não passa: melhor fundo degradê com o título do que capa errada.
+export function posterTitleMatchScore(
+  searchedTitle: string,
+  candidateTitle: string,
+  searchedYear = '',
+  candidateYear = '',
+  kind: PosterKind = 'movie'
+): number {
+  const searched = normalizedTitleWords(searchedTitle);
+  const candidate = normalizedTitleWords(candidateTitle);
+  if (!searched.length || !candidate.length) return 0;
+  if (searchedYear && candidateYear) {
+    const diff = Number(candidateYear) - Number(searchedYear);
+    // Filme: ano tem que bater (±1 de estreia). Série: temporada nova
+    // pode ser de ano depois, mas nunca de antes da estreia conhecida.
+    if (kind === 'movie' && Math.abs(diff) > 1) return 0;
+    if (kind === 'series' && diff < -1) return 0;
+  }
+  const searchedKey = searched.join(' ');
+  const candidateKey = candidate.join(' ');
+  if (searchedKey === candidateKey) return 100;
+  const [shorter, longer] = searched.length <= candidate.length
+    ? [searched, candidate]
+    : [candidate, searched];
+  const isPrefix = shorter.every((word, index) => longer[index] === word);
+  if (isPrefix && shorter.length >= 2 && longer.length - shorter.length <= 2) return 92;
+  const searchedSet = new Set(searched);
+  const candidateSet = new Set(candidate);
+  const common = [...searchedSet].filter((word) => candidateSet.has(word)).length;
+  const jaccard = common / new Set([...searchedSet, ...candidateSet]).size;
+  if (searched.length >= 3 && jaccard >= 0.8) return Math.round(80 + jaccard * 10);
+  return 0;
+}
+
+interface PosterCandidate extends WebArt { score: number }
+
+function bestStrictCandidate(candidates: PosterCandidate[]): WebArt {
+  const best = candidates
+    .filter((candidate) => candidate.poster && candidate.score >= 80)
+    .sort((a, b) => b.score - a.score)[0];
+  return best ? { poster: best.poster, name: best.name, year: best.year } : EMPTY_ART;
+}
+
+// iTunes: só entidade do tipo certo e só candidato com título/ano
+// batendo de verdade. Primeira capa qualquer não entra mais.
+async function searchItunes(term: string, searchedTitle: string, year: string, kind: PosterKind): Promise<PosterCandidate[]> {
   const keyword = kind === 'series' ? 'série' : 'filme';
   const entity = kind === 'series' ? 'tvSeason' : 'movie';
+  const media = kind === 'series' ? 'tvShow' : 'movie';
   const data = await fetchJson(
-    `https://itunes.apple.com/search?term=${encodeURIComponent(`${term} ${keyword}`)}&media=movie&entity=${entity}&limit=5&country=BR`
+    `https://itunes.apple.com/search?term=${encodeURIComponent(`${term} ${keyword}`)}&media=${media}&entity=${entity}&limit=10&country=BR`
   ) as { results?: Array<{ artworkUrl100?: string; trackName?: string; collectionName?: string; releaseDate?: string }> } | null;
-  const first = (data?.results || []).find((r) => r.artworkUrl100);
-  if (!first?.artworkUrl100) return EMPTY_ART;
-  return {
-    poster: first.artworkUrl100.replace('100x100', '400x400'),
-    name: stripSeasonSuffix(first.trackName || first.collectionName || ''),
-    year: yearOf(first.releaseDate),
-  };
+  return (data?.results || [])
+    .filter((r) => r.artworkUrl100)
+    .map((r) => {
+      const name = stripSeasonSuffix(kind === 'series'
+        ? (r.collectionName || r.trackName || '')
+        : (r.trackName || r.collectionName || ''));
+      const candidateYear = yearOf(r.releaseDate);
+      return {
+        poster: (r.artworkUrl100 || '').replace('100x100', '400x400'),
+        name,
+        year: candidateYear,
+        score: posterTitleMatchScore(searchedTitle, name, year, candidateYear, kind),
+      };
+    });
 }
 
-// TVmaze: primeira serie que aparecer com poster, nome e ano de estreia.
-async function searchTvMaze(term: string): Promise<WebArt> {
+// TVmaze: série com título/ano batendo, nunca a primeira qualquer.
+async function searchTvMaze(term: string, year: string): Promise<PosterCandidate[]> {
   const data = await fetchJson(`https://api.tvmaze.com/search/shows?q=${encodeURIComponent(term)}`) as
     Array<{ show?: { name?: string; premiered?: string; image?: { original?: string; medium?: string } } }> | null;
-  if (!Array.isArray(data)) return EMPTY_ART;
-  const first = data.find((entry) => entry.show?.image?.medium || entry.show?.image?.original);
-  if (!first?.show) return EMPTY_ART;
-  return {
-    poster: first.show.image?.medium || first.show.image?.original || '',
-    name: stripSeasonSuffix(first.show.name || ''),
-    year: yearOf(first.show.premiered),
-  };
+  if (!Array.isArray(data)) return [];
+  return data
+    .filter((entry) => entry.show?.image?.medium || entry.show?.image?.original)
+    .map((entry) => {
+      const name = stripSeasonSuffix(entry.show?.name || '');
+      const candidateYear = yearOf(entry.show?.premiered);
+      return {
+        poster: entry.show?.image?.medium || entry.show?.image?.original || '',
+        name,
+        year: candidateYear,
+        score: posterTitleMatchScore(term, name, year, candidateYear, 'series'),
+      };
+    });
 }
 
-// Wikipedia (pt e en): primeira pagina com imagem. Ajuda nome em portugues
-// que nao aparece nas outras fontes. Titulo da pagina vira o nome bonito,
-// sem a desambiguacao entre parenteses.
-async function searchWikipedia(term: string, lang: 'pt' | 'en', kind: PosterKind): Promise<WebArt> {
-  // Busca sempre com a palavra do tipo, para a imagem ser a capa do
-  // filme/serie e nao uma foto aleatoria com o mesmo nome.
+// Wikipedia (pt e en): página do filme/série com título batendo e ano
+// compatível no título/resumo. Foto de pessoa/lugar não vira capa.
+async function searchWikipedia(term: string, searchedTitle: string, year: string, lang: 'pt' | 'en', kind: PosterKind): Promise<PosterCandidate[]> {
   const keyword = lang === 'pt'
     ? (kind === 'series' ? 'série de televisão' : 'filme')
     : (kind === 'series' ? 'television series' : 'film');
@@ -179,24 +242,33 @@ async function searchWikipedia(term: string, lang: 'pt' | 'en', kind: PosterKind
     action: 'query',
     generator: 'search',
     gsrsearch: `${term} ${keyword}`,
-    gsrlimit: '5',
-    prop: 'pageimages',
+    gsrlimit: '6',
+    prop: 'pageimages|extracts',
     piprop: 'thumbnail',
     pithumbsize: '400',
+    exintro: '1', explaintext: '1', exchars: '300', exlimit: 'max',
     format: 'json',
     origin: '*',
   });
   const data = await fetchJson(`https://${lang}.wikipedia.org/w/api.php?${params.toString()}`) as
-    { query?: { pages?: Record<string, { index?: number; title?: string; thumbnail?: { source?: string } }> } } | null;
-  const pages = Object.values(data?.query?.pages || {})
-    .sort((a, b) => (a.index || 99) - (b.index || 99));
-  const first = pages.find((page) => page.thumbnail?.source);
-  if (!first?.thumbnail?.source) return EMPTY_ART;
-  return {
-    poster: first.thumbnail.source,
-    name: stripSeasonSuffix((first.title || '').replace(/\s*\([^)]*\)\s*$/, '')),
-    year: '',
-  };
+    { query?: { pages?: Record<string, { index?: number; title?: string; extract?: string; thumbnail?: { source?: string } }> } } | null;
+  return Object.values(data?.query?.pages || {})
+    .sort((a, b) => (a.index || 99) - (b.index || 99))
+    .filter((page) => page.title && page.thumbnail?.source)
+    .map((page) => {
+      const name = stripSeasonSuffix((page.title || '').replace(/\s*\([^)]*\)\s*$/, ''));
+      const candidateYear = yearOf(page.title) || yearOf((page.extract || '').slice(0, 240));
+      const kindWords = kind === 'series'
+        ? /s[ée]rie|telenovela|television|tv series/i
+        : /filme|film|movie|anime/i;
+      const kindOk = kindWords.test(`${page.title || ''} ${(page.extract || '').slice(0, 300)}`);
+      return {
+        poster: page.thumbnail?.source || '',
+        name,
+        year: candidateYear,
+        score: kindOk ? posterTitleMatchScore(searchedTitle, name, year, candidateYear, kind) : 0,
+      };
+    });
 }
 
 export function fetchWebArt(cleanTitle: string, year?: string, kind: PosterKind = 'movie'): Promise<WebArt> {
@@ -206,24 +278,25 @@ export function fetchWebArt(cleanTitle: string, year?: string, kind: PosterKind 
   const promise = (async (): Promise<WebArt> => {
     const cached = readCachedArt(cleanTitle, year, kind);
     if (cached) return cached;
-    // Nome com ano ajuda a achar; sem ano, so o nome. Tudo ao mesmo tempo,
-    // primeira capa que chegar e colada, e o nome/ano vem junto dela.
-    const term = year ? `${cleanTitle} ${year}` : cleanTitle;
-    // Wikipedia entra um instante depois: se a capa das outras fontes
-    // chegar nesse tempo, ela vence; senao a Wikipedia preenche.
-    const delayed = (ms: number, run: () => Promise<WebArt>) =>
-      new Promise<WebArt>((resolve) => setTimeout(() => { void run().then(resolve, () => resolve(EMPTY_ART)); }, ms));
-    const attempts = [
-      searchItunes(term, kind),
-      // TVmaze e so serie: filme nao pesquisa la.
-      ...(kind === 'series' ? [searchTvMaze(cleanTitle)] : []),
-      delayed(500, () => searchWikipedia(term, 'pt', kind)),
-      delayed(800, () => searchWikipedia(cleanTitle, 'en', kind)),
-      ...(year ? [searchItunes(cleanTitle, kind)] : []),
-    ];
-    const art = await Promise.any(
-      attempts.map((attempt) => attempt.then((a) => (a.poster ? a : Promise.reject(new Error('sem capa')))))
-    ).catch(() => EMPTY_ART);
+    const searchedYear = year || '';
+    const term = searchedYear ? `${cleanTitle} ${searchedYear}` : cleanTitle;
+    // Fontes rápidas primeiro; capa exata delas já resolve sem esperar
+    // Wikipedia. Sem correspondência estrita, Wikipedia tenta; sem
+    // confiança em nenhuma, volta vazio e a tela usa degradê/título.
+    const primary = (await Promise.allSettled([
+      searchItunes(term, cleanTitle, searchedYear, kind),
+      ...(searchedYear ? [searchItunes(cleanTitle, cleanTitle, searchedYear, kind)] : []),
+      ...(kind === 'series' ? [searchTvMaze(cleanTitle, searchedYear)] : []),
+    ])).flatMap((result) => result.status === 'fulfilled' ? result.value : []);
+    let art = bestStrictCandidate(primary);
+    if (!art.poster || Math.max(...primary.map((c) => c.score), 0) < 100) {
+      const wiki = (await Promise.allSettled([
+        searchWikipedia(term, cleanTitle, searchedYear, 'pt', kind),
+        searchWikipedia(cleanTitle, cleanTitle, searchedYear, 'en', kind),
+      ])).flatMap((result) => result.status === 'fulfilled' ? result.value : []);
+      const wikiArt = bestStrictCandidate([...primary, ...wiki]);
+      if (wikiArt.poster) art = wikiArt;
+    }
     if (art.poster) {
       try { localStorage.setItem(cacheKey, JSON.stringify(art)); } catch { /* ignore */ }
       if (art.name) {
@@ -248,16 +321,7 @@ export function getCachedWebPoster(title: string, year?: string, series = false)
   const clean = cleanPosterSearchTitle(title || '');
   if (clean.length < 2) return '';
   const art = readCachedArt(clean, year, series ? 'series' : 'movie');
-  if (art?.poster) return art.poster;
-  try {
-    // Capa achada nas versoes anteriores continua valendo.
-    const cached = localStorage.getItem(`yucine-capa-auto:v6:${clean.toLowerCase()}|${year || ''}`)
-      || localStorage.getItem(`yucine-series-poster:v5:${clean.toLowerCase()}|${year || ''}`)
-      || localStorage.getItem(`yucine-poster:v5:${clean.toLowerCase()}|${year || ''}`);
-    return cached && cached !== '-' ? cached : '';
-  } catch {
-    return '';
-  }
+  return art?.poster || '';
 }
 
 // Nome certinho e ano ja achados na pesquisa da capa (sincrono).

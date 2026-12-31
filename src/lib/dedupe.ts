@@ -1,5 +1,7 @@
 import { cleanSeriesName, normalizeSeriesKey, parseCleanMediaTitle, parseEpisodeMetadata } from '../../shared/titleParser';
 import type { SeriesOverride, VideoItem, VideoSourceOption } from '../../shared/types';
+import { cleanEpisodeLabel, episodeDisplayTitle } from '../../shared/displayTitle';
+export { episodeDisplayTitle };
 import { getCachedSeriesPoster, getCachedWebName, getCachedWebPoster, prefetchSeriesPoster, prefetchWebPoster, prettyMediaTitle } from './webPoster';
 
 // Videos conhecidos com menos de 2 minutos ficam ocultos em todo o app.
@@ -275,17 +277,8 @@ export function groupDuplicateVideos(items: VideoItem[], preserveTooShort = fals
 }
 
 export function episodeLabel(v: VideoItem): string {
-  // Nome do episodio fica como esta na legenda ("13x1", "Temporada 13 Ep 1").
-  const raw = (v.rawTitle || '').trim();
-  if (raw && raw.length <= 40 && /^(?:temporada|season|temp|t|s)?\.?\s*\d{1,3}\s*x\s*\d{1,5}$|^(?:temporada|season|series|temp|[st])\.?\s*\d{1,3}\b[\s._\-–—:|,[\](){}]*(?:episode|ep(?:is[oó]dio)?|cap(?:[ií]tulo)?|e)\.?\s*[-:#]?\s*\d{1,5}$|^[st]\s*\d{1,3}\s*(?:ep|xe|ex|e|x)\s*\d{1,5}$|^(?:episode|ep(?:is[oó]dio)?|cap(?:[ií]tulo)?|parte?)\.?\s*[-:#]?\s*\d{1,5}(?:\s*(?:da|de|of)\s*(?:temporada|season|series|temp|[st])\.?\s*\d{1,3})?$/i.test(raw)) {
-    return raw;
-  }
-  if (v.episodeNumber) {
-    const base = v.seasonNumber && v.seasonNumber > 1
-      ? `T${v.seasonNumber} · Episódio ${v.episodeNumber}`
-      : `Episódio ${v.episodeNumber}`;
-    return v.episodeTitle ? `${base} · ${v.episodeTitle}` : base;
-  }
+  // Nome bruto da fonte nunca aparece: só "Episódio N" limpo.
+  if (v.episodeNumber) return cleanEpisodeLabel(v.seasonNumber, v.episodeNumber);
   return v.title;
 }
 

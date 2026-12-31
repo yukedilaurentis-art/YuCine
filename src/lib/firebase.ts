@@ -35,6 +35,7 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { DEFAULT_TELEGRAM_SOURCES } from '../../shared/types';
+import { episodeDisplayTitle } from '../../shared/displayTitle';
 import type {
   TelegramSourcePrefs,
   ThemeMode,
@@ -46,6 +47,7 @@ import type {
   VideoItem,
   VideoSource,
   WatchProgress,
+  WebSource,
 } from '../../shared/types';
 
 const app = initializeApp(firebaseConfig);
@@ -142,6 +144,7 @@ const VALID_SOURCES = new Set<VideoSource>([
   'pexels',
   'pixabay',
   'catalog',
+  'website',
 ]);
 
 function normalizeVideoSource(raw: unknown): VideoSource {
@@ -252,6 +255,7 @@ export async function claimUsername(user: User, raw: string): Promise<{ username
         photoUrl: user.photoURL && /^https?:\/\//i.test(user.photoURL) ? user.photoURL.slice(0, 500) : '',
         username,
         hiddenChannels: [],
+        webSources: [],
         theme: DEFAULT_PREFERENCES.theme,
         accentColor: DEFAULT_PREFERENCES.accentColor,
         autoNextEpisode: DEFAULT_PREFERENCES.autoNextEpisode,
@@ -290,6 +294,7 @@ export async function logoutUser(): Promise<void> {
 
 export const DEFAULT_PREFERENCES: UserPreferences = {
   hiddenChannels: [],
+  webSources: [],
   telegramSources: { ...DEFAULT_TELEGRAM_SOURCES },
   seriesOverrides: [],
   theme: 'oled-pro',
@@ -315,6 +320,73 @@ function localTelegramSourcePrefs(): TelegramSourcePrefs | null {
   try {
     return normalizeTelegramSourcePrefs(JSON.parse(localStorage.getItem('yucine-telegram-sources') || 'null'));
   } catch { return null; }
+}
+
+// Fontes por URL salvas na conta/aparelho: só o necessário para vincular
+// ao catálogo e reproduzir. Limites evitam estourar o documento do perfil.
+export function normalizeWebSources(raw: unknown): WebSource[] {
+  if (!Array.isArray(raw)) return [];
+  const out: WebSource[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw.slice(0, 20)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const e = entry as Record<string, unknown>;
+    const id = sanitizeId(String(e.id || ''));
+    const url = safeUrl(String(e.url || '')).slice(0, 1000);
+    if (!id || id === 'item' || !/^https?:\/\//i.test(url) || seen.has(id)) continue;
+    seen.add(id);
+    let host = String(e.host || '').slice(0, 160);
+    if (!host) { try { host = new URL(url).hostname; } catch { host = ''; } }
+    const title = String(e.title || host || 'Site').trim().slice(0, 120) || host || 'Site';
+    const items: VideoItem[] = [];
+    const seenItems = new Set<string>();
+    if (Array.isArray(e.items)) {
+      for (const rawItem of e.items.slice(0, 300)) {
+        if (!rawItem || typeof rawItem !== 'object') continue;
+        const item = rawItem as Record<string, unknown>;
+        const videoKey = sanitizeId(String(item.videoKey || ''));
+        const streamUrl = safeUrl(String(item.streamUrl || '')).slice(0, 1000);
+        const itemTitle = String(item.title || '').trim().slice(0, 200);
+        if (!videoKey || videoKey === 'item' || !streamUrl || !itemTitle || seenItems.has(videoKey)) continue;
+        seenItems.add(videoKey);
+        items.push({
+          videoKey,
+          source: 'website',
+          title: itemTitle,
+          rawTitle: String(item.rawTitle || itemTitle).slice(0, 300),
+          description: String(item.description || '').slice(0, 600) || undefined,
+          channelId: id,
+          channelName: title,
+          posterUrl: safeUrl(String(item.posterUrl || '')).slice(0, 1000),
+          streamUrl,
+          duration: clamp(Math.round(Number(item.duration || 0)), 0, 86400),
+          sizeBytes: clamp(Math.round(Number(item.sizeBytes || 0)), 0, 100000000000),
+          year: String(item.year || '').slice(0, 12),
+          date: clamp(Math.round(Number(item.date || 0)), 0, 4102444800) || undefined,
+          mimeType: String(item.mimeType || '').slice(0, 80) || undefined,
+          seriesTitle: String(item.seriesTitle || '').slice(0, 200) || undefined,
+          seriesKey: String(item.seriesKey || '').slice(0, 140) || undefined,
+          seasonNumber: clamp(Math.round(Number(item.seasonNumber || 0)), 0, 1000) || undefined,
+          episodeNumber: clamp(Math.round(Number(item.episodeNumber || 0)), 0, 100000) || undefined,
+          folderName: String(item.folderName || '').slice(0, 200) || undefined,
+          posterSearchTitle: String(item.posterSearchTitle || itemTitle).slice(0, 200),
+          genre: String(item.genre || '').slice(0, 80) || undefined,
+        });
+      }
+    }
+    if (!items.length) continue;
+    const now = Date.now();
+    out.push({
+      id,
+      title,
+      url,
+      host,
+      items,
+      addedAt: clamp(Math.round(Number(e.addedAt || now)), 0, 4102444800000),
+      updatedAt: clamp(Math.round(Number(e.updatedAt || e.addedAt || now)), 0, 4102444800000),
+    });
+  }
+  return out;
 }
 
 export function normalizeSeriesOverrides(raw: unknown, max = 300): SeriesOverride[] {
@@ -418,6 +490,7 @@ export async function loadOrCreateProfile(user: User): Promise<UserPreferences> 
           localTelegramSourcePrefs() ||
           { ...DEFAULT_TELEGRAM_SOURCES },
         seriesOverrides: normalizeSeriesOverrides(d.seriesOverrides),
+        webSources: normalizeWebSources(d.webSources),
       };
     }
 
@@ -428,6 +501,7 @@ export async function loadOrCreateProfile(user: User): Promise<UserPreferences> 
       displayName,
       photoUrl,
       hiddenChannels: [],
+      webSources: [],
       theme: DEFAULT_PREFERENCES.theme,
       accentColor: DEFAULT_PREFERENCES.accentColor,
       autoNextEpisode: DEFAULT_PREFERENCES.autoNextEpisode,
@@ -484,6 +558,9 @@ export async function saveUserPreferences(uid: string, patch: Partial<UserPrefer
     }
     if (Array.isArray(patch.seriesOverrides)) {
       updatePayload.seriesOverrides = normalizeSeriesOverrides(patch.seriesOverrides);
+    }
+    if (Array.isArray(patch.webSources)) {
+      updatePayload.webSources = normalizeWebSources(patch.webSources);
     }
     await updateDoc(ref, updatePayload);
   } catch (error) {
@@ -906,6 +983,9 @@ export async function listProgressFromCloud(uid: string): Promise<WatchProgress[
           durationSec: Number(data.durationSec || 0),
           completed: Boolean(data.completed),
           year: String(data.year || ''),
+          seriesTitle: String(data.seriesTitle || '') || undefined,
+          seasonNumber: Number(data.seasonNumber || 0) || undefined,
+          episodeNumber: Number(data.episodeNumber || 0) || undefined,
           updatedAt: data.updatedAt?.toMillis ? data.updatedAt.toMillis() : Date.now(),
         };
       })
@@ -926,7 +1006,10 @@ export async function saveProgressToCloud(uid: string, item: VideoItem, position
     const snap = await getDoc(ref);
     if (snap.exists()) {
       await updateDoc(ref, {
-        title: (item.title || 'Vídeo').slice(0, 200),
+        title: episodeDisplayTitle(item).slice(0, 200) || 'Vídeo',
+        seriesTitle: (item.seriesTitle || '').slice(0, 200),
+        seasonNumber: clamp(Math.round(item.seasonNumber || 0), 0, 1000),
+        episodeNumber: clamp(Math.round(item.episodeNumber || 0), 0, 100000),
         channelId: (item.channelId || '').slice(0, 80),
         channelName: (item.channelName || '').slice(0, 120),
         posterUrl: safeUrl(item.posterUrl),
@@ -942,7 +1025,10 @@ export async function saveProgressToCloud(uid: string, item: VideoItem, position
         ownerId: uid,
         videoKey: key,
         source: item.source,
-        title: (item.title || 'Vídeo').slice(0, 200),
+        title: episodeDisplayTitle(item).slice(0, 200) || 'Vídeo',
+        seriesTitle: (item.seriesTitle || '').slice(0, 200),
+        seasonNumber: clamp(Math.round(item.seasonNumber || 0), 0, 1000),
+        episodeNumber: clamp(Math.round(item.episodeNumber || 0), 0, 100000),
         channelId: (item.channelId || '').slice(0, 80),
         channelName: (item.channelName || '').slice(0, 120),
         posterUrl: safeUrl(item.posterUrl),

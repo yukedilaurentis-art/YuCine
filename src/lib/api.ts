@@ -1,5 +1,5 @@
 import { auth } from './firebase';
-import type { ChannelItem, TelegramSourcePrefs, TelegramStatus, VideoItem } from '../../shared/types';
+import type { ChannelItem, TelegramSourcePrefs, TelegramStatus, VideoItem, WebSource } from '../../shared/types';
 import { DEFAULT_TELEGRAM_SOURCES } from '../../shared/types';
 
 export function telegramSourcesParam(sources?: TelegramSourcePrefs): string {
@@ -55,7 +55,7 @@ export function getCachedMediaToken(): string | null {
 }
 
 function captureTokenFromUrl(url?: string) {
-  if (!url || !(url.startsWith('/api/telegram/') || url.startsWith('/api/drive/'))) return;
+  if (!url || !(url.startsWith('/api/telegram/') || url.startsWith('/api/drive/') || url.startsWith('/api/web-source/'))) return;
   const idx = url.indexOf('mt=');
   if (idx === -1) return;
   const raw = url.slice(idx + 3).split('&')[0];
@@ -87,7 +87,7 @@ export async function refreshMediaToken(force = false, bypassThrottle = false): 
   if (mediaTokenInFlight) return mediaTokenInFlight;
   mediaTokenInFlight = (async (): Promise<string | null> => {
   const user = auth.currentUser;
-  if (!user || user.isAnonymous) return null;
+  if (!user) return null;
   try {
     const res = await fetch('/api/media-token', {
       method: 'POST',
@@ -108,7 +108,7 @@ export async function refreshMediaToken(force = false, bypassThrottle = false): 
 }
 
 export function withFreshMediaToken(url: string, token: string | null): string {
-  if (!url || !token || !(url.startsWith('/api/telegram/') || url.startsWith('/api/drive/'))) return url;
+  if (!url || !token || !(url.startsWith('/api/telegram/') || url.startsWith('/api/drive/') || url.startsWith('/api/web-source/'))) return url;
   const [base, query = ''] = url.split('?', 2);
   const params = new URLSearchParams(query);
   params.set('mt', token);
@@ -288,7 +288,7 @@ export async function fetchPublicCatalog(
 const prefetchedStarts = new Set<string>();
 let prefetchInFlight = 0;
 export function prefetchVideoStart(streamUrl?: string) {
-  if (!streamUrl || !(streamUrl.includes('/api/telegram/stream/') || streamUrl.includes('/api/drive/stream/'))) return;
+  if (!streamUrl || !(streamUrl.includes('/api/telegram/stream/') || streamUrl.includes('/api/drive/stream/') || streamUrl.includes('/api/web-source/stream'))) return;
   const token = getCachedMediaToken();
   const url = withFreshMediaToken(streamUrl, token);
   const dedupeKey = url.split('?')[0];
@@ -325,4 +325,32 @@ export function prefetchPosters(urls: Array<string | undefined>, limit = 8) {
   };
   // So 3 por vez: aquecimento nunca disputa com as capas visiveis.
   for (let k = 0; k < Math.min(3, queue.length); k++) worker();
+}
+
+
+// Adicionar fonte por URL: servidor lê o site e devolve os vídeos
+// reproduzíveis. Sem vídeo, volta erro claro e nada é salvo.
+export async function scanWebSource(url: string): Promise<
+  { ok: true; source: WebSource } | { ok: false; error: string }
+> {
+  try {
+    const res = await fetch('/api/web-source/scan', {
+      method: 'POST',
+      headers: await authHeaders(),
+      body: JSON.stringify({ url }),
+    });
+    const data = await res.json().catch(() => null) as
+      { ok?: boolean; source?: WebSource; error?: string } | null;
+    if (res.ok && data?.ok && data.source?.items?.length) {
+      return { ok: true, source: data.source };
+    }
+    return {
+      ok: false,
+      error: data?.error || (res.status === 422
+        ? 'Não há vídeos nesse site.'
+        : 'Não foi possível ler esse site agora.'),
+    };
+  } catch {
+    return { ok: false, error: 'Não foi possível ler esse site agora.' };
+  }
 }
