@@ -50,6 +50,8 @@ import {
   refreshMediaToken,
   requestTelegramCode,
   requestTelegramDisconnect,
+  findNativeYouTubeItems,
+  fetchYouTubeHomeMovies,
   findWebSourceItems,
   importPdfSource,
   indexWebSources,
@@ -461,6 +463,14 @@ function YuCineApp() {
   const [playerExpanded, setPlayerExpanded] = useState(false);
   const [editingItem, setEditingItem] = useState<VideoItem | null>(null);
   // Catálogo público (filmes e séries do mundo) e item aberto dele.
+  // YouTube nativo: fileira da Home vem pronta do servidor, sem link
+  // colado. Cache local mostra na hora e atualiza em segundo plano.
+  const [youtubeHomeItems, setYoutubeHomeItems] = useState<VideoItem[]>(() => {
+    try {
+      const cached = JSON.parse(localStorage.getItem('yucine-youtube-home-v1') || 'null');
+      return Array.isArray(cached?.items) ? sanitizeSnapshotItems(cached.items).filter(isDisplayableSourceItem) : [];
+    } catch { return []; }
+  });
   const [catalogHome, setCatalogHome] = useState<CatalogHome>(() => getCachedCatalogHome() || { releases: [], news: [], movies: [], series: [], genres: [] });
   const [openCatalog, setOpenCatalog] = useState<VideoItem | null>(null);
   const [catalogSource, setCatalogSource] = useState<VideoItem | null>(null);
@@ -900,6 +910,32 @@ function YuCineApp() {
     () => withoutTooShortVideos(linkedHomeItems, { requireVisibleSource: true, hideShortCatalog: true }),
     [linkedHomeItems]
   );
+  const visibleYoutubeMovies = useMemo(() => {
+    const linked = linkSourceItems(
+      youtubeHomeItems.filter((item) => item.source === 'youtube' && !item.episodeNumber),
+      catalogPool,
+      effectiveSeriesOverrides,
+    );
+    return withoutTooShortVideos(linked, { requireVisibleSource: true, hideShortCatalog: true });
+  }, [youtubeHomeItems, catalogPool, effectiveSeriesOverrides]);
+  useEffect(() => {
+    if (!user && !localGuest) return;
+    let alive = true;
+    const controller = new AbortController();
+    const idleId = scheduleIdle(() => {
+      void (async () => {
+        if (!auth.currentUser) await loginAsGuest().catch(() => undefined);
+        if (!alive || !auth.currentUser || isPlaybackActive()) return;
+        const items = await fetchYouTubeHomeMovies(controller.signal);
+        if (!alive || !items.length) return;
+        startTransition(() => setYoutubeHomeItems(items));
+        try {
+          localStorage.setItem('yucine-youtube-home-v1', JSON.stringify({ at: Date.now(), items }));
+        } catch { /* cache é só aceleração */ }
+      })();
+    }, 1800);
+    return () => { alive = false; controller.abort(); cancelIdle(idleId); };
+  }, [user, localGuest]);
   const visibleCatalogHome = useMemo<CatalogHome>(() => {
     const visible = (items: VideoItem[]) => withoutTooShortVideos(items, { hideShortCatalog: true });
     return {
@@ -1532,11 +1568,14 @@ function YuCineApp() {
         }
         if (local && !isSeries) {
           setOpenCatalog(linkCatalogCard(linked, [local], overrides));
-          return;
+          // Mesmo com fonte conhecida, o YouTube interno procura sozinho:
+          // achando o filme completo, a fonte mostrada vira YouTube.
         }
         const webSources = webSourcesRef.current;
         const canTelegram = telegramStatus.connected && user && !user.isAnonymous;
-        if (canTelegram || webSources.length) {
+        {
+          // YouTube é fonte interna: procura sempre ao abrir, sem link
+          // colado e sem depender de Telegram/site adicionado.
           catalogFindAbortRef.current?.abort();
           const findController = new AbortController();
           catalogFindAbortRef.current = findController;
@@ -1550,7 +1589,7 @@ function YuCineApp() {
             const terms = [...new Set([...baseTerms, ...translated.filter(Boolean)])];
             const overrideChannels = overrideChannelsForCatalog(linked, overrides)
               .filter((entry) => !hiddenIdsRef.current.has(entry.channelId));
-            const [searched, channelItems, webResult] = await Promise.all([
+            const [searched, channelItems, webResult, youtubeFound] = await Promise.all([
               canTelegram
                 ? Promise.all(terms.map((term) =>
                   searchTelegramApi(term, undefined, telegramSourcesRef.current, false, true).catch(() => [] as VideoItem[])))
@@ -1573,6 +1612,16 @@ function YuCineApp() {
                 if (!auth.currentUser) await loginAsGuest().catch(() => undefined);
                 if (!auth.currentUser) return { items: [] as VideoItem[], driveIndexes: [] };
                 return findWebSourceItems(webSources.map((source) => ({ url: source.url, driveIndex: source.driveIndex || [] })), terms, findController.signal);
+              })(),
+              (async () => {
+                if (!auth.currentUser) await loginAsGuest().catch(() => undefined);
+                if (!auth.currentUser) return [] as VideoItem[];
+                return findNativeYouTubeItems(
+                  terms,
+                  linked.year || '',
+                  isSeries ? 'series' : 'movie',
+                  findController.signal,
+                );
               })(),
             ]);
             const webFound = webResult.items;
@@ -1610,7 +1659,19 @@ function YuCineApp() {
             // Só entra fonte que realmente casa com a obra. Nada de pegar
             // o primeiro item de site/Drive: era isso que trazia um monte
             // de coisa aleatória para dentro do card.
-            const source = findSourceForCatalog(linked, found, overrides) || local;
+            const otherSource = findSourceForCatalog(linked, found, overrides) || local;
+            const youtubeSource = findSourceForCatalog(
+              linked,
+              groupDuplicateVideos(youtubeFound, true),
+              overrides,
+            );
+            const episodeCount = (source: VideoItem | null | undefined) =>
+              withoutTooShortVideos(source?.episodes?.length ? source.episodes : source ? [source] : []).length;
+            const source = youtubeSource && (
+              !isSeries
+              || !otherSource
+              || episodeCount(youtubeSource) > episodeCount(otherSource)
+            ) ? youtubeSource : otherSource;
             setCatalogSource(source);
             if (source) {
               catalogSourceByKeyRef.current.set(linked.videoKey, source);
@@ -2492,6 +2553,7 @@ function YuCineApp() {
           catalogMovies={visibleCatalogHome.movies}
           catalogSeries={visibleCatalogHome.series}
           catalogGenres={visibleCatalogHome.genres}
+          youtubeMovies={visibleYoutubeMovies}
           loading={catalogLoading || telegramLoading}
           onPlay={(v, q, s) => void handlePlayVideo(v, q, s)}
           onToggleFavorite={(v) => void handleToggleFavorite(v)}
