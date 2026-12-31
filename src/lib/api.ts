@@ -1,5 +1,5 @@
 import { auth } from './firebase';
-import type { ChannelItem, TelegramSourcePrefs, TelegramStatus, VideoItem, WebSource } from '../../shared/types';
+import type { ChannelItem, DriveIndexEntry, TelegramSourcePrefs, TelegramStatus, VideoItem, WebSource } from '../../shared/types';
 import { DEFAULT_TELEGRAM_SOURCES } from '../../shared/types';
 
 export function telegramSourcesParam(sources?: TelegramSourcePrefs): string {
@@ -357,16 +357,25 @@ export async function scanWebSource(url: string): Promise<
 
 
 // Busca individual da obra aberta nas fontes de site ja adicionadas.
-export async function findWebSourceItems(sources: string[], terms: string[]): Promise<VideoItem[]> {
+export async function findWebSourceItems(
+  sources: Array<string | { url: string; driveIndex?: DriveIndexEntry[] }>,
+  terms: string[]
+): Promise<{ items: VideoItem[]; driveIndexes: Array<{ url: string; entries: DriveIndexEntry[]; complete: boolean; driveLinkCount: number }> }> {
   try {
     const res = await fetch('/api/web-source/find', {
       method: 'POST',
       headers: await authHeaders(),
       body: JSON.stringify({ sources, terms }),
     });
-    const data = await res.json().catch(() => null) as { ok?: boolean; items?: VideoItem[] } | null;
-    return res.ok && data?.ok && Array.isArray(data.items) ? data.items : [];
+    const data = await res.json().catch(() => null) as {
+      ok?: boolean; items?: VideoItem[];
+      driveIndexes?: Array<{ url: string; entries: DriveIndexEntry[]; complete: boolean; driveLinkCount: number }>;
+    } | null;
+    return {
+      items: res.ok && data?.ok && Array.isArray(data.items) ? data.items : [],
+      driveIndexes: res.ok && data?.ok && Array.isArray(data.driveIndexes) ? data.driveIndexes : [],
+    };
   } catch {
-    return [];
+    return { items: [], driveIndexes: [] };
   }
 }

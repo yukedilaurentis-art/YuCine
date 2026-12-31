@@ -48,6 +48,7 @@ import type {
   VideoSource,
   WatchProgress,
   WebSource,
+  DriveIndexEntry,
 } from '../../shared/types';
 
 const app = initializeApp(firebaseConfig);
@@ -351,7 +352,7 @@ export function normalizeWebSources(raw: unknown): WebSource[] {
         seenItems.add(videoKey);
         items.push({
           videoKey,
-          source: 'website',
+          source: item.source === 'drive' ? 'drive' : 'website',
           title: itemTitle,
           rawTitle: String(item.rawTitle || itemTitle).slice(0, 300),
           description: String(item.description || '').slice(0, 600) || undefined,
@@ -374,6 +375,29 @@ export function normalizeWebSources(raw: unknown): WebSource[] {
         });
       }
     }
+    const driveIndex: DriveIndexEntry[] = [];
+    const seenDrive = new Set<string>();
+    if (Array.isArray(e.driveIndex)) {
+      for (const rawEntry of e.driveIndex) {
+        if (!rawEntry || typeof rawEntry !== 'object') continue;
+        const d = rawEntry as Record<string, unknown>;
+        const driveId = String(d.id || '').slice(0, 128);
+        const kind = d.kind === 'folder' ? 'folder' : d.kind === 'file' ? 'file' : '';
+        if (!driveId || !kind || seenDrive.has(`${kind}:${driveId}`)) continue;
+        seenDrive.add(`${kind}:${driveId}`);
+        driveIndex.push({
+          url: safeUrl(String(d.url || '')).slice(0, 8192) || (kind === 'folder'
+            ? `https://drive.google.com/drive/folders/${driveId}`
+            : `https://drive.google.com/file/d/${driveId}/view`),
+          id: driveId,
+          kind,
+          title: String(d.title || '').trim().slice(0, 300),
+          context: String(d.context || '').trim().slice(0, 600),
+          pageUrl: safeUrl(String(d.pageUrl || '')).slice(0, 8192),
+          foundAt: clamp(Math.round(Number(d.foundAt || Date.now())), 0, 4102444800000),
+        });
+      }
+    }
     const now = Date.now();
     out.push({
       id,
@@ -381,6 +405,10 @@ export function normalizeWebSources(raw: unknown): WebSource[] {
       url,
       host,
       items,
+      driveIndex,
+      driveLinkCount: driveIndex.length,
+      driveIndexUpdatedAt: clamp(Math.round(Number(e.driveIndexUpdatedAt || now)), 0, 4102444800000),
+      driveIndexComplete: e.driveIndexComplete === true,
       addedAt: clamp(Math.round(Number(e.addedAt || now)), 0, 4102444800000),
       updatedAt: clamp(Math.round(Number(e.updatedAt || e.addedAt || now)), 0, 4102444800000),
     });
