@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  BadgeCheck,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -33,6 +34,7 @@ import type {
 import { DEFAULT_TELEGRAM_SOURCES } from '../../shared/types';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { ACCENT_COLORS } from '../../shared/types';
+import { isVerifiedAccount } from '../lib/verified';
 
 export type SettingsPage =
   | 'root'
@@ -351,7 +353,10 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 )}
               </div>
               <div className="min-w-0 flex-1">
-                <p className="truncate font-display text-[17px] font-semibold text-[var(--yc-text)]">{userName}</p>
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <p className="truncate font-display text-[17px] font-semibold text-[var(--yc-text)]">{userName}</p>
+                  {!isGuest && isVerifiedAccount(userEmail) && <BadgeCheck aria-label="Conta verificada" className="h-4.5 w-4.5 shrink-0 text-violet-400 fill-violet-500/20" />}
+                </div>
                 {userEmail && <p className="truncate text-[13px] yc-muted">{userEmail}</p>}
               </div>
             </div>

@@ -34,6 +34,7 @@ import type {
   WatchProgress,
 } from '../../shared/types';
 import { formatDuration, formatRemaining } from '../lib/format';
+import { isVerifiedAccount } from '../lib/verified';
 import { VideoPoster } from './VideoPoster';
 import { YuCineLogo } from './YuCineLogo';
 
@@ -761,7 +762,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
               <h1 className="truncate font-display text-[22px] font-bold leading-tight text-[var(--yc-text)]">
                 {userName}
               </h1>
-              {!isGuest && <BadgeCheck className="h-4.5 w-4.5 shrink-0 text-violet-400 fill-violet-500/20" />}
+              {!isGuest && isVerifiedAccount(userEmail) && <BadgeCheck aria-label="Conta verificada" className="h-4.5 w-4.5 shrink-0 text-violet-400 fill-violet-500/20" />}
             </div>
             <p className="truncate text-[13px] yc-muted">{handleHandle}</p>
           </div>
