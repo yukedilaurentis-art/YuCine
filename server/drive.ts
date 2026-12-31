@@ -30,7 +30,8 @@ export function extractDriveLinks(text: string): DriveLink[] {
   const patterns: Array<[RegExp, DriveLink['kind']]> = [
     [/(?:drive|docs)\.google\.com\/file\/d\/([A-Za-z0-9_-]+)/gi, 'file'],
     [/drive\.google\.com\/drive\/(?:u\/\d+\/)?folders\/([A-Za-z0-9_-]+)/gi, 'folder'],
-    [/drive\.google\.com\/(?:open|uc)\?[^ \n"'<>]*\bid=([A-Za-z0-9_-]+)/gi, 'file'],
+    [/drive\.google\.com\/(?:open|uc|embeddedfolderview|thumbnail)\?[^ \n"'<>]*\bid=([A-Za-z0-9_-]+)/gi, 'file'],
+    [/drive\.google\.com\/drive\/(?:u\/\d+\/)?(?:my-drive|shared-with-me|recent|starred)\?[^ \n"'<>]*\bid=([A-Za-z0-9_-]+)/gi, 'folder'],
   ];
   for (const [re, kind] of patterns) {
     for (const m of text.matchAll(re)) push(kind, m[1]);
@@ -89,7 +90,7 @@ async function listDriveFolderFresh(folderId: string, depth = 0): Promise<DriveE
     entries.push({ id, name: decodeHtml(m[2].trim()), isFolder: /folder|pasta/i.test(block.slice(0, 400)) && !VIDEO_EXT_RE.test(m[2]) });
   }
   folderCache.set(folderId, { entries, at: Date.now() });
-  if (folderCache.size > 120) folderCache.delete(folderCache.keys().next().value as string);
+  if (folderCache.size > 100000) folderCache.delete(folderCache.keys().next().value as string);
   void depth;
   return entries;
 }
@@ -102,7 +103,7 @@ export async function getDriveFileName(fileId: string): Promise<string> {
     || html.match(/<title>([^<]+)<\/title>/)?.[1] || '';
   const name = decodeHtml(og).replace(/\s*-\s*Google Drive\s*$/i, '').trim();
   fileNameCache.set(fileId, { name, at: Date.now() });
-  if (fileNameCache.size > 300) fileNameCache.delete(fileNameCache.keys().next().value as string);
+  if (fileNameCache.size > 100000) fileNameCache.delete(fileNameCache.keys().next().value as string);
   return name;
 }
 
@@ -169,7 +170,7 @@ export async function driveItemsFromLinks(args: {
   mediaToken: string; date: number; messageId: number; query?: string; maxItems?: number;
   telegramKind?: TelegramSourceKind;
 }): Promise<VideoItem[]> {
-  const max = args.maxItems ?? 1000;
+  const max = args.maxItems ?? Number.POSITIVE_INFINITY;
   const captionTitle = (args.caption || '').split(/\r?\n/)[0]?.trim()
     .replace(/https?:\/\/\S+/g, '').trim() || '';
   const items: VideoItem[] = [];
@@ -193,8 +194,8 @@ export async function driveItemsFromLinks(args: {
 
   // Todos os links da mensagem, sem corte. Arquivos resolvem em paralelo.
   const fileLinks = args.links.filter((l) => l.kind === 'file');
-  for (let i = 0; i < fileLinks.length && items.length < max; i += 8) {
-    const batch = fileLinks.slice(i, i + 8);
+  for (let i = 0; i < fileLinks.length && items.length < max; i += 16) {
+    const batch = fileLinks.slice(i, i + 16);
     const names = await Promise.all(batch.map((l) => getDriveFileName(l.id).catch(() => '')));
     batch.forEach((link, j) => {
       const name = names[j];
@@ -230,7 +231,7 @@ export async function driveItemsFromLinks(args: {
             addFile(entry.id, entry.name, false,
               seriesName ? { id: link.id, name: seriesName, season, index } : undefined);
           }
-        } else if (depth < 3 && folders < 80 && !seenFolders.has(entry.id) && !/\.[a-z0-9]{2,5}$/i.test(entry.name)) {
+        } else if (!seenFolders.has(entry.id) && !/\.[a-z0-9]{2,5}$/i.test(entry.name)) {
           seenFolders.add(entry.id);
           folders += 1;
           const sub = cleanFolderSeriesName(entry.name);
