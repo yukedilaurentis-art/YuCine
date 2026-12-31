@@ -43,6 +43,10 @@ const activeClients = new Map<string, ActiveClientEntry>();
 const pendingAuths = new Map<string, PendingAuth>();
 const channelCaches = new Map<string, CachedChannels>();
 const mediaCache = new Map<string, CachedBuffer>();
+const mediaInFlight = new Map<string, Promise<CachedBuffer | null>>();
+const mediaNegativeAt = new Map<string, number>();
+const MEDIA_NEGATIVE_TTL_MS = 10 * 60 * 1000;
+const entityCache = new WeakMap<TelegramClient, Map<string, unknown>>();
 
 const CHANNEL_CACHE_TTL_MS = 3 * 60 * 1000;
 const MEDIA_CACHE_MAX_ITEMS = 320;
@@ -106,15 +110,50 @@ async function warmUpDialogsOnce(client: TelegramClient): Promise<void> {
   await p;
 }
 
-async function resolveChannelEntity(client: TelegramClient, channelId: string) {
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function resolveChannelEntity(client: TelegramClient, channelId: string): Promise<any> {
+  let perClient = entityCache.get(client);
+  if (!perClient) { perClient = new Map(); entityCache.set(client, perClient); }
+  const cached = perClient.get(channelId);
+  if (cached) return cached;
   const idStr = channelId.replace(/^-100/, '');
   const peer = new Api.PeerChannel({ channelId: bigInt(idStr) });
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let entity: any;
   try {
-    return await client.getEntity(peer);
+    entity = await client.getEntity(peer);
   } catch {
     await warmUpDialogsOnce(client);
-    return await client.getEntity(peer);
+    entity = await client.getEntity(peer);
   }
+  perClient.set(channelId, entity);
+  return entity;
+}
+
+// Mesma capa pedida por varias fileiras ao mesmo tempo = um download so.
+// Falha fica lembrada por 10 min para nao martelar o Telegram.
+async function dedupeMedia(
+  cacheKey: string,
+  load: () => Promise<CachedBuffer | null>
+): Promise<CachedBuffer | null> {
+  const hit = mediaCache.get(cacheKey);
+  if (hit) return hit;
+  if (Date.now() - (mediaNegativeAt.get(cacheKey) || 0) < MEDIA_NEGATIVE_TTL_MS) return null;
+  const existing = mediaInFlight.get(cacheKey);
+  if (existing) return existing;
+  const promise = load()
+    .then((out) => {
+      if (out) setMediaCache(cacheKey, out);
+      else mediaNegativeAt.set(cacheKey, Date.now());
+      return out;
+    })
+    .catch(() => {
+      mediaNegativeAt.set(cacheKey, Date.now());
+      return null;
+    })
+    .finally(() => mediaInFlight.delete(cacheKey));
+  mediaInFlight.set(cacheKey, promise);
+  return promise;
 }
 
 interface CachedVideoLoc {
@@ -509,10 +548,7 @@ export async function listFollowedChannels(uid: string, mediaToken: string): Pro
 }
 
 export async function getChannelPhotoBuffer(uid: string, channelId: string): Promise<CachedBuffer | null> {
-  const cacheKey = `${uid}:ch:${channelId}`;
-  const hit = mediaCache.get(cacheKey);
-  if (hit) return hit;
-
+  return dedupeMedia(`${uid}:ch:${channelId}`, async () => {
   const entry = await getActiveClient(uid);
   if (!entry) return null;
 
@@ -521,19 +557,15 @@ export async function getChannelPhotoBuffer(uid: string, channelId: string): Pro
     const buf = await entry.client.downloadProfilePhoto(entity, { isBig: false });
     if (!buf || (Buffer.isBuffer(buf) && buf.length === 0)) return null;
     const data = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
-    const out: CachedBuffer = { data, contentType: 'image/jpeg', fetchedAt: Date.now() };
-    setMediaCache(cacheKey, out);
-    return out;
+    return { data, contentType: 'image/jpeg', fetchedAt: Date.now() };
   } catch {
     return null;
   }
+  });
 }
 
 export async function getVideoPosterBuffer(uid: string, channelId: string, messageId: number): Promise<CachedBuffer | null> {
-  const cacheKey = `${uid}:th:${channelId}:${messageId}`;
-  const hit = mediaCache.get(cacheKey);
-  if (hit) return hit;
-
+  return dedupeMedia(`${uid}:th:${channelId}:${messageId}`, async () => {
   const entry = await getActiveClient(uid);
   if (!entry) return null;
 
@@ -549,12 +581,15 @@ export async function getVideoPosterBuffer(uid: string, channelId: string, messa
     } else if (msg.media instanceof Api.MessageMediaDocument && msg.media.document instanceof Api.Document) {
       const thumbs = msg.media.document.thumbs || [];
       // Tenta da maior miniatura do video para a menor ate vir imagem de verdade.
-      const ordered = [...thumbs]
-        .filter((t) => !(t instanceof Api.PhotoSizeEmpty))
-        .sort((a, b) => {
-          const area = (x: Api.TypePhotoSize) => ('w' in x && 'h' in x ? Number(x.w || 0) * Number(x.h || 0) : 0);
-          return area(b) - area(a);
-        });
+      const widthOf = (x: Api.TypePhotoSize) => ('w' in x ? Number(x.w || 0) : 0);
+      const usable = [...thumbs].filter((t) => !(t instanceof Api.PhotoSizeEmpty));
+      const medium = usable
+        .filter((t) => widthOf(t) >= 320)
+        .sort((a, b) => widthOf(a) - widthOf(b));
+      const rest = usable
+        .filter((t) => widthOf(t) < 320)
+        .sort((a, b) => widthOf(b) - widthOf(a));
+      const ordered = [...medium, ...rest];
       for (const thumb of ordered) {
         try {
           const candidate = await entry.client.downloadMedia(msg, { thumb });
@@ -572,12 +607,11 @@ export async function getVideoPosterBuffer(uid: string, channelId: string, messa
 
     if (!buf || (typeof buf === 'string') || buf.length === 0) return null;
     const data = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
-    const out: CachedBuffer = { data, contentType: 'image/jpeg', fetchedAt: Date.now() };
-    setMediaCache(cacheKey, out);
-    return out;
+    return { data, contentType: 'image/jpeg', fetchedAt: Date.now() };
   } catch {
     return null;
   }
+  });
 }
 
 function findAdjacentPhotoMap(messages: Api.Message[]): Map<number, number> {
