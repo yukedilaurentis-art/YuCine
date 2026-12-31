@@ -37,3 +37,14 @@ assert(!overlay.includes('title={displayTitle}')&&!overlay.includes('subtitle={v
 assert(overlay.includes('stuckMs > 15000'),'watchdog nao pode interromper o inicio do stream');
 assert(tg.includes('32 * 1024 * 1024'),'janela de range do stream Telegram');
 console.log('ok - player unico novo, sem nativo/SeriesScreen, PWA forca update, stream range/transcode');
+// Prioridade do player: fundo pausa no cliente e no servidor.
+const app=read('src/App.tsx');
+assert(app.includes('waitForPlaybackIdle')&&app.includes('catalogFindAbortRef'),'fundo tem que pausar/abortar ao tocar');
+assert(overlay.includes('beginPlaybackActivity')&&overlay.includes('notifyPlaybackActive'),'player avisa prioridade');
+const catalog=read('src/components/CatalogScreen.tsx');
+assert(catalog.includes('prefetchVideoStart(playTarget.streamUrl)'),'detalhe pré-aquece primeiro episódio/filme');
+const web=read('server/webSource.ts');
+assert(web.includes('waitForPlaybackIdleServer'),'indexação/materialização pausa tocando');
+const serverTs=read('server.ts');
+assert(serverTs.includes("/api/playback/active")&&serverTs.includes("req.query.bg === '1'"),'rota de prioridade + fundo Telegram');
+console.log('ok - player tem prioridade sobre fundo e detalhe pré-aquece');

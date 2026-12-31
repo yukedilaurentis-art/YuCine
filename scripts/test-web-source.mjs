@@ -170,14 +170,14 @@ const independentHtml = `
   <h2>Esqueceram de Mim (1990)</h2>
   <div data-video-src="/player/stream?id=42&format=hls"></div>
   <script>
-    window.player = {"title":"Filme do Player","manifestUri":"https://cdn.exemplo.com/player/filme.mpd?sig=abc"};
-    window.backup = {"title":"Filme HLS","file":"https://cdn.exemplo.com/hls/filme.m3u8"};
+    window.player = {"title":"Interestelar","manifestUri":"https://cdn.exemplo.com/player/filme.mpd?sig=abc"};
+    window.backup = {"title":"A Origem","file":"https://cdn.exemplo.com/hls/filme.m3u8"};
   </script>`;
 const independent = extractVideoCandidates(independentHtml, 'https://fonte.exemplo/catalogo');
 assert.ok(independent.some((c) => c.url.endsWith('/purge/manifest.mpd') && c.title.includes('Uma Noite de Crime')), 'DASH com título antes do link');
 assert.ok(independent.some((c) => c.url.includes('/player/stream?id=42') && c.title.includes('Esqueceram de Mim')), 'endpoint HLS sem extensão com título antes');
-assert.ok(independent.some((c) => c.url.includes('/player/filme.mpd') && c.title === 'Filme do Player'), 'manifestUri JSON');
-assert.ok(independent.some((c) => c.url.endsWith('/hls/filme.m3u8') && c.title === 'Filme HLS'), 'file JSON HLS');
+assert.ok(independent.some((c) => c.url.includes('/player/filme.mpd') && c.title === 'Interestelar'), 'manifestUri JSON');
+assert.ok(independent.some((c) => c.url.endsWith('/hls/filme.m3u8') && c.title === 'A Origem'), 'file JSON HLS');
 const sitemap = `<?xml version="1.0"?><urlset xmlns:video="http://www.google.com/schemas/sitemap-video/1.1">
   <url><loc>https://fonte.exemplo/filme/x</loc><video:video>
   <video:title>Filme do Sitemap</video:title>
