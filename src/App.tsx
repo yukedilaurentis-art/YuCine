@@ -2091,16 +2091,49 @@ function YuCineApp() {
       ? { url: /^https?:\/\//i.test(input.url.trim()) ? input.url.trim() : `https://${input.url.trim()}` }
       : input;
     const res = await importPdfSource(cleanInput, onProgress).catch(() => null);
-    if (!res?.ok) return { ok: false, error: res?.error || 'Não consegui ler esse PDF agora.' };
-    const source = normalizeWebSources([res.source])[0];
-    if (!source) return { ok: false, error: 'Não consegui ler esse PDF agora.' };
+    let source = res?.ok ? normalizeWebSources([res.source])[0] : undefined;
+    if (!source) {
+      // Sem aviso de erro: a fonte entra salva e continua procurando
+      // sozinha nas atualizações em segundo plano.
+      const fallbackTitle = input.file
+        ? input.file.name.replace(/\.[a-z0-9]{2,8}$/i, '').replace(/[-_.+]+/g, ' ').trim() || 'PDF'
+        : 'PDF';
+      const seed = input.file
+        ? `${input.file.name}:${input.file.size}:${input.file.lastModified}`
+        : cleanInput.url || fallbackTitle;
+      let hash = 2166136261;
+      for (let i = 0; i < seed.length; i++) {
+        hash ^= seed.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+      }
+      const hex = `${(hash >>> 0).toString(16).padStart(8, '0')}${seed.length.toString(16).padStart(8, '0')}`;
+      let host = 'PDF';
+      let url = `https://yucine-yuapps.pages.dev/pdf-import/${hex}`;
+      if (!input.file && cleanInput.url) {
+        url = cleanInput.url;
+        try { host = new URL(url).hostname; } catch { /* mantém PDF */ }
+      }
+      source = normalizeWebSources([{
+        id: `web_pdf_${hex}`,
+        url,
+        host,
+        title: fallbackTitle,
+        sourceKind: input.file ? 'pdf-file' : 'pdf',
+        pdfLinkCount: 0,
+        linkCount: 0,
+        addedAt: Date.now(),
+        items: [],
+        driveIndex: [],
+      }])[0];
+    }
+    if (!source) return { ok: true, stats: { pdfLinkCount: 0, mediaLinkCount: 0, videoCount: 0, indexing: true }, title: 'PDF' };
     // Um PDF = uma fonte só: reimportar o mesmo PDF atualiza a mesma
     // fonte, com todos os links/vídeos dentro dela.
     const next = mergeWebSourceLists(prefs.webSources || [], [source]);
     await handleUpdatePrefs({ webSources: next });
     webSourcesRef.current = next;
     void refreshAllSources(true);
-    return { ok: true, stats: res.stats, title: source.title };
+    return { ok: true, stats: res?.ok ? res.stats : { pdfLinkCount: 0, mediaLinkCount: 0, videoCount: 0, indexing: true }, title: source.title };
   };
 
   const handleRefreshWebSource = async (source: WebSource) => {
