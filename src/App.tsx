@@ -141,8 +141,7 @@ function mergeWebSourceLists(...lists: WebSource[][]): WebSource[] {
         items: [...itemsByKey.values()],
         driveIndex,
         driveLinkCount: driveIndex.length,
-        linkCount: Math.max(previous.linkCount || 0, source.linkCount || 0,
-          driveIndex.length + [...itemsByKey.values()].filter((item) => item.source === 'website').length),
+        linkCount: driveIndex.length + [...itemsByKey.values()].filter((item) => item.source === 'website').length,
         driveIndexComplete: Boolean(previous.driveIndexComplete || source.driveIndexComplete),
         driveIndexUpdatedAt: Math.max(previous.driveIndexUpdatedAt || 0, source.driveIndexUpdatedAt || 0),
       });
