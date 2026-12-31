@@ -81,6 +81,9 @@ export interface VideoItem {
   genre?: string;
   // Filme ou serie mudado na mao pelo botaozinho de editar.
   kindOverride?: MediaKind;
+  // Resultado do catalogo que a pessoa ja tem na fonte: mesmo card, sem
+  // duplicar; a fonte so serve para assistir dentro da tela dele.
+  hasSource?: boolean;
   // Nome que a pessoa editou na mao: nome automatico nunca troca.
   titleIsCustom?: boolean;
   // Nome limpo da serie para pesquisar a capa real na internet ao agrupar.
@@ -168,4 +171,5 @@ export interface UserRatingRecord {
   ratingKey: string;
   title: string;
   stars: number;
+  comment?: string;
 }
