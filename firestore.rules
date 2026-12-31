@@ -74,6 +74,11 @@ service cloud.firestore {
         (!('overview' in data) || (data.overview is string && data.overview.size() <= 600)) &&
         (!('genre' in data) || (data.genre is string && data.genre.size() <= 80)) &&
         (!('kindOverride' in data) || data.kindOverride in ['', 'movie', 'series']) &&
+        (!('catalogKey' in data) || (data.catalogKey is string && data.catalogKey.size() <= 160)) &&
+        (!('hasSource' in data) || data.hasSource is bool) &&
+        (!('titleIsCustom' in data) || data.titleIsCustom is bool) &&
+        (!('linkedSource' in data) || data.linkedSource is map) &&
+        (!('alternatives' in data) || (data.alternatives is list && data.alternatives.size() <= 50)) &&
         (!('episodes' in data) || (data.episodes is list && data.episodes.size() <= 1000));
     }
 
@@ -328,7 +333,7 @@ service cloud.firestore {
           isValidFavoriteItem(incoming()) &&
           incoming().videoKey == videoKey &&
           incoming().keys().hasAll(['ownerId', 'videoKey', 'source', 'title', 'channelId', 'channelName', 'posterUrl', 'streamUrl', 'duration', 'sizeBytes', 'year', 'addedAt']) &&
-          incoming().keys().hasOnly(['ownerId', 'videoKey', 'source', 'title', 'channelId', 'channelName', 'posterUrl', 'streamUrl', 'duration', 'sizeBytes', 'year', 'addedAt', 'rawTitle', 'channelPhotoUrl', 'date', 'mimeType', 'messageId', 'telegramKind', 'audioType', 'seriesTitle', 'seriesKey', 'seasonNumber', 'episodeNumber', 'episodeTitle', 'folderName', 'posterIsCustom', 'posterSearchTitle', 'episodes']) &&
+          incoming().keys().hasOnly(['ownerId', 'videoKey', 'source', 'title', 'channelId', 'channelName', 'posterUrl', 'streamUrl', 'duration', 'sizeBytes', 'year', 'addedAt', 'rawTitle', 'channelPhotoUrl', 'date', 'mimeType', 'messageId', 'telegramKind', 'audioType', 'seriesTitle', 'seriesKey', 'seasonNumber', 'episodeNumber', 'episodeTitle', 'folderName', 'posterIsCustom', 'posterSearchTitle', 'catalogKind', 'catalogOnly', 'trailerUrl', 'overview', 'genre', 'kindOverride', 'catalogKey', 'hasSource', 'titleIsCustom', 'linkedSource', 'alternatives', 'episodes']) &&
           incoming().addedAt == request.time;
         allow update: if isSignedIn() &&
           isValidId(userId) &&
@@ -338,7 +343,7 @@ service cloud.firestore {
           incoming().ownerId == existing().ownerId &&
           incoming().videoKey == existing().videoKey &&
           incoming().addedAt == existing().addedAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['source', 'title', 'channelId', 'channelName', 'posterUrl', 'streamUrl', 'duration', 'sizeBytes', 'year', 'rawTitle', 'channelPhotoUrl', 'date', 'mimeType', 'messageId', 'telegramKind', 'audioType', 'seriesTitle', 'seriesKey', 'seasonNumber', 'episodeNumber', 'episodeTitle', 'folderName', 'posterIsCustom', 'posterSearchTitle', 'episodes']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['source', 'title', 'channelId', 'channelName', 'posterUrl', 'streamUrl', 'duration', 'sizeBytes', 'year', 'rawTitle', 'channelPhotoUrl', 'date', 'mimeType', 'messageId', 'telegramKind', 'audioType', 'seriesTitle', 'seriesKey', 'seasonNumber', 'episodeNumber', 'episodeTitle', 'folderName', 'posterIsCustom', 'posterSearchTitle', 'catalogKind', 'catalogOnly', 'trailerUrl', 'overview', 'genre', 'kindOverride', 'catalogKey', 'hasSource', 'titleIsCustom', 'linkedSource', 'alternatives', 'episodes']);
         allow delete: if isSignedIn() && isValidId(userId) && isValidId(videoKey) && isOwner(userId);
       }
 
@@ -406,7 +411,7 @@ service cloud.firestore {
             incoming().listId == listId &&
             incoming().videoKey == videoKey &&
             incoming().keys().hasAll(['ownerId', 'listId', 'videoKey', 'source', 'title', 'channelId', 'channelName', 'posterUrl', 'streamUrl', 'duration', 'year', 'addedAt']) &&
-            incoming().keys().hasOnly(['ownerId', 'listId', 'videoKey', 'source', 'title', 'channelId', 'channelName', 'posterUrl', 'streamUrl', 'duration', 'sizeBytes', 'year', 'addedAt', 'rawTitle', 'channelPhotoUrl', 'date', 'mimeType', 'messageId', 'telegramKind', 'audioType', 'seriesTitle', 'seriesKey', 'seasonNumber', 'episodeNumber', 'episodeTitle', 'folderName', 'posterIsCustom', 'posterSearchTitle', 'episodes']) &&
+            incoming().keys().hasOnly(['ownerId', 'listId', 'videoKey', 'source', 'title', 'channelId', 'channelName', 'posterUrl', 'streamUrl', 'duration', 'sizeBytes', 'year', 'addedAt', 'rawTitle', 'channelPhotoUrl', 'date', 'mimeType', 'messageId', 'telegramKind', 'audioType', 'seriesTitle', 'seriesKey', 'seasonNumber', 'episodeNumber', 'episodeTitle', 'folderName', 'posterIsCustom', 'posterSearchTitle', 'catalogKind', 'catalogOnly', 'trailerUrl', 'overview', 'genre', 'kindOverride', 'catalogKey', 'hasSource', 'titleIsCustom', 'linkedSource', 'alternatives', 'episodes']) &&
             incoming().addedAt == request.time;
           allow update: if isSignedIn() &&
             isNonAnonymous() &&
@@ -419,7 +424,7 @@ service cloud.firestore {
             incoming().listId == existing().listId &&
             incoming().videoKey == existing().videoKey &&
             incoming().addedAt == existing().addedAt &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['source', 'title', 'channelId', 'channelName', 'posterUrl', 'streamUrl', 'duration', 'sizeBytes', 'year', 'rawTitle', 'channelPhotoUrl', 'date', 'mimeType', 'messageId', 'telegramKind', 'audioType', 'seriesTitle', 'seriesKey', 'seasonNumber', 'episodeNumber', 'episodeTitle', 'folderName', 'posterIsCustom', 'posterSearchTitle', 'episodes']);
+            incoming().diff(existing()).affectedKeys().hasOnly(['source', 'title', 'channelId', 'channelName', 'posterUrl', 'streamUrl', 'duration', 'sizeBytes', 'year', 'rawTitle', 'channelPhotoUrl', 'date', 'mimeType', 'messageId', 'telegramKind', 'audioType', 'seriesTitle', 'seriesKey', 'seasonNumber', 'episodeNumber', 'episodeTitle', 'folderName', 'posterIsCustom', 'posterSearchTitle', 'catalogKind', 'catalogOnly', 'trailerUrl', 'overview', 'genre', 'kindOverride', 'catalogKey', 'hasSource', 'titleIsCustom', 'linkedSource', 'alternatives', 'episodes']);
           allow delete: if isSignedIn() && isValidId(userId) && isValidId(listId) && isValidId(videoKey) && isOwner(userId);
         }
       }
