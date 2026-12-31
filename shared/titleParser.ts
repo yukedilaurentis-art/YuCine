@@ -30,6 +30,42 @@ export function detectAudioType(text: string): AudioType | undefined {
   return undefined;
 }
 
+const ORDINAL_WORDS: Record<string, number> = {
+  primeira: 1, primeiro: 1, segunda: 2, segundo: 2, terceira: 3, terceiro: 3,
+  quarta: 4, quarto: 4, quinta: 5, quinto: 5, sexta: 6, sexto: 6,
+  setima: 7, setimo: 7, oitava: 8, oitavo: 8, nona: 9, nono: 9,
+  decima: 10, decimo: 10, undecima: 11, duodecima: 12,
+};
+
+function romanToNumber(roman: string): number {
+  const values: Record<string, number> = { I: 1, V: 5, X: 10, L: 50 };
+  let total = 0;
+  const up = roman.toUpperCase();
+  for (let i = 0; i < up.length; i++) {
+    const cur = values[up[i]] || 0;
+    const next = values[up[i + 1]] || 0;
+    total += cur < next ? -cur : cur;
+  }
+  return total;
+}
+
+// Legenda de canal vem de todo jeito: digito decorado (𝟏, １), "1ª temporada",
+// "1º episódio", "primeira temporada", "temporada II", "Season1Episode1".
+// Normaliza tudo para "temporada N episodio M" antes de reconhecer, para
+// canal de uma serie so agrupar inteiro, sem limite de temporadas.
+export function normalizeSeasonText(raw: string): string {
+  let text = (raw || '').normalize('NFKC');
+  text = text.replace(/(season|temporada|temp)(\d{1,3})(episode|episodio|ep)(\d{1,5})/gi, '$1 $2 $3 $4');
+  text = text.replace(/\b(\d{1,3})\s*[ªº°a]\s+(temporada|season)\b/gi, 'temporada $1');
+  text = text.replace(/\b(\d{1,5})\s*[º°o]\s+(epis[oó]dio|cap[ií]tulo)\b/gi, 'episodio $1');
+  text = text.replace(
+    /\b(primeira|segunda|terceira|quarta|quinta|sexta|s[eé]tima|oitava|nona|d[eé]cima|und[eé]cima|duod[eé]cima)\s+(temporada|season)\b/gi,
+    (_m, word: string) => `temporada ${ORDINAL_WORDS[word.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')] || 1}`
+  );
+  text = text.replace(/\b(temporada|season)\s+(X{0,3}(?:IX|IV|V?I{1,3})|XL|L)\b/gi, (_m, label: string, roman: string) => `${label} ${romanToNumber(roman)}`);
+  return text;
+}
+
 export interface CleanSeriesName {
   title: string;
   seasonNumber?: number;
@@ -42,7 +78,7 @@ export interface CleanSeriesName {
 // nunca fazem parte do nome exibido nem da identidade da serie, para as
 // pastas de temporadas diferentes agruparem numa serie so.
 export function cleanSeriesName(rawName: string): CleanSeriesName {
-  const raw = rawName || '';
+  const raw = normalizeSeasonText(rawName || '');
   const audioType = detectAudioType(raw);
   let text = raw
     .replace(/https?:\/\/\S+/gi, ' ')
@@ -52,9 +88,9 @@ export function cleanSeriesName(rawName: string): CleanSeriesName {
 
   let seasonNumber: number | undefined;
   const seasonPatterns = [
-    /\b(?:temporada|season|temp)\.?\s*0*(\d{1,2})\b/i,
-    /\b0*(\d{1,2})\s*[ªº°a]?\s*(?:temporada|season)\b/i,
-    /(?:^|[\s[\]():|\-–—#])(?:s|t)\s*0*(\d{1,2})(?=\s*(?:$|[\s[\]():|\-–—#]))/i,
+    /\b(?:temporada|season|temp)\.?\s*:?\s*0*(\d{1,3})\b/i,
+    /\b0*(\d{1,3})\s*[ªº°a]?\s*(?:temporada|season)\b/i,
+    /(?:^|[\s[\]():|\-–—#])(?:s|t)\s*:?\s*0*(\d{1,3})(?=\s*(?:$|[\s[\]():|\-–—#]))/i,
   ];
   for (const re of seasonPatterns) {
     const m = text.match(re);
@@ -79,7 +115,7 @@ export function cleanSeriesName(rawName: string): CleanSeriesName {
     .replace(/\b(2160p|1080p|720p|480p|360p|4k|uhd|fhd|hd|sd|hdr10?|dv)\b/gi, ' ')
     .replace(/\b(web-?dl|webrip|bluray|blu-ray|bdrip|hdrip|dvdrip|camrip|hdcam|hdtv|x264|x265|h\.?264|h\.?265|hevc|avc|aac|ac3|eac3|dts|5\.1|7\.1|10bit|8bit|remux)\b/gi, ' ')
     .replace(/\b(dublado|legendado|dual[\s-]*audio|dual|dub|leg|nacional|pt-?br|portugues|português|ingles|inglês|english|subbed|completo|completa|assistir|baixar|download)\b/gi, ' ')
-    .replace(/\b(?:temporada|season|temp)\.?\s*0*\d{1,2}\b/gi, ' ')
+    .replace(/\b(?:temporada|season|temp)\.?\s*:?\s*0*\d{1,3}\b/gi, ' ')
     .replace(/\b\d+(?:[.,]\d+)?\s*(?:gb|mb|kb)\b/gi, ' ')
     .replace(/\b(?:19|20)\d{2}\b/g, (m) => (m === year ? ' ' : m))
     .replace(/[|•★☆🎬🎥🍿📺🔥✨📥📲►▸]+/g, ' ')
@@ -110,7 +146,7 @@ export function parseEpisodeMetadata(rawText: string): {
   episodeTitle?: string;
 } {
   if (!rawText) return {};
-  const source = rawText
+  const source = normalizeSeasonText(rawText)
     .replace(/\.(mp4|mkv|avi|mov|webm|m4v|srt|ass)$/i, ' ')
     .replace(/_/g, ' ')
     .replace(/\s+/g, ' ')
@@ -122,7 +158,7 @@ export function parseEpisodeMetadata(rawText: string): {
 
   // Patterns ordered from most explicit to general:
   // S01E02, T01E02, S1 E2, 1x02
-  const seMatch = source.match(/\b(?:[st]\s*(\d{1,2})[\s._-]*[ex]\s*(\d{1,4})|(\d{1,2})x(\d{1,4}))\b/i);
+  const seMatch = source.match(/\b(?:[st]\s*:?\s*(\d{1,3})[\s._\-–—:|]*(?:ep|e|x)\s*:?\s*(\d{1,5})|(\d{1,3})\s*x\s*(\d{1,5}))\b/i);
   if (seMatch) {
     seasonNumber = Number.parseInt(seMatch[1] || seMatch[3] || '1', 10);
     episodeNumber = Number.parseInt(seMatch[2] || seMatch[4], 10);
@@ -132,7 +168,7 @@ export function parseEpisodeMetadata(rawText: string): {
   // Temporada 13 Episodio 1, T13 EP01, Season 2 Episode 3
   if (!episodeNumber) {
     const longMatch = source.match(
-      /\b(?:temporada|season|temp|t)\.?\s*0*(\d{1,2})\b[\s._\-–—:|]*(?:ep(?:is[oó]dio)?|cap(?:[ií]tulo)?|e)\.?\s*[-:#]?\s*0*(\d{1,4})\b/i
+      /\b(?:temporada|season|temp|t)\.?\s*:?\s*0*(\d{1,3})\b[\s._\-–—:|,]*(?:episode|ep(?:is[oó]dio)?|cap(?:[ií]tulo)?|e)\.?\s*[-:#]?\s*0*(\d{1,5})\b/i
     );
     if (longMatch) {
       seasonNumber = Number.parseInt(longMatch[1], 10);
@@ -144,7 +180,7 @@ export function parseEpisodeMetadata(rawText: string): {
   // Episodio 1 da Temporada 13 / EP01 T13 (ordem invertida na legenda)
   if (!episodeNumber) {
     const reverseMatch = source.match(
-      /\b(?:ep(?:is[oó]dio)?|cap(?:[ií]tulo)?)\.?\s*[-:#]?\s*0*(\d{1,4})\b[\s._\-–—:|]*(?:da\s+|de\s+)?(?:temporada|season|temp|t)\.?\s*0*(\d{1,2})\b/i
+      /\b(?:episode|ep(?:is[oó]dio)?|cap(?:[ií]tulo)?)\.?\s*[-:#]?\s*0*(\d{1,5})\b[\s._\-–—:|,]*(?:da\s+|de\s+)?(?:temporada|season|temp|t)\.?\s*:?\s*0*(\d{1,3})\b/i
     );
     if (reverseMatch) {
       episodeNumber = Number.parseInt(reverseMatch[1], 10);
@@ -156,7 +192,7 @@ export function parseEpisodeMetadata(rawText: string): {
   // 13a temporada, episodio 1
   if (!episodeNumber) {
     const ordinalMatch = source.match(
-      /\b0*(\d{1,2})\s*[ªº°a]?\s*(?:temporada|season)\b[\s._\-–—:|]*(?:ep(?:is[oó]dio)?|cap(?:[ií]tulo)?|e)\.?\s*[-:#]?\s*0*(\d{1,4})\b/i
+      /\b0*(\d{1,3})\s*[ªº°a]?\s*(?:temporada|season)\b[\s._\-–—:|,]*(?:episode|ep(?:is[oó]dio)?|cap(?:[ií]tulo)?|e)\.?\s*[-:#]?\s*0*(\d{1,5})\b/i
     );
     if (ordinalMatch) {
       seasonNumber = Number.parseInt(ordinalMatch[1], 10);
@@ -168,7 +204,7 @@ export function parseEpisodeMetadata(rawText: string): {
   // Ep 01, EP.02, Episódio 03, Capítulo 04, Cap 5, Parte 6
   if (!episodeNumber) {
     const epMatch = source.match(
-      /(?:^|[\s[\]():|\-–—#])(?:ep(?:is[oó]dio)?|cap(?:[ií]tulo)?|parte?|part)\.?\s*[-:#]?\s*0*(\d{1,4})\b/i
+      /(?:^|[\s[\]():|\-–—#])(?:ep(?:is[oó]dio)?|cap(?:[ií]tulo)?|parte?|part)\.?\s*[-:#]?\s*0*(\d{1,5})\b/i
     );
     if (epMatch) {
       episodeNumber = Number.parseInt(epMatch[1], 10);
@@ -220,7 +256,7 @@ export function parseEpisodeMetadata(rawText: string): {
   let seriesPart = matchedToken ? source.replace(matchedToken, ' ') : source;
   if (episodeTitle) seriesPart = seriesPart.replace(episodeTitle, ' ');
   seriesPart = seriesPart
-    .replace(/\b(?:temp(?:orada)?|season)\s*0*\d{1,2}\b/gi, ' ')
+    .replace(/\b(?:temp(?:orada)?|season)\.?\s*:?\s*0*\d{1,3}\b/gi, ' ')
     .replace(/\[[^\]]*\]/g, ' ')
     .replace(/\((?:19|20)\d{2}\)/g, ' ')
     .replace(/\b(2160p|1080p|720p|480p|360p|dublado|legendado|dual[\s-]*audio|dual|dub|leg|nacional|pt-?br|hd|full\s*hd|completo|novelinha|dorama|mini\s*serie)\b/gi, ' ')
@@ -259,7 +295,7 @@ export function parseCleanMediaTitle(rawTitle: string, rawContext = ''): ParsedT
       ? { ...fromContext, seasonNumber: fromTitle.seasonNumber || fromContext.seasonNumber, episodeNumber: fromTitle.episodeNumber || fromContext.episodeNumber }
       : (fromTitle.episodeNumber ? fromTitle : fromContext);
 
-  let text = (rawTitle || '')
+  let text = normalizeSeasonText(rawTitle || '')
     .replace(/https?:\/\/\S+/gi, ' ')
     .replace(/t\.me\/\S+/gi, ' ')
     .replace(/@[a-zA-Z0-9_]+/g, ' ')
@@ -304,6 +340,21 @@ export function parseCleanMediaTitle(rawTitle: string, rawContext = ''): ParsedT
   const cleanTitle = text.slice(0, 120).trim();
   const displayTitle = year ? `${cleanTitle} (${year})` : cleanTitle;
 
+  // Primeira linha e o nome da serie e a temporada/episodio esta na
+  // descricao (ou o contrario ja veio com nome): vincula pelo nome, para
+  // nao separar da temporada em que o nome vem na mesma linha do ep.
+  let namedEpisode = episodeInfo;
+  if (episodeInfo.episodeNumber && !episodeInfo.seriesKey && !fromTitle.episodeNumber) {
+    const candidate = cleanSeriesName(cleanTitle).title;
+    if (
+      candidate.length >= 2 &&
+      candidate.split(/\s+/).length <= 7 &&
+      !/^(video|filme|assistir|download|episodio|ep|temporada|season|capitulo|cap|parte|sinopse)\b/i.test(candidate)
+    ) {
+      namedEpisode = { ...episodeInfo, seriesTitle: candidate, seriesKey: normalizeSeriesKey(candidate) };
+    }
+  }
+
   const canonicalKey = `${cleanTitle
     .toLowerCase()
     .normalize('NFD')
@@ -317,6 +368,6 @@ export function parseCleanMediaTitle(rawTitle: string, rawContext = ''): ParsedT
     displayTitle,
     audioType,
     canonicalKey,
-    ...(episodeInfo.episodeNumber ? episodeInfo : {}),
+    ...(namedEpisode.episodeNumber ? namedEpisode : {}),
   };
 }
