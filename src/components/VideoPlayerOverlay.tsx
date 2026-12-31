@@ -397,31 +397,6 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     }
   }, [displayTitle, video.channelName, video.posterUrl]);
 
-  // Picture-in-Picture ao sair do app tocando (iPhone web app usa webkit)
-  useEffect(() => {
-    const enterPiP = () => {
-      const el = videoRef.current as (HTMLVideoElement & { webkitSetPresentationMode?: (m: string) => void; webkitPresentationMode?: string }) | null;
-      if (!el || el.paused || el.ended) return;
-      try {
-        if (el.webkitSetPresentationMode && el.webkitPresentationMode !== 'picture-in-picture') {
-          el.webkitSetPresentationMode('picture-in-picture');
-        } else if (document.pictureInPictureEnabled && !document.pictureInPictureElement && el.requestPictureInPicture) {
-          void el.requestPictureInPicture().catch(() => undefined);
-        }
-      } catch { /* sistema decide */ }
-    };
-    const onVisibility = () => { if (document.hidden) enterPiP(); };
-    const onPageHide = () => enterPiP();
-    document.addEventListener('visibilitychange', onVisibility);
-    window.addEventListener('pagehide', onPageHide);
-    window.addEventListener('blur', onPageHide);
-    return () => {
-      document.removeEventListener('visibilitychange', onVisibility);
-      window.removeEventListener('pagehide', onPageHide);
-      window.removeEventListener('blur', onPageHide);
-    };
-  }, []);
-
   const togglePlay = () => {
     const el = videoRef.current;
     if (mediaError) {
@@ -475,36 +450,12 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     }
   };
 
-  // PiP sincrono no toque: no web app do iPhone qualquer await antes
-  // faz o sistema descartar o gesto e recusar o PiP
+  // Sem player antigo/nativo de forma alguma: o botão de PiP só
+  // minimiza para o mini player do próprio YuCine, mesmo elemento.
   const handlePiP = () => {
-    const el = videoRef.current as (HTMLVideoElement & { webkitSetPresentationMode?: (m: string) => void; webkitPresentationMode?: string; webkitEnterFullscreen?: () => void }) | null;
-    if (!el) return;
-    try {
-      if (el.paused) void el.play().catch(() => undefined);
-      if (document.pictureInPictureElement) {
-        void document.exitPictureInPicture().catch(() => undefined);
-        return;
-      }
-      if (el.webkitSetPresentationMode) {
-        el.webkitSetPresentationMode('picture-in-picture');
-        // Se o web app recusar direto, tenta de novo no mesmo toque
-        // depois de um instante curtinho com o video ja tocando
-        window.setTimeout(() => {
-          try {
-            if (el.webkitPresentationMode !== 'picture-in-picture' && !el.paused) {
-              el.webkitSetPresentationMode?.('picture-in-picture');
-            }
-          } catch { /* sistema decide */ }
-        }, 120);
-        return;
-      }
-      if (document.pictureInPictureEnabled && el.requestPictureInPicture) {
-        void el.requestPictureInPicture().catch(() => undefined);
-      }
-    } catch {
-      // ignore PiP errors on restricted devices
-    }
+    const el = videoRef.current;
+    if (el?.paused) void el.play().catch(() => undefined);
+    onMinimize();
   };
 
   const handleCast = () => {
@@ -518,10 +469,9 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     } catch { /* sistema decide */ }
   };
 
-  // Tela cheia sincrona no toque: no iPhone abre o player do iOS,
-  // que e onde o PiP ao sair do app acontece
+  // Tela cheia só na caixa do player novo, nunca no player nativo
   const handleFullscreen = () => {
-    const el = videoRef.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
+    const el = videoRef.current;
     const box = playerBoxRef.current;
     try {
       if (el?.paused) void el.play().catch(() => undefined);
@@ -628,9 +578,9 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
               ref={videoRef}
               src={needsHlsJs ? undefined : activeSrc}
               playsInline
+              controls={false}
+              disablePictureInPicture
               autoPlay
-              // @ts-expect-error autoPictureInPicture ainda nao esta nos tipos
-              autoPictureInPicture
               preload="auto"
               className={`h-full w-full bg-black ${isExpanded ? 'object-contain' : 'object-cover'}`}
               onLoadedMetadata={(e) => {

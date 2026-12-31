@@ -240,13 +240,13 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
       else void el?.remote?.prompt?.().catch(() => undefined);
     } catch { /* sistema decide */ }
   };
+  // Tela cheia só na caixa do player novo. Nunca o player nativo/antigo
+  // do aparelho: sem requestFullscreen na caixa, fica expandido na tela.
   const fullscreenTrailer = () => {
-    const el = trailerRef.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
     try {
       if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
-      else if (el?.webkitEnterFullscreen) el.webkitEnterFullscreen();
       else void trailerBoxRef.current?.requestFullscreen().catch(() => undefined);
-    } catch { /* sistema decide */ }
+    } catch { /* fica no player novo, expandido na tela */ }
   };
 
   const recommendationItems = recommendations
@@ -275,6 +275,8 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
               ref={trailerRef}
               src={trailerSrc.startsWith('/api/trailer/') && !document.createElement('video').canPlayType('application/vnd.apple.mpegurl') ? undefined : trailerSrc}
               playsInline
+              controls={false}
+              disablePictureInPicture
               autoPlay
               className="absolute inset-0 h-full w-full bg-black object-contain"
               onLoadedMetadata={(e) => setTrailerDuration(e.currentTarget.duration || 0)}
@@ -383,7 +385,11 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
             <Bookmark className="h-5 w-5 fill-current" /><span>Lista</span>
           </button>
         )}
-        {searchingSource && !effectiveSource && <p className="text-[12px] yc-muted">Procurando na sua fonte</p>}
+        {searchingSource && !effectiveSource
+          ? <p className="text-[12px] yc-muted">Procurando nas suas fontes</p>
+          : effectiveSource?.channelName
+            ? <p className="text-[12px] yc-muted">{effectiveSource.channelName}</p>
+            : null}
 
         {item.overview && (
           <p className="text-[14px] leading-relaxed text-[var(--yc-text)]">{item.overview}</p>
