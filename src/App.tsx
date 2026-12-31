@@ -237,6 +237,8 @@ function YuCineApp() {
   const hydratedUidRef = useRef<string>('');
   const featuredRef = useRef<VideoItem | null>(null);
   const seriesBackfillRef = useRef<Set<string>>(new Set());
+  // Serie ja completada nesta sessao: reabrir mostra tudo na hora.
+  const completedSeriesRef = useRef<Map<string, VideoItem>>(new Map());
   const [activeTab, setActiveTab] = useState<AppTab>('home');
   // Abas ja visitadas ficam montadas (escondidas): sair da Home e voltar
   // nao desmonta as capas, entao nada recarrega nem pisca.
@@ -705,16 +707,13 @@ function YuCineApp() {
   );
 
 
-  // Serie com muita temporada: o card da home/busca so traz os episodios
-  // recentes e pode comecar na temporada 6. Ao abrir, busca os antigos no
-  // canal (pesquisa pelo nome + paginas anteriores) ate a temporada 1,
-  // em silencio, e a lista se completa sozinha.
+  // Serie fundida/com muita temporada: o card so traz os episodios ja
+  // carregados e as outras temporadas demoravam a aparecer. Ao abrir,
+  // pesquisa pelo nome e pagina os canais TODOS ao mesmo tempo, e cada
+  // pedaco que chega ja entra na tela na hora (sem esperar terminar).
   const completeSeriesFromSeasonOne = useCallback(async (video: VideoItem) => {
     const episodes = withoutTooShortVideos(video.episodes || []);
     if (!episodes.length) return;
-    const earliest = [...episodes].sort((a, b) =>
-      (a.seasonNumber || 1) - (b.seasonNumber || 1) || (a.episodeNumber || 0) - (b.episodeNumber || 0))[0];
-    if ((earliest.seasonNumber || 1) <= 1 && (earliest.episodeNumber || 1) <= 1) return;
     const channelIds = [...new Set(episodes
       .filter((e) => e.source === 'telegram' || e.source === 'drive')
       .map((e) => e.channelId))];
@@ -722,47 +721,89 @@ function YuCineApp() {
     const backfillKey = `${video.seriesKey || video.title}:${channelIds.join(',')}`;
     if (seriesBackfillRef.current.has(backfillKey)) return;
     seriesBackfillRef.current.add(backfillKey);
-    try {
-      const fetched: VideoItem[] = [];
-      const searchTitle = video.posterSearchTitle || (video.title !== video.channelName ? video.title : '');
-      for (const channelId of channelIds) {
-        if (searchTitle) {
-          fetched.push(...await searchTelegramApi(searchTitle, channelId).catch(() => []));
-        }
-        let offsetId = 0;
-        for (let page = 0; page < 8; page++) {
-          const res = await fetchTelegramChannelVideos(channelId, offsetId, 150).catch(() => ({ items: [], nextOffsetId: 0 }));
-          if (!res.items.length) break;
-          fetched.push(...res.items);
-          const foundStart = res.items.some((raw) => {
-            const item = enrichEpisodeItem(raw);
-            return (item.seasonNumber || 1) <= 1 && (item.episodeNumber || 0) === 1 &&
-              (item.channelId === channelId);
-          });
-          if (foundStart || !res.nextOffsetId) break;
-          offsetId = res.nextOffsetId;
-        }
+    const originalKeys = new Set(episodes.map((e) => e.videoKey));
+    const coverage = (list: VideoItem[]) =>
+      new Set(list.map((e) => `${e.seasonNumber || 1}x${e.episodeNumber || 0}`)).size;
+    let bestCoverage = coverage(episodes);
+    const fetched: VideoItem[] = [];
+    const seenFetched = new Set<string>();
+    // Completa de verdade: temporadas 1..ultima e episodios sem buraco.
+    const isComplete = (list: VideoItem[]) => {
+      const bySeason = new Map<number, Set<number>>();
+      for (const e of list) {
+        const season = e.seasonNumber || 1;
+        if (!bySeason.has(season)) bySeason.set(season, new Set());
+        if (e.episodeNumber) bySeason.get(season)!.add(e.episodeNumber);
       }
+      const seasons = [...bySeason.keys()].sort((a, b) => a - b);
+      if (!seasons.length || seasons[0] !== 1) return false;
+      for (let i = 0; i < seasons.length; i++) {
+        if (seasons[i] !== i + 1) return false;
+        const eps = bySeason.get(seasons[i])!;
+        if (!eps.size) return false;
+        for (let ep = 1; ep <= Math.max(...eps); ep++) if (!eps.has(ep)) return false;
+      }
+      return true;
+    };
+    let complete = isComplete(episodes);
+    const applyFetched = () => {
       if (!fetched.length) return;
-      const originalKeys = new Set(episodes.map((e) => e.videoKey));
       const grouped = groupDuplicateVideos([...episodes, ...fetched.filter(longEnough)]);
       const completed = grouped
         .filter((card) => card.episodes?.length)
         .sort((a, b) =>
           (b.episodes || []).filter((e) => originalKeys.has(e.videoKey)).length -
           (a.episodes || []).filter((e) => originalKeys.has(e.videoKey)).length)[0];
-      if (!completed?.episodes || completed.episodes.length <= episodes.length) return;
+      if (!completed?.episodes) return;
+      complete = isComplete(completed.episodes);
+      if (coverage(completed.episodes) <= bestCoverage) return;
+      bestCoverage = coverage(completed.episodes);
+      const merged: VideoItem = {
+        ...completed,
+        title: video.title,
+        seriesTitle: video.title,
+        posterUrl: video.posterIsCustom ? video.posterUrl : completed.posterUrl || video.posterUrl,
+        posterIsCustom: video.posterIsCustom,
+        posterSearchTitle: completed.posterSearchTitle || video.posterSearchTitle || video.title,
+      };
+      completedSeriesRef.current.set(backfillKey, merged);
       setOpenSeries((prev) => {
         if (!prev || (prev.seriesKey !== video.seriesKey && prev.title !== video.title)) return prev;
         return {
-          ...completed,
+          ...merged,
           title: prev.title,
           seriesTitle: prev.title,
-          posterUrl: prev.posterIsCustom ? prev.posterUrl : completed.posterUrl || prev.posterUrl,
+          posterUrl: prev.posterIsCustom ? prev.posterUrl : merged.posterUrl || prev.posterUrl,
           posterIsCustom: prev.posterIsCustom,
-          posterSearchTitle: completed.posterSearchTitle || prev.posterSearchTitle,
         };
       });
+    };
+    const addFetched = (items: VideoItem[]) => {
+      const fresh = items.filter((i) => !seenFetched.has(i.videoKey) && seenFetched.add(i.videoKey));
+      if (!fresh.length) return;
+      fetched.push(...fresh);
+      applyFetched();
+    };
+    try {
+      const searchTitle = video.posterSearchTitle || video.title;
+      await Promise.all(channelIds.map(async (channelId) => {
+        // Pesquisa pelo nome e paginas do canal ao mesmo tempo.
+        const searching = searchTitle
+          ? searchTelegramApi(searchTitle, channelId).then(addFetched).catch(() => undefined)
+          : Promise.resolve();
+        const paging = (async () => {
+          let offsetId = 0;
+          for (let page = 0; page < 12 && !complete; page++) {
+            const res = await fetchTelegramChannelVideos(channelId, offsetId, 200, true)
+              .catch(() => ({ items: [] as VideoItem[], nextOffsetId: 0 }));
+            if (!res.items.length) break;
+            addFetched(res.items);
+            if (!res.nextOffsetId) break;
+            offsetId = res.nextOffsetId;
+          }
+        })();
+        await Promise.all([searching, paging]);
+      }));
     } catch { /* silencio: fica a lista que ja estava */ }
   }, []);
 
@@ -773,8 +814,17 @@ function YuCineApp() {
       if (!video) return;
       // Card de serie: tocar abre os episodios ordenados, nao toca direto.
       if (video.episodes && video.episodes.length >= 1) {
-        setOpenSeries(video);
-        void completeSeriesFromSeasonOne(video);
+        // Serie ja completada nesta sessao abre com tudo na hora.
+        const channelIds = [...new Set(video.episodes
+          .filter((e) => e.source === 'telegram' || e.source === 'drive')
+          .map((e) => e.channelId))];
+        const cached = completedSeriesRef.current.get(
+          `${video.seriesKey || video.title}:${channelIds.join(',')}`);
+        const opening = cached && (cached.episodes?.length || 0) > video.episodes.length
+          ? { ...cached, title: video.title, seriesTitle: video.title, posterUrl: video.posterIsCustom ? video.posterUrl : cached.posterUrl || video.posterUrl, posterIsCustom: video.posterIsCustom }
+          : video;
+        setOpenSeries(opening);
+        void completeSeriesFromSeasonOne(opening);
         return;
       }
       const savedProgress = history.find((h) => h.videoKey === video.videoKey);
