@@ -91,7 +91,7 @@ export const SeriesScreen: React.FC<SeriesScreenProps> = ({ series, history, onB
   let lastSeason = 0;
 
   return (
-    <div className="fixed inset-0 z-[45] overflow-y-auto yc-bg yc-slide-in pb-36">
+    <div className="fixed inset-0 z-[45] overflow-y-auto yc-bg-fixed pb-36">
       <header className="sticky top-0 z-20 flex items-center gap-3 px-5 sm:px-7 py-3 pt-safe bg-[var(--yc-bg)]/90 backdrop-blur-xl border-b yc-divider">
         <button
           type="button"
