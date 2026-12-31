@@ -1628,7 +1628,7 @@ function YuCineApp() {
       [source]
     );
     await handleUpdatePrefs({ webSources: next });
-    return { ok: true, count: source.items.length };
+    return { ok: true };
   };
 
   const handleRefreshWebSource = async (source: WebSource) => {
@@ -1646,7 +1646,7 @@ function YuCineApp() {
     if (!fresh?.items.length) return { ok: false, error: 'Não há vídeos nesse site.' };
     const next = (prefs.webSources || []).map((item) => item.id === source.id ? fresh : item);
     await handleUpdatePrefs({ webSources: next });
-    return { ok: true, count: fresh.items.length };
+    return { ok: true };
   };
 
   const handleRemoveWebSource = (sourceId: string) => {
@@ -2067,8 +2067,9 @@ function YuCineApp() {
           userRatingComment={ratings[normalizeMediaKey(openCatalog.title, openCatalog.year)]?.comment || ''}
           lists={visibleSavedLists}
           recommendations={catalogPool}
+          history={visibleHistory}
           onBack={() => setOpenCatalog(null)}
-          onWatch={(video, queue) => void handlePlayVideo(video, queue)}
+          onWatch={(video, queue, startAt) => void handlePlayVideo(video, queue, startAt)}
           onToggleFavorite={(item) => void handleToggleFavorite(item)}
           onToggleListVideo={handleToggleListVideo}
           onCreateListWithVideo={handleCreateListWithVideo}
