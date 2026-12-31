@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
-import { Check, ChevronLeft, ImagePlus, Pencil, Play, Trash2 } from 'lucide-react';
-import type { VideoItem, WatchProgress } from '../../shared/types';
+import { Check, ChevronLeft, Heart, ImagePlus, ListPlus, Pencil, Play, Trash2 } from 'lucide-react';
+import type { UserWatchList, VideoItem, WatchProgress } from '../../shared/types';
 import { episodeLabel } from '../lib/dedupe';
 import { formatDuration } from '../lib/format';
 import { VideoPoster } from './VideoPoster';
@@ -11,15 +11,23 @@ interface SeriesScreenProps {
   onBack: () => void;
   onPlayEpisode: (episode: VideoItem, episodes: VideoItem[]) => void;
   onSaveOverride?: (series: VideoItem, override: { title?: string; posterUrl?: string }) => Promise<void>;
+  isFavorite?: boolean;
+  onToggleFavorite?: (series: VideoItem) => void;
+  lists?: UserWatchList[];
+  onToggleListVideo?: (listId: string, series: VideoItem) => void;
+  onCreateListWithVideo?: (name: string, series: VideoItem) => void;
 }
 
-export const SeriesScreen: React.FC<SeriesScreenProps> = ({ series, history, onBack, onPlayEpisode, onSaveOverride }) => {
+export const SeriesScreen: React.FC<SeriesScreenProps> = ({ series, history, onBack, onPlayEpisode, onSaveOverride, isFavorite, onToggleFavorite, lists, onToggleListVideo, onCreateListWithVideo }) => {
   const [editing, setEditing] = useState(false);
   const [editTitle, setEditTitle] = useState(series.title);
   const [editPoster, setEditPoster] = useState(series.posterIsCustom ? series.posterUrl : '');
   const [posterLink, setPosterLink] = useState('');
   const [saving, setSaving] = useState(false);
   const [editError, setEditError] = useState('');
+  const [seasonFilter, setSeasonFilter] = useState<number | 'all'>('all');
+  const [listOpen, setListOpen] = useState(false);
+  const [newListName, setNewListName] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
 
   const openEdit = () => {
@@ -32,32 +40,52 @@ export const SeriesScreen: React.FC<SeriesScreenProps> = ({ series, history, onB
 
   const handleGallery = async (file?: File) => {
     if (!file) return;
-    if (!file.type.startsWith('image/')) { setEditError('Escolha uma imagem da galeria.'); return; }
+    const looksImage = file.type.startsWith('image/') || !file.type || /\.(heic|heif|jpg|jpeg|png|webp|gif|bmp)$/i.test(file.name);
+    if (!looksImage) { setEditError('Escolha uma imagem da galeria.'); return; }
     try {
-      const bitmap = await createImageBitmap(file);
-      // Capa 3:4 cortada no centro e comprimida para salvar na conta.
+      // iPhone (HEIC/foto grande): createImageBitmap pode falhar; cai para
+      // <img> com objectURL, que o Safari decodifica da galeria.
+      let source: ImageBitmap | HTMLImageElement;
+      let width = 0;
+      let height = 0;
+      let objectUrl = '';
+      try {
+        const bitmap = await createImageBitmap(file);
+        source = bitmap; width = bitmap.width; height = bitmap.height;
+      } catch {
+        objectUrl = URL.createObjectURL(file);
+        const img = new Image();
+        await new Promise<void>((resolve, reject) => {
+          img.onload = () => resolve();
+          img.onerror = () => reject(new Error('img'));
+          img.src = objectUrl;
+        });
+        source = img; width = img.naturalWidth; height = img.naturalHeight;
+      }
+      if (!width || !height) throw new Error('size');
       const targetRatio = 3 / 4;
-      let sw = bitmap.width;
+      let sw = width;
       let sh = Math.round(sw / targetRatio);
-      if (sh > bitmap.height) { sh = bitmap.height; sw = Math.round(sh * targetRatio); }
-      const sx = Math.floor((bitmap.width - sw) / 2);
-      const sy = Math.floor((bitmap.height - sh) / 2);
+      if (sh > height) { sh = height; sw = Math.round(sh * targetRatio); }
+      const sx = Math.floor((width - sw) / 2);
+      const sy = Math.floor((height - sh) / 2);
       let dataUrl = '';
-      for (const width of [360, 300, 240]) {
+      for (const w of [360, 300, 240, 180]) {
         const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = Math.round(width / targetRatio);
+        canvas.width = w;
+        canvas.height = Math.round(w / targetRatio);
         const ctx = canvas.getContext('2d');
         if (!ctx) throw new Error('canvas');
-        ctx.drawImage(bitmap, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
-        for (const quality of [0.84, 0.74, 0.64, 0.54]) {
+        ctx.drawImage(source, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+        for (const quality of [0.82, 0.72, 0.62, 0.5, 0.42]) {
           dataUrl = canvas.toDataURL('image/jpeg', quality);
-          if (dataUrl.length <= 130000) break;
+          if (dataUrl.length <= 120000) break;
         }
-        if (dataUrl.length <= 130000) break;
+        if (dataUrl.length <= 120000) break;
       }
-      bitmap.close();
-      if (!dataUrl || dataUrl.length > 180000) throw new Error('large');
+      if (source instanceof ImageBitmap) source.close();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      if (!dataUrl) throw new Error('empty');
       setEditPoster(dataUrl);
       setPosterLink('');
       setEditError('');
@@ -86,7 +114,8 @@ export const SeriesScreen: React.FC<SeriesScreenProps> = ({ series, history, onB
   };
   const episodes = series.episodes || [];
   const progressByKey = new Map(history.map((h) => [h.videoKey, h]));
-  const seasons = new Set(episodes.map((e) => e.seasonNumber || 1));
+  const seasons = [...new Set(episodes.map((e) => e.seasonNumber || 1))].sort((a, b) => a - b);
+  const visibleEpisodes = seasonFilter === 'all' ? episodes : episodes.filter((e) => (e.seasonNumber || 1) === seasonFilter);
   const nextToWatch = episodes.find((e) => !progressByKey.get(e.videoKey)?.completed) || episodes[0];
   let lastSeason = 0;
 
@@ -132,10 +161,16 @@ export const SeriesScreen: React.FC<SeriesScreenProps> = ({ series, history, onB
                 <span>Assistir</span>
               </button>
             )}
-            {onSaveOverride && (
-              <button type="button" onClick={openEdit} className="inline-flex h-10 items-center gap-2 rounded-full yc-surface px-4 text-[13.5px] font-semibold text-[var(--yc-text)] transition active:scale-95">
-                <Pencil className="h-4 w-4" />
-                <span>Editar nome e capa</span>
+            {onToggleFavorite && (
+              <button type="button" onClick={() => onToggleFavorite(series)} className="inline-flex h-10 items-center gap-2 rounded-full yc-surface px-4 text-[13.5px] font-semibold text-[var(--yc-text)] transition active:scale-95">
+                <Heart className={`h-4 w-4 ${isFavorite ? 'fill-red-500 text-red-500' : ''}`} />
+                <span>{isFavorite ? 'Favoritado' : 'Favoritar'}</span>
+              </button>
+            )}
+            {(onToggleListVideo || onCreateListWithVideo) && (
+              <button type="button" onClick={() => setListOpen((v) => !v)} className="inline-flex h-10 items-center gap-2 rounded-full yc-surface px-4 text-[13.5px] font-semibold text-[var(--yc-text)] transition active:scale-95">
+                <ListPlus className="h-4 w-4" />
+                <span>Adicionar à lista</span>
               </button>
             )}
             </div>
@@ -188,10 +223,39 @@ export const SeriesScreen: React.FC<SeriesScreenProps> = ({ series, history, onB
           </section>
         )}
 
+        {listOpen && (
+          <section className="yc-surface rounded-3xl p-4 space-y-2">
+            {(lists || []).map((list) => {
+              const inList = list.items.some((it) => it.videoKey === series.videoKey || it.seriesKey === series.seriesKey);
+              return (
+                <button key={list.listId} type="button" onClick={() => onToggleListVideo?.(list.listId, series)} className="flex w-full items-center justify-between rounded-2xl px-3 py-2.5 text-left text-[14px] text-[var(--yc-text)] hover:bg-white/5">
+                  <span className="truncate">{list.name}</span>
+                  {inList && <Check className="h-4 w-4 shrink-0" />}
+                </button>
+              );
+            })}
+            {onCreateListWithVideo && (
+              <div className="flex gap-2 pt-1">
+                <input value={newListName} onChange={(e) => setNewListName(e.target.value)} placeholder="Nova lista" className="min-w-0 flex-1 rounded-full bg-black/25 border border-[var(--yc-border)] px-3.5 py-2 text-[13.5px] text-[var(--yc-text)] outline-none" />
+                <button type="button" disabled={!newListName.trim()} onClick={() => { onCreateListWithVideo(newListName.trim(), series); setNewListName(''); }} className="rounded-full bg-white px-4 text-[13px] font-semibold text-black disabled:opacity-50">Criar</button>
+              </div>
+            )}
+          </section>
+        )}
+
+        {seasons.length > 1 && (
+          <div className="flex gap-2 overflow-x-auto pb-1 -mx-1 px-1">
+            <button type="button" onClick={() => setSeasonFilter('all')} className={`shrink-0 rounded-full px-4 py-2 text-[13px] font-semibold transition ${seasonFilter === 'all' ? 'bg-white text-black' : 'yc-surface text-[var(--yc-text)]'}`}>Todas</button>
+            {seasons.map((season) => (
+              <button key={season} type="button" onClick={() => setSeasonFilter(season)} className={`shrink-0 rounded-full px-4 py-2 text-[13px] font-semibold transition ${seasonFilter === season ? 'bg-white text-black' : 'yc-surface text-[var(--yc-text)]'}`}>Temporada {season}</button>
+            ))}
+          </div>
+        )}
+
         <div className="yc-divide-y">
-          {episodes.map((episode) => {
+          {visibleEpisodes.map((episode) => {
             const season = episode.seasonNumber || 1;
-            const showSeason = seasons.size > 1 && season !== lastSeason;
+            const showSeason = seasonFilter === 'all' && seasons.length > 1 && season !== lastSeason;
             lastSeason = season;
             const progress = progressByKey.get(episode.videoKey);
             const pct = progress && progress.durationSec > 0
@@ -210,7 +274,7 @@ export const SeriesScreen: React.FC<SeriesScreenProps> = ({ series, history, onB
                   className="flex w-full items-center gap-3.5 py-3 text-left hover:opacity-85 transition"
                 >
                   <span className="relative h-[72px] w-[54px] shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
-                    <VideoPoster src={episode.posterUrl || series.posterUrl} title={episode.title} aspect="video" className="h-full w-full" />
+                    <VideoPoster src={series.posterIsCustom ? series.posterUrl : episode.posterUrl || series.posterUrl} title={episode.title} aspect="video" className="h-full w-full" />
                     {progress?.completed && (
                       <span className="absolute inset-0 flex items-center justify-center bg-black/45 text-white">
                         <Check className="h-5 w-5" />

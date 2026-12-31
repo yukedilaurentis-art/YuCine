@@ -46,7 +46,7 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
 
     const load = async () => {
       if (selectedChannel.source === 'telegram') {
-        const res = await fetchTelegramChannelVideos(selectedChannel.id, 0, 24);
+        const res = await fetchTelegramChannelVideos(selectedChannel.id, 0, 150);
         if (!active) return;
         setVideos(res.items);
         setNextOffsetId(res.nextOffsetId);
@@ -74,7 +74,7 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
   const handleLoadMore = async () => {
     if (!selectedChannel || selectedChannel.source !== 'telegram' || !nextOffsetId || loadingMore) return;
     setLoadingMore(true);
-    const res = await fetchTelegramChannelVideos(selectedChannel.id, nextOffsetId, 24);
+    const res = await fetchTelegramChannelVideos(selectedChannel.id, nextOffsetId, 150);
     setVideos((prev) => [...prev, ...res.items]);
     setNextOffsetId(res.nextOffsetId);
     setLoadingMore(false);
