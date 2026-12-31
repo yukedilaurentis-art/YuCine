@@ -142,7 +142,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-[14px] font-semibold text-[var(--yc-text)]">{item.title}</p>
                       <p className="truncate text-[12px] yc-muted">
-                        {[item.episodes?.length ? `${item.episodes.length} ${item.episodes.length === 1 ? 'episódio' : 'episódios'}` : formatDuration(item.duration), item.audioType, item.channelName].filter(Boolean).join(' · ')}
+                        {[item.episodes?.length ? `${item.episodes.length} ${item.episodes.length === 1 ? 'episódio' : 'episódios'}` : item.duration > 0 ? formatDuration(item.duration) : '', item.year, item.genre, item.hasSource ? 'Na sua fonte' : item.catalogOnly ? 'Trailer' : '', item.audioType].filter(Boolean).join(' · ')}
                       </p>
                     </div>
                   </button>
@@ -206,7 +206,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                         </div>
                         <div className="min-w-0 flex-1">
                           <p className="truncate text-[14px] font-semibold text-[var(--yc-text)]">{item.title}</p>
-                          <p className="truncate text-[12px] yc-muted">{[item.episodes?.length ? `${item.episodes.length} ${item.episodes.length === 1 ? 'episódio' : 'episódios'}` : '', item.audioType, item.channelName].filter(Boolean).join(' · ')}</p>
+                          <p className="truncate text-[12px] yc-muted">{[item.episodes?.length ? `${item.episodes.length} ${item.episodes.length === 1 ? 'episódio' : 'episódios'}` : '', item.year, item.genre, item.hasSource ? 'Na sua fonte' : item.catalogOnly ? 'Trailer' : '', item.audioType].filter(Boolean).join(' · ')}</p>
                         </div>
                       </button>
                       <EpisodeEditButton item={item} onEditEpisode={onEditEpisode} className="!right-12 !top-1/2 -translate-y-1/2 !text-[var(--yc-text-muted)] drop-shadow-none" />

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronLeft, Clapperboard, Heart, ListPlus, Pencil, Play, Star } from 'lucide-react';
 import type { UserWatchList, VideoItem } from '../../shared/types';
 import { enrichCatalogItem, fetchCatalogEpisodes, type CatalogEpisode } from '../lib/catalog';
+import { sameWork } from '../lib/catalogLink';
 import { formatDuration } from '../lib/format';
 import { VideoPoster } from './VideoPoster';
 
@@ -67,7 +68,17 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
   useEffect(() => {
     let alive = true;
     void enrichCatalogItem(initialItem).then((enriched) => {
-      if (alive) setItem((prev) => ({ ...enriched, title: prev.title, posterUrl: prev.posterIsCustom ? prev.posterUrl : enriched.posterUrl }));
+      if (alive) setItem((prev) => ({
+        ...enriched,
+        title: prev.title,
+        titleIsCustom: prev.titleIsCustom,
+        posterUrl: prev.posterIsCustom ? prev.posterUrl : enriched.posterUrl,
+        posterIsCustom: prev.posterIsCustom,
+        catalogKey: prev.catalogKey || enriched.catalogKey,
+        hasSource: prev.hasSource,
+        linkedSource: prev.linkedSource,
+        episodes: prev.episodes,
+      }));
     });
     if ((initialItem.catalogKind || initialItem.kindOverride) === 'series') {
       setEpisodesLoading(true);
@@ -79,30 +90,51 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialItem.videoKey]);
 
-  const seasons = useMemo(
-    () => [...new Set(episodes.map((ep) => ep.season))].sort((a, b) => a - b),
-    [episodes]
-  );
-  const selectedSeason = seasonFilter !== null && seasons.includes(seasonFilter) ? seasonFilter : seasons[0];
-  const visibleEpisodes = episodes.filter((ep) => ep.season === selectedSeason);
-
+  // Fonte vinculada dentro do card da biblioteca, ou fonte achada ao abrir.
+  const effectiveSource = sourceItem || item.linkedSource || null;
   // Episódios que a fonte da pessoa tem, por temporada x episódio.
   const sourceEpisodes = useMemo(() => {
     const map = new Map<string, VideoItem>();
-    for (const episode of sourceItem?.episodes || []) {
+    for (const episode of [...(effectiveSource?.episodes || []), ...(item.episodes || [])]) {
       map.set(`${episode.seasonNumber || 1}x${episode.episodeNumber || 0}`, episode);
     }
-    if (sourceItem && !sourceItem.episodes?.length && sourceItem.episodeNumber) {
-      map.set(`${sourceItem.seasonNumber || 1}x${sourceItem.episodeNumber}`, sourceItem);
+    if (effectiveSource && !effectiveSource.episodes?.length && effectiveSource.episodeNumber) {
+      map.set(`${effectiveSource.seasonNumber || 1}x${effectiveSource.episodeNumber}`, effectiveSource);
     }
     return map;
-  }, [sourceItem]);
+  }, [effectiveSource, item.episodes]);
+  // Episodios oficiais + episodios que so existem na fonte: se o catalogo
+  // nao conhece a serie (ou conhece pela metade), a fonte vinculada nao
+  // some da tela.
+  const displayEpisodes = useMemo<CatalogEpisode[]>(() => {
+    const byKey = new Map<string, CatalogEpisode>();
+    for (const episode of episodes) byKey.set(`${episode.season}x${episode.episode}`, episode);
+    for (const [key, source] of sourceEpisodes) {
+      if (!byKey.has(key)) {
+        byKey.set(key, {
+          season: source.seasonNumber || 1,
+          episode: source.episodeNumber || 0,
+          name: `Episódio ${source.episodeNumber || ''}`.trim(),
+          airdate: '',
+          runtime: source.duration ? Math.round(source.duration / 60) : 0,
+        });
+      }
+    }
+    return [...byKey.values()].sort((a, b) => a.season - b.season || a.episode - b.episode);
+  }, [episodes, sourceEpisodes]);
+  const seasons = useMemo(
+    () => [...new Set(displayEpisodes.map((ep) => ep.season))].sort((a, b) => a - b),
+    [displayEpisodes]
+  );
+  const selectedSeason = seasonFilter !== null && seasons.includes(seasonFilter) ? seasonFilter : seasons[0];
+  const visibleEpisodes = displayEpisodes.filter((ep) => ep.season === selectedSeason);
   const sourceQueue = useMemo(
     () => [...sourceEpisodes.values()].sort((a, b) =>
       (a.seasonNumber || 1) - (b.seasonNumber || 1) || (a.episodeNumber || 0) - (b.episodeNumber || 0)),
     [sourceEpisodes]
   );
-  const canWatchMovie = Boolean(!isSeries && sourceItem && !sourceItem.episodes?.length);
+  const movieSource = !isSeries ? (effectiveSource?.episodes?.[0] || effectiveSource) : null;
+  const canWatchMovie = Boolean(movieSource);
   const firstSourceEpisode = sourceQueue[0];
 
   const openTrailer = () => {
@@ -134,12 +166,12 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
             <p className="text-[12.5px] yc-muted font-mono-num">
               {[isSeries ? 'Série' : 'Filme', item.year, item.genre,
                 !isSeries && item.duration > 0 ? formatDuration(item.duration) : '',
-                isSeries && episodes.length ? `${episodes.length} episódios` : '']
+                isSeries && displayEpisodes.length ? `${displayEpisodes.length} episódios` : '']
                 .filter(Boolean).join(' · ')}
             </p>
             <div className="flex flex-wrap items-center gap-2">
-              {canWatchMovie && sourceItem && (
-                <button type="button" onClick={() => onWatch(sourceItem)} className="inline-flex h-10 shrink-0 items-center gap-2 rounded-full bg-white px-5 text-[14px] font-semibold text-black shadow-lg shadow-black/40 transition active:scale-95">
+              {canWatchMovie && movieSource && (
+                <button type="button" onClick={() => onWatch(movieSource)} className="inline-flex h-10 shrink-0 items-center gap-2 rounded-full bg-white px-5 text-[14px] font-semibold text-black shadow-lg shadow-black/40 transition active:scale-95">
                   <Play className="h-4 w-4 fill-current" /><span>Assistir</span>
                 </button>
               )}
@@ -170,7 +202,7 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
                 </button>
               )}
             </div>
-            {searchingSource && !sourceItem && (
+            {searchingSource && !effectiveSource && (
               <p className="text-[12px] yc-muted">Procurando na sua fonte</p>
             )}
             {!searchingSource && !canWatchMovie && !firstSourceEpisode && (
@@ -238,7 +270,7 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
         {listOpen && (
           <section className="yc-surface rounded-3xl p-4 space-y-2">
             {(lists || []).map((list) => {
-              const inList = list.items.some((it) => it.videoKey === item.videoKey);
+              const inList = list.items.some((it) => sameWork(it, item));
               return (
                 <button key={list.listId} type="button" onClick={() => onToggleListVideo?.(list.listId, item)} className="flex w-full items-center justify-between rounded-2xl px-3 py-2.5 text-left text-[14px] text-[var(--yc-text)] hover:bg-white/5">
                   <span className="truncate">{list.name}</span>
@@ -266,7 +298,7 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
                 ))}
               </div>
             )}
-            {episodesLoading && episodes.length === 0 ? (
+            {episodesLoading && displayEpisodes.length === 0 ? (
               <div className="space-y-3">
                 {Array.from({ length: 5 }).map((_, i) => (
                   <div key={i} className="flex items-center gap-3.5">

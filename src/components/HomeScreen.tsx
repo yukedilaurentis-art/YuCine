@@ -5,6 +5,7 @@ import { canonicalSeriesKey, normalizeMediaKey } from '../lib/dedupe';
 import { formatDuration, formatRemaining } from '../lib/format';
 import { VideoPoster } from './VideoPoster';
 import { CATALOG_GENRE_DEFS, genreMatches, type CatalogGenreRow } from '../lib/catalog';
+import { linkSourceItems, sameWork } from '../lib/catalogLink';
 import { EpisodeEditButton } from './EpisodeEdit';
 import { YuCineLogo } from './YuCineLogo';
 
@@ -83,19 +84,34 @@ function matchesHomeFilter(item: VideoItem, filter: HomeFilter): boolean {
 function itemKeys(item: VideoItem): string[] {
   const keys = new Set<string>();
   if (item.videoKey) keys.add(`video:${item.videoKey}`);
+  if (item.catalogKey) keys.add(`catalog:${item.catalogKey}`);
   if (isSeriesItem(item)) {
     const seriesKey = item.seriesKey || canonicalSeriesKey(item);
     if (seriesKey) keys.add(`series:${seriesKey}`);
   }
   // Mesmo titulo/ano nunca aparece em duas fileiras, nem catalogo de um
-  // lado e fonte do outro: e um card so para a obra.
-  keys.add(`media:${normalizeMediaKey(item.seriesTitle || item.rawTitle || item.title, item.year)}`);
-  keys.add(`media:${normalizeMediaKey(item.seriesTitle || item.rawTitle || item.title, '')}`);
+  // lado e fonte do outro: e um card so para a obra. Nome original, nome
+  // editado e nome da biblioteca contam como a mesma identidade.
+  for (const title of [item.title, item.seriesTitle, item.posterSearchTitle, item.rawTitle]) {
+    if (!title) continue;
+    keys.add(`media:${normalizeMediaKey(title, item.year)}`);
+    keys.add(`media:${normalizeMediaKey(title, '')}`);
+  }
   for (const episode of item.episodes || []) {
     if (episode.videoKey) keys.add(`video:${episode.videoKey}`);
   }
   for (const alternative of item.alternatives || []) {
     if (alternative.videoKey) keys.add(`video:${alternative.videoKey}`);
+  }
+  if (item.linkedSource) {
+    keys.add(`video:${item.linkedSource.videoKey}`);
+    if (item.linkedSource.seriesKey) keys.add(`series:${item.linkedSource.seriesKey}`);
+    for (const episode of item.linkedSource.episodes || []) {
+      if (episode.videoKey) keys.add(`video:${episode.videoKey}`);
+    }
+    for (const alternative of item.linkedSource.alternatives || []) {
+      if (alternative.videoKey) keys.add(`video:${alternative.videoKey}`);
+    }
   }
   return [...keys];
 }
@@ -185,9 +201,9 @@ const VideoCard: React.FC<{
             priority={priority}
             className="h-full w-full transition-transform duration-300 group-hover:scale-[1.03]"
           />
-          {(item.catalogOnly || item.episodes?.length || item.duration > 0) && (
-            <span className="absolute bottom-2 right-2 rounded-lg bg-black/70 backdrop-blur-md px-1.5 py-0.5 text-[10.5px] text-white font-mono-num">
-              {item.catalogOnly ? 'Trailer' : item.episodes?.length ? `${item.episodes.length} eps` : formatDuration(item.duration)}
+          {(item.hasSource || item.catalogOnly || item.episodes?.length || item.duration > 0) && (
+            <span className={`absolute bottom-2 right-2 rounded-lg backdrop-blur-md px-1.5 py-0.5 text-[10.5px] text-white ${item.hasSource ? 'bg-[var(--yc-accent)] font-semibold' : 'bg-black/70 font-mono-num'}`}>
+              {item.hasSource ? 'Na sua fonte' : item.catalogOnly ? 'Trailer' : item.episodes?.length ? `${item.episodes.length} eps` : formatDuration(item.duration)}
             </span>
           )}
         </div>
@@ -280,9 +296,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   }, [catalogMovies, catalogReleases, catalogSeries, featured, filterList, filteredCatalog, filteredForYou, filteredRecent]);
   const heroItem = heroItems[Math.min(heroIndex, Math.max(0, heroItems.length - 1))] || null;
   const heroIsFavorite = heroItem
-    ? favorites.some((favorite) =>
-        favorite.videoKey === heroItem.videoKey ||
-        normalizeMediaKey(favorite.title, favorite.year) === normalizeMediaKey(heroItem.title, heroItem.year))
+    ? favorites.some((favorite) => sameWork(favorite, heroItem))
     : false;
 
   useEffect(() => {
@@ -320,7 +334,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
     // Novelinhas sao series: entram na fileira Series (e podem aparecer em
     // Para voce), sem fileira separada repetindo os mesmos titulos.
-    const novelinhaCards: VideoItem[] = novelinhaGroups
+    const novelinhaSourceCards: VideoItem[] = novelinhaGroups
       .filter((group) => group.episodes.length > 0)
       .map((group) => ({
             ...group.episodes[0],
@@ -337,26 +351,28 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             seasonNumber: undefined,
             episodes: group.episodes,
           }));
+    const novelinhaCards = linkSourceItems(novelinhaSourceCards, [
+      ...catalogReleases,
+      ...catalogMovies,
+      ...catalogSeries,
+      ...catalogGenres.flatMap((row) => row.items),
+    ]);
 
     // Novidades reserva os mais recentes primeiro; Para voce e exibida antes,
     // mas pega recomendacoes diferentes, sem repetir as novidades.
     const novidades = take([...filteredRecent, ...filteredCatalog]);
     const paraVoce = take([...filteredForYou, ...filteredCatalog, ...filterList(novelinhaCards)]);
-    // Lançamentos do catálogo público (filme e série do mundo, com capa).
-    // Título que a pessoa já tem na fonte não repete: vale o da fonte.
-    const sourceTitles = new Set(filteredCatalog.map((item) =>
-      `media:${normalizeMediaKey(item.title, item.year)}`));
-    const catalogOnly = (items: VideoItem[]) =>
-      filterList(items).filter((item) => !sourceTitles.has(`media:${normalizeMediaKey(item.title, item.year)}`));
-    const lancamentos = take(catalogOnly(catalogReleases));
+    // Lançamentos do catálogo público ja vem vinculados: titulo que a
+    // pessoa tem na fonte entra aqui com "Na sua fonte", sem duplicar.
+    const lancamentos = take(filterList(catalogReleases));
     const series = take([
       ...filteredCatalog.filter(isSeriesItem),
       ...filterList(novelinhaCards),
-      ...catalogOnly(catalogSeries),
+      ...filterList(catalogSeries),
     ]);
     const filmes = take([
       ...filteredCatalog.filter((item) => !isSeriesItem(item)),
-      ...catalogOnly(catalogMovies),
+      ...filterList(catalogMovies),
     ]);
     // Generos rolando para baixo: terror, suspense, romance, LGBT e
     // bastante coisa. Titulo da fonte que casa com o genero entra na
@@ -369,7 +385,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         title: row.title,
         items: take([
           ...catalogItems.filter((item) => genreMatches(item, row.id) && matchesHomeFilter(item, activeFilter)),
-          ...catalogOnly(row.items),
+          ...filterList(row.items),
         ]),
       }))
       .filter((row) => row.items.length > 0);

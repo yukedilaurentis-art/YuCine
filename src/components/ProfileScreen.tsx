@@ -445,7 +445,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-[14.5px] font-semibold text-[var(--yc-text)]">{item.title}</p>
                         <p className="mt-0.5 text-[12px] yc-muted font-mono-num">
-                          {[item.episodes?.length ? `${item.episodes.length} ${item.episodes.length === 1 ? 'episódio' : 'episódios'}` : '', item.year, item.audioType, !item.episodes?.length && item.duration > 0 ? formatDuration(item.duration) : '']
+                          {[item.episodes?.length ? `${item.episodes.length} ${item.episodes.length === 1 ? 'episódio' : 'episódios'}` : '', item.year, item.genre, item.hasSource ? 'Na sua fonte' : item.catalogOnly ? 'Trailer' : '', item.audioType, !item.episodes?.length && item.duration > 0 ? formatDuration(item.duration) : '']
                             .filter(Boolean)
                             .join(' · ')}
                         </p>

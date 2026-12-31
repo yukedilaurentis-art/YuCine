@@ -3,6 +3,7 @@ import { ChevronLeft, EyeOff, Loader2, Tv } from 'lucide-react';
 import type { ChannelItem, SeriesOverride, VideoItem } from '../../shared/types';
 import { fetchPublicCatalog, fetchTelegramChannelVideos } from '../lib/api';
 import { groupDuplicateVideos } from '../lib/dedupe';
+import { linkSourceItems } from '../lib/catalogLink';
 import { formatDuration } from '../lib/format';
 import { VideoPoster } from './VideoPoster';
 import { EpisodeEditButton } from './EpisodeEdit';
@@ -19,6 +20,7 @@ interface ChannelsScreenProps {
   onOpenTelegramSettings: () => void;
   onHideChannel?: (channel: ChannelItem) => void;
   seriesOverrides?: SeriesOverride[];
+  catalogItems?: VideoItem[];
   onEditEpisode?: (item: VideoItem) => void;
 }
 
@@ -33,6 +35,7 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
   onOpenTelegramSettings,
   onHideChannel,
   seriesOverrides,
+  catalogItems,
   onEditEpisode,
 }) => {
   const [videos, setVideos] = useState<VideoItem[]>([]);
@@ -86,6 +89,12 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
   const groupedVideos = useMemo(
     () => groupDuplicateVideos(videos),
     [videos, seriesOverrides, autoArtNonce]
+  );
+  // Cada coisa do canal entra vinculada ao filme/serie da biblioteca;
+  // o canal so aparece como fonte dentro do card, para assistir.
+  const linkedVideos = useMemo(
+    () => linkSourceItems(groupedVideos, catalogItems || [], seriesOverrides),
+    [groupedVideos, catalogItems, seriesOverrides]
   );
 
   // Canal de serie com muita temporada: a primeira pagina pode comecar na
@@ -177,11 +186,11 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
           ) : (
             <>
               <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 items-start">
-                {groupedVideos.map((item) => (
+                {linkedVideos.map((item) => (
                   <div key={item.videoKey} className="relative w-full">
                   <button
                     type="button"
-                    onClick={() => onPlay(item, groupedVideos)}
+                    onClick={() => onPlay(item, linkedVideos)}
                     className="yc-card group w-full"
                   >
                     <div className="relative overflow-hidden rounded-2xl border border-[var(--yc-border)]">
@@ -199,9 +208,14 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
                           {item.episodes?.length ? `${item.episodes.length} eps` : formatDuration(item.duration)}
                         </span>
                       )}
+                      {item.hasSource && (
+                        <span className="absolute bottom-2 left-2 rounded-lg bg-[var(--yc-accent)] px-2 py-0.5 text-[11px] font-semibold text-white">
+                          Na sua fonte
+                        </span>
+                      )}
                     </div>
                     <p className="yc-card-title text-[13.5px] font-semibold text-[var(--yc-text)]">{item.title}</p>
-                    <p className="yc-card-sub text-[11.5px] yc-muted">{item.audioType || '\u00a0'}</p>
+                    <p className="yc-card-sub text-[11.5px] yc-muted">{[item.year, item.audioType].filter(Boolean).join(' · ') || '\u00a0'}</p>
                   </button>
                   <EpisodeEditButton item={item} onEditEpisode={onEditEpisode} />
                   </div>
