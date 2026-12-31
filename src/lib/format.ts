@@ -37,13 +37,17 @@ export function isSafeMediaUrl(url?: string): boolean {
   return url.startsWith('/api/') || url.startsWith('blob:') || /^https?:\/\//i.test(url);
 }
 
+// Paletas vivas o bastante para o fundo sem capa nunca parecer vazio/preto,
+// escuras o bastante para o titulo branco continuar legivel.
 const POSTER_PALETTES = [
-  ['#1d2671', '#5c258d'],
-  ['#0f2027', '#2c5364'],
-  ['#23074d', '#6a1b9a'],
-  ['#16222a', '#3a6073'],
-  ['#1a1a2e', '#4a26ab'],
-  ['#0c1838', '#3358d4'],
+  ['#3b1d8f', '#9333ea'],
+  ['#0e4d64', '#14b8a6'],
+  ['#6d28d9', '#db2777'],
+  ['#1e40af', '#38bdf8'],
+  ['#7c2d12', '#f97316'],
+  ['#14532d', '#22c55e'],
+  ['#831843', '#ec4899'],
+  ['#312e81', '#6366f1'],
 ];
 
 export function posterGradientFor(seed: string): string {

@@ -202,12 +202,16 @@ export async function fetchTelegramChannels(sources?: TelegramSourcePrefs): Prom
 export async function fetchTelegramChannelVideos(
   channelId: string,
   offsetId = 0,
-  limit = 24
+  limit = 24,
+  fast = false
 ): Promise<{ items: VideoItem[]; nextOffsetId: number; channel?: ChannelItem }> {
   const params = new URLSearchParams({
     offsetId: String(offsetId),
     limit: String(limit),
   });
+  // fast=1 (home): servidor devolve Telegram + Drive ja em cache na hora e
+  // varre o Drive em segundo plano, sem travar a abertura.
+  if (fast) params.set('fast', '1');
   let res: Response;
   try {
     res = await fetchWithRetry(
@@ -294,22 +298,21 @@ export function prefetchVideoStart(streamUrl?: string) {
 }
 
 const prefetchedPosters = new Set<string>();
-export function prefetchPosters(urls: Array<string | undefined>, limit = 28) {
+export function prefetchPosters(urls: Array<string | undefined>, limit = 8) {
   const token = getCachedMediaToken();
-  const queue = [...new Set(urls.filter(Boolean).map((u) => withFreshMediaToken(u as string, token)))].slice(0, limit)
-    .filter((u) => !prefetchedPosters.has(u.split('?')[0]));
+  const queue = [...new Set(urls.filter(Boolean).map((u) => withFreshMediaToken(u as string, token)))]
+    .filter((u) => !prefetchedPosters.has(u.split('?')[0]))
+    .slice(0, limit);
   let i = 0;
   const worker = () => {
-    while (i < queue.length) {
-      const url = queue[i++];
-      prefetchedPosters.add(url.split('?')[0]);
-      const img = new Image();
-      img.decoding = 'async';
-      (img as HTMLImageElement & { fetchPriority?: string }).fetchPriority = 'high';
-      img.src = url;
-      // 6 em paralelo: aquece SW/cache sem disputar com a tela.
-      if (i % 6 === 0) { window.setTimeout(worker, 0); return; }
-    }
+    if (i >= queue.length) return;
+    const url = queue[i++];
+    prefetchedPosters.add(url.split('?')[0]);
+    const img = new Image();
+    img.decoding = 'async';
+    img.onload = img.onerror = () => worker();
+    img.src = url;
   };
-  worker();
+  // So 3 por vez: aquecimento nunca disputa com as capas visiveis.
+  for (let k = 0; k < Math.min(3, queue.length); k++) worker();
 }

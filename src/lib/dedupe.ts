@@ -73,5 +73,74 @@ export function groupDuplicateVideos(items: VideoItem[]): VideoItem[] {
     });
   }
 
-  return output;
+  return groupSeriesVideos(output);
+}
+
+export function episodeLabel(v: VideoItem): string {
+  if (v.episodeNumber) {
+    return v.seasonNumber && v.seasonNumber > 1
+      ? `T${v.seasonNumber} · Episódio ${v.episodeNumber}`
+      : `Episódio ${v.episodeNumber}`;
+  }
+  return v.title;
+}
+
+function sortEpisodes(items: VideoItem[]): VideoItem[] {
+  return [...items].sort((a, b) => {
+    const sa = a.seasonNumber || 1;
+    const sb = b.seasonNumber || 1;
+    if (sa !== sb) return sa - sb;
+    const ea = a.episodeNumber || 0;
+    const eb = b.episodeNumber || 0;
+    if (ea !== eb) return ea - eb;
+    return (a.date || 0) - (b.date || 0);
+  });
+}
+
+// Serie vira um card so: episodios (13x1, 13x2...) ou pasta do Drive com
+// nome da serie agrupam, ordenados. Tocar no card abre a lista de episodios.
+export function groupSeriesVideos(items: VideoItem[]): VideoItem[] {
+  const groups = new Map<string, VideoItem[]>();
+  const singles: Array<{ index: number; item: VideoItem }> = [];
+  const firstIndex = new Map<string, number>();
+
+  items.forEach((item, index) => {
+    if (item.episodes?.length) { singles.push({ index, item }); return; }
+    const key = item.seriesKey && item.episodeNumber
+      ? `${item.channelId}:${item.seriesKey}`
+      : '';
+    if (!key) { singles.push({ index, item }); return; }
+    if (!firstIndex.has(key)) firstIndex.set(key, index);
+    const list = groups.get(key) || [];
+    list.push(item);
+    groups.set(key, list);
+  });
+
+  const placed: Array<{ index: number; item: VideoItem }> = [...singles];
+  for (const [key, list] of groups) {
+    const episodes = sortEpisodes(list);
+    const distinct = new Set(episodes.map((e) => `${e.seasonNumber || 1}x${e.episodeNumber}`));
+    if (episodes.length < 2 || distinct.size < 2) {
+      episodes.forEach((item) => placed.push({ index: firstIndex.get(key) || 0, item }));
+      continue;
+    }
+    const first = episodes[0];
+    const poster = episodes.find((e) => e.posterUrl)?.posterUrl || first.posterUrl;
+    const title = first.folderName || first.seriesTitle || first.title;
+    placed.push({
+      index: firstIndex.get(key) || 0,
+      item: {
+        ...first,
+        title,
+        rawTitle: title,
+        posterUrl: poster,
+        duration: 0,
+        episodeNumber: undefined,
+        seasonNumber: undefined,
+        episodes,
+      },
+    });
+  }
+
+  return placed.sort((a, b) => a.index - b.index).map((p) => p.item);
 }
