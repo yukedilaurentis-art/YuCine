@@ -149,6 +149,7 @@ const VALID_SOURCES = new Set<VideoSource>([
   'pixabay',
   'catalog',
   'website',
+  'youtube',
 ]);
 
 function normalizeVideoSource(raw: unknown): VideoSource {
@@ -382,9 +383,13 @@ export function normalizeWebSources(raw: unknown): WebSource[] {
         const posterSearchTitle = cleanWorkTitle(String(item.posterSearchTitle || '').slice(0, 200));
         const description = sanitizeSavedContext(String(item.description || ''), 600);
         const fallbackTitle = [rawTitle, folderName, posterSearchTitle, description.split('\n')[0] || ''].join('\n');
+        const youtubeVideoId = /^[A-Za-z0-9_-]{11}$/.test(String(item.youtubeVideoId || ''))
+          ? String(item.youtubeVideoId)
+          : '';
+        const isYouTubeItem = item.source === 'youtube' && Boolean(youtubeVideoId);
         items.push({
           videoKey,
-          source: item.source === 'drive' ? 'drive' : 'website',
+          source: isYouTubeItem ? 'youtube' : item.source === 'drive' ? 'drive' : 'website',
           title: titleIsCustom && !isCodeJunkTitle(itemTitle) ? itemTitle : cleanSavedTitle(itemTitle, fallbackTitle),
           titleIsCustom: titleIsCustom || undefined,
           documentLink: item.documentLink === true || undefined,
@@ -393,9 +398,15 @@ export function normalizeWebSources(raw: unknown): WebSource[] {
           rawTitle: rawTitle || (isCodeJunkTitle(itemTitle) ? '' : itemTitle),
           description: description || undefined,
           channelId: id,
-          channelName: title,
+          channelName: isYouTubeItem
+            ? (String(item.channelName || '').startsWith('YouTube') ? String(item.channelName).slice(0, 120) : 'YouTube')
+            : title,
           posterUrl: safeUrl(String(item.posterUrl || '')).slice(0, 8192),
-          streamUrl,
+          streamUrl: isYouTubeItem
+            ? `https://www.youtube-nocookie.com/embed/${youtubeVideoId}?autoplay=1&playsinline=1&rel=0&enablejsapi=1&controls=0`
+            : streamUrl,
+          youtubeVideoId: isYouTubeItem ? youtubeVideoId : undefined,
+          youtubeUrl: isYouTubeItem ? `https://www.youtube.com/watch?v=${youtubeVideoId}` : undefined,
           duration: clamp(Math.round(Number(item.duration || 0)), 0, 86400),
           sizeBytes: clamp(Math.round(Number(item.sizeBytes || 0)), 0, 100000000000),
           year: String(item.year || parseCleanMediaTitle(itemTitle, String(item.rawTitle || '')).year || '').slice(0, 12),
@@ -436,9 +447,10 @@ export function normalizeWebSources(raw: unknown): WebSource[] {
     }
     const now = Date.now();
     const realItems = items.filter(isRealSourceWork);
-    const sourceKind = e.sourceKind === 'pdf' || e.sourceKind === 'pdf-file'
+    const sourceKind = e.sourceKind === 'pdf' || e.sourceKind === 'pdf-file' || e.sourceKind === 'youtube'
       ? e.sourceKind
-      : /\/pdf-import\//.test(url) ? 'pdf-file' as const : 'website' as const;
+      : /\/pdf-import\//.test(url) ? 'pdf-file' as const
+        : /(?:youtube\.com|youtu\.be)/i.test(url) ? 'youtube' as const : 'website' as const;
     const pdfLinkCount = clamp(Math.round(Number(e.pdfLinkCount || 0)), 0, 100000000);
     out.push({
       id,
@@ -860,6 +872,8 @@ function serializeSavedEpisode(item: VideoItem, parentPoster = ''): Record<strin
     catalogKey: (item.catalogKey || '').slice(0, 160),
     hasSource: Boolean(item.hasSource || item.linkedSource),
     titleIsCustom: Boolean(item.titleIsCustom),
+    youtubeVideoId: item.youtubeVideoId || '',
+    youtubeUrl: safeUrl(item.youtubeUrl),
   };
 }
 function serializeSavedAlternatives(item: VideoItem): Record<string, unknown>[] {
@@ -875,6 +889,8 @@ function serializeSavedAlternatives(item: VideoItem): Record<string, unknown>[] 
     sizeBytes: clamp(Math.round(alt.sizeBytes || 0), 0, 100000000000),
     telegramKind: alt.telegramKind || '',
     audioType: alt.audioType || '',
+    youtubeVideoId: alt.youtubeVideoId || '',
+    youtubeUrl: safeUrl(alt.youtubeUrl),
   }));
 }
 function serializeSavedItem(item: VideoItem): Record<string, unknown> {
@@ -939,6 +955,8 @@ function deserializeSavedEpisode(raw: unknown, parent?: Record<string, unknown>)
     catalogKey: cleanText(data.catalogKey, 160) || undefined,
     hasSource: data.hasSource === true || undefined,
     titleIsCustom: data.titleIsCustom === true || undefined,
+    youtubeVideoId: /^[A-Za-z0-9_-]{11}$/.test(cleanText(data.youtubeVideoId, 20)) ? cleanText(data.youtubeVideoId, 20) : undefined,
+    youtubeUrl: safeUrl(cleanText(data.youtubeUrl, 200)) || undefined,
   };
 }
 function deserializeSavedAlternatives(raw: unknown): VideoItem['alternatives'] {
@@ -962,6 +980,8 @@ function deserializeSavedAlternatives(raw: unknown): VideoItem['alternatives'] {
       sizeBytes: clamp(Math.round(Number(data.sizeBytes || 0)), 0, 100000000000),
       telegramKind: telegramKind === 'channel' || telegramKind === 'group' || telegramKind === 'saved' ? telegramKind : undefined,
       audioType: audioType === 'Dublado' || audioType === 'Legendado' ? audioType : undefined,
+      youtubeVideoId: /^[A-Za-z0-9_-]{11}$/.test(cleanText(data.youtubeVideoId, 20)) ? cleanText(data.youtubeVideoId, 20) : undefined,
+      youtubeUrl: safeUrl(cleanText(data.youtubeUrl, 200)) || undefined,
     }];
   });
   return alternatives.length ? alternatives : undefined;
