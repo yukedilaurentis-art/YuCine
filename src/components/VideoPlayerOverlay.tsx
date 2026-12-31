@@ -2,21 +2,15 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   Check,
-  ChevronDown,
   Heart,
   ListPlus,
-  Maximize,
-  Minimize2,
   Pause,
   PictureInPicture2,
   Play,
   Plus,
-  RotateCcw,
-  RotateCw,
   SlidersHorizontal,
   Star,
   Subtitles,
-  Pencil,
   X,
 } from 'lucide-react';
 import type { UserWatchList, VideoItem, VideoSourceOption } from '../../shared/types';
@@ -25,7 +19,7 @@ import { episodeLabel, isKnownTooShortDuration, withoutTooShortVideos } from '..
 import { VideoPoster } from './VideoPoster';
 import { EpisodeEditButton } from './EpisodeEdit';
 import { prefetchVideoStart, refreshMediaToken, withFreshMediaToken } from '../lib/api';
-import { YuCineLogo } from './YuCineLogo';
+import { PlayerControls } from './PlayerControls';
 import { episodeDisplayTitle } from '../../shared/displayTitle';
 
 interface VideoPlayerOverlayProps {
@@ -103,6 +97,8 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(video.duration || 0);
   const [controlsVisible, setControlsVisible] = useState(true);
+  const [locked, setLocked] = useState(false);
+  const [lockVisible, setLockVisible] = useState(false);
   const [speed, setSpeed] = useState(defaultSpeed);
   const [showOptions, setShowOptions] = useState(false);
   const [showListsModal, setShowListsModal] = useState(false);
@@ -364,10 +360,10 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
 
   // Auto-hide controls while playing
   useEffect(() => {
-    if (!playing || !controlsVisible || showOptions || showListsModal || showRatingModal || showChannelModal) return;
+    if (!playing || !controlsVisible || locked || showOptions || showListsModal || showRatingModal || showChannelModal) return;
     const t = setTimeout(() => setControlsVisible(false), 3200);
     return () => clearTimeout(t);
-  }, [playing, controlsVisible, showOptions, showListsModal, showRatingModal, showChannelModal]);
+  }, [playing, controlsVisible, locked, showOptions, showListsModal, showRatingModal, showChannelModal]);
 
   // Media Session API for background playback & lock-screen controls
   useEffect(() => {
@@ -500,6 +496,17 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     }
   };
 
+  const handleCast = () => {
+    const el = videoRef.current as (HTMLVideoElement & {
+      webkitShowPlaybackTargetPicker?: () => void;
+      remote?: { prompt?: () => Promise<void> };
+    }) | null;
+    try {
+      if (el?.webkitShowPlaybackTargetPicker) el.webkitShowPlaybackTargetPicker();
+      else void el?.remote?.prompt?.().catch(() => undefined);
+    } catch { /* sistema decide */ }
+  };
+
   // Tela cheia sincrona no toque: no iPhone abre o player do iOS,
   // que e onde o PiP ao sair do app acontece
   const handleFullscreen = () => {
@@ -593,7 +600,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
                 transition: miniDragging ? 'none' : 'left 220ms ease, top 220ms ease',
               }
         }
-        onClick={() => { if (isExpanded) setControlsVisible((v) => !v); }}
+        onClick={() => { if (!isExpanded) return; if (locked) setLockVisible((v) => !v); else setControlsVisible((v) => !v); }}
         onPointerDown={handleMiniPointerDown}
         onPointerMove={handleMiniPointerMove}
         onPointerUp={handleMiniPointerEnd}
@@ -771,141 +778,39 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
             </div>
           )}
 
-          {/* Controls Overlay */}
           {isExpanded && (
-          <div
-            className={`absolute inset-0 z-20 flex flex-col justify-between transition-opacity duration-200 ${
-              controlsVisible || !playing ? 'opacity-100' : 'opacity-0 pointer-events-none'
-            }`}
-            style={{
-              background:
-                'linear-gradient(180deg, rgba(0,0,0,0.62) 0%, rgba(0,0,0,0.12) 45%, rgba(0,0,0,0.78) 100%)',
-            }}
-          >
-            {/* Top Bar */}
-            <div className="flex items-center justify-between px-3 py-2.5" onClick={(e) => e.stopPropagation()}>
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  aria-label="Minimizar"
-                  onClick={onMinimize}
-                  className="flex h-10 w-10 items-center justify-center rounded-full bg-black/45 text-white hover:bg-black/70"
-                >
-                  <ChevronDown className="h-5 w-5" />
-                </button>
-              </div>
-              <YuCineLogo size="sm" wordmarkTone="light" />
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  aria-label="Opções de reprodução"
-                  onClick={() => setShowOptions(true)}
-                  className="flex h-10 w-10 items-center justify-center rounded-full bg-black/45 text-white hover:bg-black/70"
-                >
-                  <SlidersHorizontal className="h-4.5 w-4.5" />
-                </button>
-                <button
-                  type="button"
-                  aria-label="Fechar player"
-                  onClick={onClose}
-                  className="flex h-10 w-10 items-center justify-center rounded-full bg-black/45 text-white hover:bg-black/70"
-                >
-                  <X className="h-5 w-5" />
-                </button>
-              </div>
-            </div>
-
-            {/* Center Transport Controls */}
-            <div className="flex items-center justify-center gap-7" onClick={(e) => e.stopPropagation()}>
-              <button
-                type="button"
-                aria-label="Voltar 10 segundos"
-                onClick={() => seekBy(-10)}
-                className="flex h-12 w-12 items-center justify-center rounded-full bg-black/40 text-white hover:bg-black/65 transition"
-              >
-                <RotateCcw className="h-6 w-6" />
-              </button>
-              <button
-                type="button"
-                aria-label={playing ? 'Pausar' : 'Reproduzir'}
-                onClick={togglePlay}
-                className="flex h-16 w-16 items-center justify-center rounded-full bg-white/95 text-black shadow-xl active:scale-95 transition"
-              >
-                {loadingMedia && !playing ? (
-                  <span className="h-6 w-6 animate-spin rounded-full border-2 border-black/30 border-t-black" />
-                ) : playing ? (
-                  <Pause className="h-7 w-7 fill-current" />
-                ) : (
-                  <Play className="h-7 w-7 fill-current ml-1" />
-                )}
-              </button>
-              <button
-                type="button"
-                aria-label="Avançar 10 segundos"
-                onClick={() => seekBy(10)}
-                className="flex h-12 w-12 items-center justify-center rounded-full bg-black/40 text-white hover:bg-black/65 transition"
-              >
-                <RotateCw className="h-6 w-6" />
-              </button>
-            </div>
-
-            {/* Bottom Scrub Bar + PiP / Fullscreen */}
-            <div className="px-3 pb-2.5 space-y-1.5" onClick={(e) => e.stopPropagation()}>
-              <input
-                type="range"
-                min={0}
-                max={Math.max(duration, 1)}
-                step={0.5}
-                value={Math.min(currentTime, Math.max(duration, 1))}
-                onChange={(e) => handleScrub(Number(e.target.value))}
-                aria-label="Progresso do vídeo"
-                className="w-full h-1.5 accent-violet-500 cursor-pointer"
-              />
-              <div className="flex items-center justify-between text-[12px] text-white/90 font-mono-num">
-                <span>
-                  {formatDuration(currentTime) || '0:00'} / {formatDuration(duration) || '0:00'}
-                </span>
-                <div className="flex items-center gap-1">
+            <PlayerControls
+              playing={playing}
+              currentTime={currentTime}
+              duration={duration}
+              visible={controlsVisible}
+              locked={locked}
+              lockVisible={lockVisible}
+              hasNext={Boolean(related[0])}
+              onTogglePlay={togglePlay}
+              onSeekBy={seekBy}
+              onScrub={handleScrub}
+              onNext={() => related[0] && onSelectVideo(related[0])}
+              onMinimize={onMinimize}
+              onCast={handleCast}
+              onToggleLock={() => { setLocked((value) => !value); setLockVisible(true); setControlsVisible(true); }}
+              onFullscreen={handleFullscreen}
+              extraRight={(
+                <>
                   {video.subtitleUrl && (
-                    <button
-                      type="button"
-                      aria-label="Legendas"
-                      onClick={() => setSubtitlesOn((v) => !v)}
-                      className={`flex h-9 w-9 items-center justify-center rounded-full ${
-                        subtitlesOn ? 'text-violet-400 bg-white/15' : 'text-white/80 hover:bg-white/10'
-                      }`}
-                    >
+                    <button type="button" aria-label="Legendas" onClick={() => setSubtitlesOn((v) => !v)} className={`flex h-10 w-10 items-center justify-center rounded-full border border-white/25 bg-black/40 backdrop-blur-xl ${subtitlesOn ? 'text-violet-300' : 'text-white'}`}>
                       <Subtitles className="h-4.5 w-4.5" />
                     </button>
                   )}
-                  <button
-                    type="button"
-                    aria-label="Picture-in-Picture"
-                    onClick={handlePiP}
-                    className="flex h-9 w-9 items-center justify-center rounded-full text-white/90 hover:bg-white/10"
-                  >
+                  <button type="button" aria-label="Picture-in-Picture" onClick={handlePiP} className="flex h-10 w-10 items-center justify-center rounded-full border border-white/25 bg-black/40 text-white backdrop-blur-xl">
                     <PictureInPicture2 className="h-4.5 w-4.5" />
                   </button>
-                  <button
-                    type="button"
-                    aria-label="Minimizar player"
-                    onClick={onMinimize}
-                    className="flex h-9 w-9 items-center justify-center rounded-full text-white/90 hover:bg-white/10"
-                  >
-                    <Minimize2 className="h-4.5 w-4.5" />
+                  <button type="button" aria-label="Opções de reprodução" onClick={() => setShowOptions(true)} className="flex h-10 w-10 items-center justify-center rounded-full border border-white/25 bg-black/40 text-white backdrop-blur-xl">
+                    <SlidersHorizontal className="h-4.5 w-4.5" />
                   </button>
-                  <button
-                    type="button"
-                    aria-label="Tela cheia"
-                    onClick={handleFullscreen}
-                    className="flex h-9 w-9 items-center justify-center rounded-full text-white/90 hover:bg-white/10"
-                  >
-                    <Maximize className="h-4.5 w-4.5" />
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
+                </>
+              )}
+            />
           )}
         </div>
       </div>
@@ -918,11 +823,6 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
             <h1 className="min-w-0 font-display text-[24px] sm:text-[28px] font-bold leading-tight text-[var(--yc-text)] text-balance">
               {displayTitle}
             </h1>
-            {onEditEpisode && (
-              <button type="button" aria-label="Editar" title="Editar" onClick={() => onEditEpisode(video)} className="mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--yc-text-muted)] transition hover:text-[var(--yc-text)] active:scale-95">
-                <Pencil className="h-4 w-4" strokeWidth={1.8} />
-              </button>
-            )}
           </div>
           <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] yc-muted">
             {video.audioType && (
