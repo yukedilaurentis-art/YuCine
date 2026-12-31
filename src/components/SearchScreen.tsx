@@ -3,6 +3,7 @@ import { Check, ChevronDown, Search, SlidersHorizontal, X } from 'lucide-react';
 import type { ChannelItem, VideoItem } from '../../shared/types';
 import { formatDuration } from '../lib/format';
 import { VideoPoster } from './VideoPoster';
+import { EpisodeEditButton } from './EpisodeEdit';
 import { YuCineLogo } from './YuCineLogo';
 
 interface SearchScreenProps {
@@ -19,6 +20,7 @@ interface SearchScreenProps {
   onSearchSubmit: (q: string, sourceId: string) => void;
   onPlay: (video: VideoItem, queue?: VideoItem[]) => void;
   onOpenChannel: (channel: ChannelItem) => void;
+  onEditEpisode?: (item: VideoItem) => void;
 }
 
 export const SearchScreen: React.FC<SearchScreenProps> = ({
@@ -35,6 +37,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
   onSearchSubmit,
   onPlay,
   onOpenChannel,
+  onEditEpisode,
 }) => {
   const [sourceModalOpen, setSourceModalOpen] = useState(false);
 
@@ -160,9 +163,10 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
                 <h2 className="font-display text-[19px] font-semibold text-[var(--yc-text)]">{label}</h2>
                 <div className="no-scrollbar -mx-5 flex items-start gap-3.5 overflow-x-auto px-5 pb-1 sm:-mx-7 sm:px-7">
                   {items.map((item) => (
-                    <button key={item.videoKey} type="button" onClick={() => onPlay(item, items)} className="yc-card group w-[150px] shrink-0 snap-start">
+                    <div key={item.videoKey} className="relative w-[150px] shrink-0 snap-start">
+                    <button type="button" onClick={() => onPlay(item, items)} className="yc-card group w-full">
                       <div className="relative overflow-hidden rounded-2xl border border-[var(--yc-border)]">
-                        <VideoPoster src={item.posterUrl} title={item.title} channelName={item.channelName} year={item.year} preferWebPoster={Boolean(!item.posterIsCustom && (item.posterSearchTitle || (item.episodeNumber && item.seriesTitle && item.seriesTitle !== item.channelName)))} webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title} aspect="poster" className="w-full transition-transform duration-300 group-hover:scale-[1.03]" />
+                        <VideoPoster src={item.posterUrl} title={item.title} channelName={item.channelName} year={item.year} customPoster={item.posterIsCustom} preferWebPoster={Boolean(!item.posterIsCustom && (item.posterSearchTitle || (item.episodeNumber && item.seriesTitle && item.seriesTitle !== item.channelName)))} webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title} aspect="poster" className="w-full transition-transform duration-300 group-hover:scale-[1.03]" />
                         {(item.episodes?.length || item.duration > 0) && <span className="absolute bottom-2 right-2 rounded-lg bg-black/75 px-2 py-0.5 text-[11px] font-medium text-white font-mono-num">{item.episodes?.length ? `${item.episodes.length} eps` : formatDuration(item.duration)}</span>}
                       </div>
                       <p className="yc-card-title text-[13.5px] font-semibold text-[var(--yc-text)]">{item.title}</p>
@@ -172,6 +176,8 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
                         <span className="truncate">{item.channelName}</span>
                       </div>
                     </button>
+                    <EpisodeEditButton item={item} onEditEpisode={onEditEpisode} />
+                    </div>
                   ))}
                 </div>
               </section>
@@ -200,8 +206,8 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
         ) : !hasSearched && !query.trim() && suggestions && (suggestions.movies.length > 0 || suggestions.series.length > 0) ? null : (
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 items-start">
             {results.map((item) => (
+              <div key={item.videoKey} className="relative w-full">
               <button
-                key={item.videoKey}
                 type="button"
                 onClick={() => onPlay(item, results)}
                 className="yc-card group w-full"
@@ -212,7 +218,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
                     title={item.title}
                     channelName={item.channelName}
                     year={item.year}
-                    preferWebPoster={Boolean(!item.posterIsCustom && (item.posterSearchTitle || (item.episodeNumber && item.seriesTitle && item.seriesTitle !== item.channelName)))}
+                    customPoster={item.posterIsCustom} preferWebPoster={Boolean(!item.posterIsCustom && (item.posterSearchTitle || (item.episodeNumber && item.seriesTitle && item.seriesTitle !== item.channelName)))}
                     webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title}
                     aspect="poster"
                     className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
@@ -230,6 +236,8 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
                   <span className="truncate">{item.channelName}</span>
                 </div>
               </button>
+              <EpisodeEditButton item={item} onEditEpisode={onEditEpisode} />
+              </div>
             ))}
           </div>
         )}

@@ -4,6 +4,7 @@ import type { UserWatchList, VideoItem, WatchProgress } from '../../shared/types
 import { episodeLabel } from '../lib/dedupe';
 import { formatDuration } from '../lib/format';
 import { VideoPoster } from './VideoPoster';
+import { EpisodeEditButton } from './EpisodeEdit';
 
 interface SeriesScreenProps {
   series: VideoItem;
@@ -16,9 +17,10 @@ interface SeriesScreenProps {
   lists?: UserWatchList[];
   onToggleListVideo?: (listId: string, series: VideoItem) => void;
   onCreateListWithVideo?: (name: string, series: VideoItem) => void;
+  onEditEpisode?: (item: VideoItem) => void;
 }
 
-export const SeriesScreen: React.FC<SeriesScreenProps> = ({ series, history, onBack, onPlayEpisode, onSaveOverride, isFavorite, onToggleFavorite, lists, onToggleListVideo, onCreateListWithVideo }) => {
+export const SeriesScreen: React.FC<SeriesScreenProps> = ({ series, history, onBack, onPlayEpisode, onSaveOverride, isFavorite, onToggleFavorite, lists, onToggleListVideo, onCreateListWithVideo, onEditEpisode }) => {
   const [editing, setEditing] = useState(false);
   const [editTitle, setEditTitle] = useState(series.title);
   const [editPoster, setEditPoster] = useState(series.posterIsCustom ? series.posterUrl : '');
@@ -141,7 +143,7 @@ export const SeriesScreen: React.FC<SeriesScreenProps> = ({ series, history, onB
       <div className="mx-auto max-w-3xl px-5 sm:px-7 pt-3 space-y-4">
         <div className="flex items-start gap-4">
           <div className="w-[104px] shrink-0 overflow-hidden rounded-2xl border border-[var(--yc-border)]">
-            <VideoPoster src={series.posterUrl} title={series.title} year={series.year} preferWebPoster={!series.posterIsCustom && Boolean(series.posterSearchTitle || (series.seriesTitle && series.seriesTitle !== series.channelName))} webPosterTitle={series.posterSearchTitle || series.seriesTitle || series.title} aspect="poster" priority className="w-full" />
+            <VideoPoster src={series.posterUrl} title={series.title} year={series.year} customPoster={series.posterIsCustom} preferWebPoster={!series.posterIsCustom && Boolean(series.posterSearchTitle || (series.seriesTitle && series.seriesTitle !== series.channelName))} webPosterTitle={series.posterSearchTitle || series.seriesTitle || series.title} aspect="poster" priority className="w-full" />
           </div>
           <div className="min-w-0 space-y-2 pt-0.5">
             <h2 className="font-display text-[22px] font-bold leading-tight text-[var(--yc-text)]">{series.title}</h2>
@@ -266,10 +268,11 @@ export const SeriesScreen: React.FC<SeriesScreenProps> = ({ series, history, onB
                     Temporada {season}
                   </h3>
                 )}
+                <div className="relative flex w-full items-center">
                 <button
                   type="button"
                   onClick={() => onPlayEpisode(episode, episodes)}
-                  className="flex w-full items-center gap-3.5 py-3 text-left hover:opacity-85 transition"
+                  className="flex min-w-0 flex-1 items-center gap-3.5 py-3 pr-8 text-left hover:opacity-85 transition"
                 >
                   <span className="relative h-[72px] w-[54px] shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
                     <VideoPoster src={series.posterIsCustom ? series.posterUrl : episode.posterUrl || series.posterUrl} title={episode.title} aspect="video" className="h-full w-full" />
@@ -296,6 +299,8 @@ export const SeriesScreen: React.FC<SeriesScreenProps> = ({ series, history, onB
                   </span>
                   <Play className="h-4 w-4 shrink-0 text-[var(--yc-text-muted)]" />
                 </button>
+                <EpisodeEditButton item={episode} onEditEpisode={onEditEpisode} className="!right-0 !top-1/2 -translate-y-1/2 !text-[var(--yc-text-muted)] drop-shadow-none" />
+                </div>
               </React.Fragment>
             );
           })}

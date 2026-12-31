@@ -3,6 +3,7 @@ import { Bookmark, ChevronLeft, Clock, ListVideo, Play, Plus, Trash2 } from 'luc
 import type { UserWatchList, VideoItem, WatchProgress } from '../../shared/types';
 import { formatDuration, formatRemaining } from '../lib/format';
 import { VideoPoster } from './VideoPoster';
+import { EpisodeEditButton } from './EpisodeEdit';
 import { YuCineLogo } from './YuCineLogo';
 
 export type LibraryTab = 'favorites' | 'lists' | 'continue' | 'history';
@@ -20,6 +21,7 @@ interface LibraryScreenProps {
   onRemoveFromList: (listId: string, videoKey: string) => Promise<void>;
   onRemoveHistory: (videoKey: string) => void;
   onClearHistory: () => void;
+  onEditEpisode?: (item: VideoItem) => void;
 }
 
 const TABS: Array<{ id: LibraryTab; label: string }> = [
@@ -42,6 +44,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
   onRemoveFromList,
   onRemoveHistory,
   onClearHistory,
+  onEditEpisode,
 }) => {
   const [tab, setTab] = useState<LibraryTab>(initialTab);
   // Tela fica montada escondida: pedido novo de secao troca a aba interna.
@@ -127,22 +130,23 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
               {favorites.map((item) => (
-                <div key={item.videoKey} className="flex items-center gap-3 rounded-2xl yc-surface p-2.5">
+                <div key={item.videoKey} className="relative flex items-center gap-3 rounded-2xl yc-surface p-2.5 pr-12">
                   <button
                     type="button"
                     onClick={() => onPlay(item, favorites)}
                     className="flex min-w-0 flex-1 items-center gap-3 text-left"
                   >
                     <div className="h-[72px] w-[54px] shrink-0 overflow-hidden rounded-xl">
-                      <VideoPoster src={item.posterUrl} title={item.title} aspect="video" className="h-full w-full" />
+                      <VideoPoster src={item.posterUrl} title={item.title} year={item.year} customPoster={item.posterIsCustom} preferWebPoster={Boolean(!item.posterIsCustom && (item.episodes?.length || item.posterSearchTitle))} webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title} aspect="video" className="h-full w-full" />
                     </div>
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-[14px] font-semibold text-[var(--yc-text)]">{item.title}</p>
                       <p className="truncate text-[12px] yc-muted">
-                        {[item.audioType, item.channelName, formatDuration(item.duration)].filter(Boolean).join(' · ')}
+                        {[item.episodes?.length ? `${item.episodes.length} ${item.episodes.length === 1 ? 'episódio' : 'episódios'}` : formatDuration(item.duration), item.audioType, item.channelName].filter(Boolean).join(' · ')}
                       </p>
                     </div>
                   </button>
+                  <EpisodeEditButton item={item} onEditEpisode={onEditEpisode} className="!right-12 !top-1/2 -translate-y-1/2 !text-[var(--yc-text-muted)] drop-shadow-none" />
                   <button
                     type="button"
                     aria-label="Remover dos favoritos"
@@ -191,20 +195,21 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                   {activeList.items.map((item) => (
-                    <div key={item.videoKey} className="flex items-center gap-3 rounded-2xl yc-surface p-2.5">
+                    <div key={item.videoKey} className="relative flex items-center gap-3 rounded-2xl yc-surface p-2.5 pr-12">
                       <button
                         type="button"
                         onClick={() => onPlay(item, activeList.items)}
                         className="flex min-w-0 flex-1 items-center gap-3 text-left"
                       >
                         <div className="h-[72px] w-[54px] shrink-0 overflow-hidden rounded-xl">
-                          <VideoPoster src={item.posterUrl} title={item.title} aspect="video" className="h-full w-full" />
+                          <VideoPoster src={item.posterUrl} title={item.title} year={item.year} customPoster={item.posterIsCustom} preferWebPoster={Boolean(!item.posterIsCustom && (item.episodes?.length || item.posterSearchTitle))} webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title} aspect="video" className="h-full w-full" />
                         </div>
                         <div className="min-w-0 flex-1">
                           <p className="truncate text-[14px] font-semibold text-[var(--yc-text)]">{item.title}</p>
-                          <p className="truncate text-[12px] yc-muted">{item.channelName}</p>
+                          <p className="truncate text-[12px] yc-muted">{[item.episodes?.length ? `${item.episodes.length} ${item.episodes.length === 1 ? 'episódio' : 'episódios'}` : '', item.audioType, item.channelName].filter(Boolean).join(' · ')}</p>
                         </div>
                       </button>
+                      <EpisodeEditButton item={item} onEditEpisode={onEditEpisode} className="!right-12 !top-1/2 -translate-y-1/2 !text-[var(--yc-text-muted)] drop-shadow-none" />
                       <button
                         type="button"
                         aria-label="Remover da lista"

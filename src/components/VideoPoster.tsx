@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { isSafeMediaUrl, posterGradientFor } from '../lib/format';
 import { getCachedMediaToken, refreshMediaToken, withFreshMediaToken } from '../lib/api';
-import { cleanPosterSearchTitle, fetchWebPoster, getCachedSeriesPoster } from '../lib/webPoster';
+import { cleanPosterSearchTitle, fetchWebPoster, getCachedWebPoster } from '../lib/webPoster';
 
 interface VideoPosterProps {
   src?: string;
@@ -15,6 +15,7 @@ interface VideoPosterProps {
   // miniatura do episodio; a miniatura fica como reserva embaixo.
   preferWebPoster?: boolean;
   webPosterTitle?: string;
+  customPoster?: boolean;
 }
 
 // Capa NUNCA vazia: embaixo sempre existe fundo bonito com o titulo.
@@ -90,10 +91,11 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
   priority = false,
   preferWebPoster = false,
   webPosterTitle,
+  customPoster = false,
 }) => {
   const srcKey = normalizeKey(src);
   const searchTitle = webPosterTitle || title;
-  const cachedWeb = preferWebPoster ? getCachedSeriesPoster(searchTitle, year) : '';
+  const cachedWeb = customPoster || src?.startsWith('data:image/') || src?.startsWith('blob:') ? '' : getCachedWebPoster(searchTitle, year, preferWebPoster);
 
   const directSrc = src && (src.startsWith('data:image/') || src.startsWith('blob:')) ? src : '';
   const [tgSrc, setTgSrc] = useState<string>(() => directSrc || blobCache.get(srcKey) || '');
@@ -137,7 +139,7 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
   useEffect(() => {
     if (lastWebTitleRef.current === webTitleKey) return;
     lastWebTitleRef.current = webTitleKey;
-    const cached = preferWebPoster ? getCachedSeriesPoster(searchTitle, year) : '';
+    const cached = customPoster || src?.startsWith('data:image/') || src?.startsWith('blob:') ? '' : getCachedWebPoster(searchTitle, year, preferWebPoster);
     setWebPoster(cached);
     setWebSrc(cached ? blobCache.get(cached) || '' : '');
     setWebLoaded(Boolean(cached && blobCache.get(cached)));
@@ -181,8 +183,8 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
   // Capa da internet: serie busca ja na abertura; filme so sem capa da
   // fonte ou depois de falha dela.
   useEffect(() => {
-    if (webPoster || (tgLoaded && !preferWebPoster)) { setWebResolved(true); return; }
-    if (!preferWebPoster && !webWanted && src) return;
+    if (webPoster) { setWebResolved(true); return; }
+    if (directSrc || customPoster) { setWebResolved(true); return; }
     const cleanTitle = cleanPosterSearchTitle(searchTitle || '');
     if (cleanTitle.length < 2) { setWebResolved(true); return; }
     let active = true;
@@ -214,12 +216,12 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
   const [tgDelayPassed, setTgDelayPassed] = useState(false);
   useEffect(() => {
     setTgDelayPassed(false);
-    if (!preferWebPoster || webPoster) return;
-    const timer = window.setTimeout(() => setTgDelayPassed(true), 1200);
+    if (webPoster || directSrc || customPoster) { setTgDelayPassed(true); return; }
+    const timer = window.setTimeout(() => setTgDelayPassed(true), 700);
     return () => window.clearTimeout(timer);
   }, [preferWebPoster, webPoster, srcKey]);
 
-  const tgWanted = !preferWebPoster || webResolved && !webPoster || tgDelayPassed;
+  const tgWanted = webResolved && !webPoster || tgDelayPassed;
   useEffect(() => {
     if (!src || directSrc || !isSafeMediaUrl(src) || exhausted || !tgWanted) return;
     const cached = blobCache.get(srcKey);
@@ -241,8 +243,8 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
   const aspectClass = aspect === 'hero' ? 'aspect-[16/10]' : 'aspect-[3/4]';
   const fallbackTitle = (title || channelName || 'YuCine').trim();
   const initial = fallbackTitle.replace(/^[^A-Za-zÀ-ÿ0-9]+/, '').charAt(0).toUpperCase() || 'Y';
-  const showWeb = Boolean(webSrc) && (!tgLoaded || preferWebPoster);
-  const showTg = Boolean(tgSrc) && !(preferWebPoster && webLoaded);
+  const showWeb = Boolean(webSrc);
+  const showTg = Boolean(tgSrc) && !webLoaded;
 
   return (
     <div
@@ -294,7 +296,7 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
             blobCache.delete(webPoster);
             setWebPoster(''); setWebSrc(''); setWebLoaded(false); setWebResolved(true);
           }}
-          className={`absolute inset-0 h-full w-full object-cover ${preferWebPoster ? 'z-10' : ''} ${
+          className={`absolute inset-0 h-full w-full object-cover 'z-10' ${
             webLoaded ? 'opacity-100' : 'opacity-0'
           }`}
         />

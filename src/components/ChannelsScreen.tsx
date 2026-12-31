@@ -5,6 +5,7 @@ import { fetchPublicCatalog, fetchTelegramChannelVideos } from '../lib/api';
 import { groupDuplicateVideos } from '../lib/dedupe';
 import { formatDuration } from '../lib/format';
 import { VideoPoster } from './VideoPoster';
+import { EpisodeEditButton } from './EpisodeEdit';
 import { YuCineLogo } from './YuCineLogo';
 
 interface ChannelsScreenProps {
@@ -18,6 +19,7 @@ interface ChannelsScreenProps {
   onOpenTelegramSettings: () => void;
   onHideChannel?: (channel: ChannelItem) => void;
   seriesOverrides?: SeriesOverride[];
+  onEditEpisode?: (item: VideoItem) => void;
 }
 
 export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
@@ -31,6 +33,7 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
   onOpenTelegramSettings,
   onHideChannel,
   seriesOverrides,
+  onEditEpisode,
 }) => {
   const [videos, setVideos] = useState<VideoItem[]>([]);
   const [nextOffsetId, setNextOffsetId] = useState(0);
@@ -163,8 +166,8 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
             <>
               <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 items-start">
                 {groupedVideos.map((item) => (
+                  <div key={item.videoKey} className="relative w-full">
                   <button
-                    key={item.videoKey}
                     type="button"
                     onClick={() => onPlay(item, groupedVideos)}
                     className="yc-card group w-full"
@@ -174,7 +177,7 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
                         src={item.posterUrl}
                         title={item.title}
                         year={item.year}
-                        preferWebPoster={Boolean(!item.posterIsCustom && (item.posterSearchTitle || (item.episodeNumber && item.seriesTitle && item.seriesTitle !== item.channelName)))}
+                        customPoster={item.posterIsCustom} preferWebPoster={Boolean(!item.posterIsCustom && (item.posterSearchTitle || (item.episodeNumber && item.seriesTitle && item.seriesTitle !== item.channelName)))}
                         webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title}
                         aspect="poster"
                         className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
@@ -188,6 +191,8 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
                     <p className="yc-card-title text-[13.5px] font-semibold text-[var(--yc-text)]">{item.title}</p>
                     <p className="yc-card-sub text-[11.5px] yc-muted">{item.audioType || '\u00a0'}</p>
                   </button>
+                  <EpisodeEditButton item={item} onEditEpisode={onEditEpisode} />
+                  </div>
                 ))}
               </div>
 

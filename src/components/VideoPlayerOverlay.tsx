@@ -16,12 +16,14 @@ import {
   SlidersHorizontal,
   Star,
   Subtitles,
+  Pencil,
   X,
 } from 'lucide-react';
 import type { UserWatchList, VideoItem, VideoSourceOption } from '../../shared/types';
 import { formatDuration } from '../lib/format';
 import { episodeLabel } from '../lib/dedupe';
 import { VideoPoster } from './VideoPoster';
+import { EpisodeEditButton } from './EpisodeEdit';
 import { prefetchVideoStart, refreshMediaToken, withFreshMediaToken } from '../lib/api';
 import { YuCineLogo } from './YuCineLogo';
 
@@ -47,6 +49,7 @@ interface VideoPlayerOverlayProps {
   onSelectVideo: (video: VideoItem) => void;
   onProgress: (posSec: number, durSec: number) => void;
   onPlayStateChange: (playing: boolean, progressPct: number) => void;
+  onEditEpisode?: (item: VideoItem) => void;
 }
 
 const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2];
@@ -89,6 +92,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   onSelectVideo,
   onProgress,
   onPlayStateChange,
+  onEditEpisode,
 }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
   const playerBoxRef = useRef<HTMLDivElement>(null);
@@ -862,9 +866,16 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
       {/* Details & Related Episodes */}
       <div className="mx-auto w-full max-w-4xl flex-1 overflow-y-auto px-5 sm:px-7 py-5 pb-24 space-y-5">
         <div>
-          <h1 className="font-display text-[24px] sm:text-[28px] font-bold leading-tight text-[var(--yc-text)] text-balance">
-            {video.title}
-          </h1>
+          <div className="flex items-start gap-2">
+            <h1 className="min-w-0 font-display text-[24px] sm:text-[28px] font-bold leading-tight text-[var(--yc-text)] text-balance">
+              {video.title}
+            </h1>
+            {onEditEpisode && (
+              <button type="button" aria-label="Editar" title="Editar" onClick={() => onEditEpisode(video)} className="mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--yc-text-muted)] transition hover:text-[var(--yc-text)] active:scale-95">
+                <Pencil className="h-4 w-4" strokeWidth={1.8} />
+              </button>
+            )}
+          </div>
           <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] yc-muted">
             {video.audioType && (
               <span className="font-semibold text-[var(--yc-text)]/80">{video.audioType}</span>
@@ -966,11 +977,11 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
             <h2 className="font-display text-[18px] font-semibold text-[var(--yc-text)]">{isSeriesQueue ? 'Próximos episódios' : 'Episódios e relacionados'}</h2>
             <div className="yc-divide-y">
               {related.map((item) => (
+                <div key={item.videoKey} className="relative flex w-full items-center">
                 <button
-                  key={item.videoKey}
                   type="button"
                   onClick={() => onSelectVideo(item)}
-                  className="flex w-full items-center gap-3 py-3 text-left hover:opacity-85 transition"
+                  className="flex min-w-0 flex-1 items-center gap-3 py-3 pr-8 text-left hover:opacity-85 transition"
                 >
                   <div className="h-[72px] w-[54px] shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
                     <VideoPoster src={item.posterUrl} title={item.title} aspect="video" className="h-full w-full" />
@@ -984,6 +995,8 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
                     </p>
                   </div>
                 </button>
+                <EpisodeEditButton item={item} onEditEpisode={onEditEpisode} className="!right-0 !top-1/2 -translate-y-1/2 !text-[var(--yc-text-muted)] drop-shadow-none" />
+                </div>
               ))}
             </div>
           </div>

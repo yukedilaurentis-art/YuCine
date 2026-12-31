@@ -4,6 +4,7 @@ import type { ChannelItem, UserRatingRecord, VideoItem, WatchProgress } from '..
 import { canonicalSeriesKey, normalizeMediaKey } from '../lib/dedupe';
 import { formatDuration, formatRemaining } from '../lib/format';
 import { VideoPoster } from './VideoPoster';
+import { EpisodeEditButton } from './EpisodeEdit';
 import { YuCineLogo } from './YuCineLogo';
 
 export interface NovelinhaGroup {
@@ -35,6 +36,7 @@ interface HomeScreenProps {
   onOpenChannel: (channel: ChannelItem) => void;
   onOpenProfile: () => void;
   onOpenLibrary: (section: 'favorites' | 'continue') => void;
+  onEditEpisode?: (item: VideoItem) => void;
 }
 
 const ROW_LIMIT = 14;
@@ -134,18 +136,20 @@ const VideoCard: React.FC<{
   queue: VideoItem[];
   priority?: boolean;
   onPlay: HomeScreenProps['onPlay'];
-}> = ({ item, queue, priority = false, onPlay }) => (
+  onEditEpisode?: HomeScreenProps['onEditEpisode'];
+}> = ({ item, queue, priority = false, onPlay, onEditEpisode }) => (
+  <div className="relative w-[150px] sm:w-[164px] shrink-0 snap-start">
   <button
     type="button"
     onClick={() => onPlay(item, queue)}
-    className="w-[150px] sm:w-[164px] shrink-0 snap-start yc-card group"
+    className="w-full yc-card group"
   >
     <div className="relative overflow-hidden rounded-2xl border border-[var(--yc-border)]">
       <VideoPoster
         src={item.posterUrl}
         title={item.title}
         year={item.year}
-        preferWebPoster={Boolean(!item.posterIsCustom && (item.posterSearchTitle || (item.episodeNumber && item.seriesTitle && item.seriesTitle !== item.channelName)))}
+        customPoster={item.posterIsCustom} preferWebPoster={Boolean(!item.posterIsCustom && (item.posterSearchTitle || (item.episodeNumber && item.seriesTitle && item.seriesTitle !== item.channelName)))}
         webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title}
         aspect="poster"
         priority={priority}
@@ -162,6 +166,8 @@ const VideoCard: React.FC<{
       {[item.year, item.audioType].filter(Boolean).join(' · ') || '\u00a0'}
     </p>
   </button>
+  <EpisodeEditButton item={item} onEditEpisode={onEditEpisode} />
+  </div>
 );
 
 export const HomeScreen: React.FC<HomeScreenProps> = ({
@@ -180,6 +186,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onOpenChannel,
   onOpenProfile,
   onOpenLibrary,
+  onEditEpisode,
 }) => {
   const [activeFilter, setActiveFilter] = useState<string>('all');
   const firstName = userName.split(' ')[0] || 'você';
@@ -203,8 +210,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       if (activeFilter === 'telegram') return items.filter((i) => i.source === 'telegram' || i.source === 'drive');
       if (activeFilter === 'public') return items.filter((i) => i.source !== 'telegram' && i.source !== 'drive');
       if (activeFilter === 'favorites') {
-        const favKeys = new Set(favorites.map((f) => f.videoKey));
-        return items.filter((i) => favKeys.has(i.videoKey) || i.episodes?.some((episode) => favKeys.has(episode.videoKey)));
+        const favKeys = new Set(favorites.flatMap((f) => [f.videoKey, ...(f.episodes || []).map((e) => e.videoKey)]));
+        const favSeries = new Set(favorites.map((f) => f.seriesKey).filter(Boolean));
+        return items.filter((i) => favKeys.has(i.videoKey)
+          || (i.seriesKey && favSeries.has(i.seriesKey))
+          || i.episodes?.some((episode) => favKeys.has(episode.videoKey)));
       }
       return items;
     };
@@ -239,12 +249,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
     // Novelinhas sao series: entram na fileira Series (e podem aparecer em
     // Para voce), sem fileira separada repetindo os mesmos titulos.
-    const favoriteKeys = new Set(favorites.map((favorite) => favorite.videoKey));
+    const favoriteKeys = new Set(favorites.flatMap((favorite) => [favorite.videoKey, ...(favorite.episodes || []).map((e) => e.videoKey)]));
+    const favoriteSeries = new Set(favorites.map((favorite) => favorite.seriesKey).filter(Boolean));
     const novelinhaCards: VideoItem[] = activeFilter === 'public'
       ? []
       : novelinhaGroups
           .filter((group) => group.episodes.length > 0)
-          .filter((group) => activeFilter !== 'favorites' || group.episodes.some((episode) => favoriteKeys.has(episode.videoKey)))
+          .filter((group) => activeFilter !== 'favorites' || favoriteSeries.has(group.seriesKey) || group.episodes.some((episode) => favoriteKeys.has(episode.videoKey)))
           .map((group) => ({
             ...group.episodes[0],
             title: group.title,
@@ -254,8 +265,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             posterIsCustom: group.posterIsCustom,
             posterSearchTitle: group.posterSearchTitle,
             audioType: group.audioType || group.episodes[0].audioType,
+            videoKey: `serie_${group.seriesKey.replace(/[^a-zA-Z0-9_-]/g, '_')}`,
             duration: 0,
             episodeNumber: undefined,
+            seasonNumber: undefined,
             episodes: group.episodes,
           }));
 
@@ -282,6 +295,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             queue={items}
             priority={idx < priorityCount}
             onPlay={onPlay}
+            onEditEpisode={onEditEpisode}
           />
         ))}
       </HorizontalRow>
