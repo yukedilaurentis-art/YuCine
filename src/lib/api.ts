@@ -341,7 +341,7 @@ export async function scanWebSource(url: string): Promise<
     });
     const data = await res.json().catch(() => null) as
       { ok?: boolean; source?: WebSource; error?: string } | null;
-    if (res.ok && data?.ok && data.source?.items?.length) {
+    if (res.ok && data?.ok && data.source) {
       return { ok: true, source: data.source };
     }
     return {
@@ -352,5 +352,21 @@ export async function scanWebSource(url: string): Promise<
     };
   } catch {
     return { ok: false, error: 'Não foi possível ler esse site agora.' };
+  }
+}
+
+
+// Busca individual da obra aberta nas fontes de site ja adicionadas.
+export async function findWebSourceItems(sources: string[], terms: string[]): Promise<VideoItem[]> {
+  try {
+    const res = await fetch('/api/web-source/find', {
+      method: 'POST',
+      headers: await authHeaders(),
+      body: JSON.stringify({ sources, terms }),
+    });
+    const data = await res.json().catch(() => null) as { ok?: boolean; items?: VideoItem[] } | null;
+    return res.ok && data?.ok && Array.isArray(data.items) ? data.items : [];
+  } catch {
+    return [];
   }
 }

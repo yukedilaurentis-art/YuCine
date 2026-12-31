@@ -1250,7 +1250,7 @@ function trailerWords(text: string): string[] {
 
 async function fetchDefaultTrailer(item: VideoItem): Promise<string | undefined> {
   const kind = item.catalogKind || 'movie';
-  const cacheKey = `yucine-trailer-v1:${kind}:${normalizeMediaKey(item.title, item.year || '')}`;
+  const cacheKey = `yucine-trailer-v2:${kind}:${normalizeMediaKey(item.title, item.year || '')}`;
   try {
     const cached = JSON.parse(localStorage.getItem(cacheKey) || 'null') as { at?: number; url?: string } | null;
     if (cached?.at && Date.now() - cached.at < (cached.url ? 7 : 1) * 24 * 60 * 60 * 1000) {
@@ -1272,7 +1272,62 @@ async function fetchDefaultTrailer(item: VideoItem): Promise<string | undefined>
   }));
 
   const wanted = terms.map(trailerWords).filter((words) => words.length);
-  const banned = ['analise', 'review', 'reacao', 'reaction', 'explicado', 'explicacao', 'cena', 'scene', 'entrevista', 'interview', 'making', 'bastidores', 'fan', 'fandub', 'concept'];
+  const banned = ['analise', 'review', 'reacao', 'reaction', 'explicado', 'explicacao', 'cena', 'scene', 'entrevista', 'interview', 'making', 'bastidores', 'fan', 'fandub', 'concept', 'style'];
+
+  // Fonte padrao de trailer sem YouTube e sem iframe: arquivo de video
+  // direto, tocando no player do topo com os controles do YuCine.
+  const archiveLists = await Promise.all(terms.slice(0, 3).map(async (term) => {
+    const params = new URLSearchParams({
+      q: `title:("${term}" trailer) AND mediatype:movies`,
+      rows: '10',
+      output: 'json',
+    });
+    params.append('fl[]', 'identifier');
+    params.append('fl[]', 'title');
+    params.append('fl[]', 'downloads');
+    const data = await fetchJson(`https://archive.org/advancedsearch.php?${params.toString()}`, 6000) as {
+      response?: { docs?: Array<{ identifier?: string; title?: string; downloads?: number }> };
+    } | null;
+    return data?.response?.docs || [];
+  }));
+  const archiveCandidates = archiveLists.flat()
+    .filter((doc) => doc.identifier && doc.title)
+    .map((doc) => {
+      const words = trailerWords(doc.title || '');
+      const wordSet = new Set(words);
+      const overlap = Math.max(...wanted.map((termWords) => {
+        const hits = termWords.filter((word) => wordSet.has(word)).length;
+        return termWords.length ? hits / termWords.length : 0;
+      }), 0);
+      let score = overlap * 100 + Math.min(15, Math.log10((doc.downloads || 0) + 1) * 4);
+      if (wordSet.has('oficial') || wordSet.has('official')) score += 25;
+      if (wordSet.has('dublado')) score += 18;
+      if (wordSet.has('legendado')) score += 10;
+      return { ...doc, score, overlap, wordSet };
+    })
+    .filter((doc) => doc.overlap >= 0.6
+      && (doc.wordSet.has('trailer') || doc.wordSet.has('teaser'))
+      && !banned.some((word) => doc.wordSet.has(word)))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 5);
+  for (const candidate of archiveCandidates) {
+    const metadata = await fetchJson(
+      `https://archive.org/metadata/${encodeURIComponent(candidate.identifier || '')}`,
+      6000
+    ) as { files?: Array<{ name?: string; format?: string; size?: string; length?: string }> } | null;
+    const file = (metadata?.files || [])
+      .filter((entry) => entry.name && /\.(mp4|m4v|webm)$/i.test(entry.name))
+      .map((entry) => ({ ...entry, bytes: Number(entry.size || 0), seconds: Number(entry.length || 0) }))
+      .filter((entry) => entry.bytes > 500_000 && entry.bytes < 120_000_000
+        && (!entry.seconds || (entry.seconds >= 20 && entry.seconds <= 300)))
+      .sort((a, b) => Math.abs(a.bytes - 18_000_000) - Math.abs(b.bytes - 18_000_000))[0];
+    if (file?.name) {
+      const url = `https://archive.org/download/${encodeURIComponent(candidate.identifier || '')}/${file.name.split('/').map(encodeURIComponent).join('/')}`;
+      try { localStorage.setItem(cacheKey, JSON.stringify({ at: Date.now(), url })); } catch { /* sem cache */ }
+      return url;
+    }
+  }
+
   let best: { url: string; score: number } | null = null;
   for (const video of lists.flat()) {
     if (!video.id || !video.title || video.explicit) continue;
@@ -1306,14 +1361,15 @@ async function fetchDefaultTrailer(item: VideoItem): Promise<string | undefined>
 // título (e ano compatível): capa de outra obra nunca é colada aqui.
 // Capa manual nunca e trocada, capa boa já presente também não.
 export async function enrichCatalogItem(item: VideoItem): Promise<VideoItem> {
-  if (item.trailerUrl && item.overview && item.posterUrl) return item;
+  const usableTrailer = item.trailerUrl && !item.trailerUrl.includes('dailymotion.com') ? item.trailerUrl : undefined;
+  if (usableTrailer && item.overview && item.posterUrl) return item;
   const kind = item.catalogKind || 'movie';
   const terms = [...new Set([item.title, item.rawTitle, item.posterSearchTitle].filter(Boolean) as string[])];
   const [foundLists, wikiPt, wikiEn, defaultTrailer] = await Promise.all([
     Promise.all(terms.map((term) => searchItunesCatalog(term, kind, 8))),
     item.overview && item.posterUrl ? Promise.resolve([] as VideoItem[]) : searchWikipediaCatalog(item.title, kind, 'pt'),
     item.overview && item.posterUrl ? Promise.resolve([] as VideoItem[]) : searchWikipediaCatalog(item.title, kind, 'en'),
-    item.trailerUrl ? Promise.resolve(undefined) : fetchDefaultTrailer(item),
+    usableTrailer ? Promise.resolve(undefined) : fetchDefaultTrailer(item),
   ]);
   const found = foundLists.flat();
   const termKeys = new Set(terms.map((term) => normalizeMediaKey(term, '')));
@@ -1325,7 +1381,7 @@ export async function enrichCatalogItem(item: VideoItem): Promise<VideoItem> {
   const wiki = [...wikiPt, ...wikiEn].find(strictMatch);
   return {
     ...item,
-    trailerUrl: item.trailerUrl || match?.trailerUrl || defaultTrailer,
+    trailerUrl: usableTrailer || match?.trailerUrl || defaultTrailer,
     overview: item.overview && item.overview.length > 80 ? item.overview : (wiki?.overview || item.overview || match?.overview),
     genre: item.genre || match?.genre,
     duration: item.duration || match?.duration || 0,
