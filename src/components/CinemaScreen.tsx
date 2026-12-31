@@ -84,7 +84,7 @@ const Card: React.FC<{
           className="h-full w-full"
         />
         <span className={`absolute bottom-2 right-2 rounded-lg px-1.5 py-0.5 text-[10.5px] text-white backdrop-blur-md ${item.hasSource ? 'bg-[var(--yc-accent)] font-semibold' : 'bg-black/70'}`}>
-          {item.hasSource ? 'Na sua fonte' : 'Trailer'}
+          {item.hasSource ? 'Na sua fonte' : 'Sem fonte'}
         </span>
       </div>
     </div>

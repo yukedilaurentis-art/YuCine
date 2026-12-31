@@ -114,11 +114,11 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
   const cachedWeb = disableWebPoster || hasDirectCover || customPoster || src?.startsWith('data:image/') || src?.startsWith('blob:') ? '' : getCachedWebPoster(searchTitle, year, preferWebPoster);
 
   const directSrc = src && (src.startsWith('data:image/') || src.startsWith('blob:')) ? src : '';
-  const [tgSrc, setTgSrc] = useState<string>(() => directSrc || blobCache.get(srcKey) || '');
+  const [tgSrc, setTgSrc] = useState<string>(() => directSrc || blobCache.get(srcKey) || (hasDirectCover ? src || '' : ''));
   const [tgLoaded, setTgLoaded] = useState<boolean>(() => Boolean(directSrc || blobCache.get(srcKey)));
   const [webPoster, setWebPoster] = useState<string>(cachedWeb);
-  const [webSrc, setWebSrc] = useState<string>(() => (cachedWeb ? blobCache.get(cachedWeb) || '' : ''));
-  const [webLoaded, setWebLoaded] = useState<boolean>(() => Boolean(cachedWeb && blobCache.get(cachedWeb)));
+  const [webSrc, setWebSrc] = useState<string>(() => (cachedWeb ? blobCache.get(cachedWeb) || cachedWeb : ''));
+  const [webLoaded, setWebLoaded] = useState<boolean>(false);
   const [webResolved, setWebResolved] = useState<boolean>(Boolean(cachedWeb));
   const [webWanted, setWebWanted] = useState(false);
   const [exhausted, setExhausted] = useState(false);
@@ -147,9 +147,9 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
     timersRef.current = [];
     setExhausted(false);
     setAttempt(0);
-    const cached = directSrc || blobCache.get(srcKey) || '';
+    const cached = directSrc || blobCache.get(srcKey) || (hasDirectCover ? src || '' : '');
     setTgSrc(cached);
-    setTgLoaded(Boolean(cached));
+    setTgLoaded(Boolean(directSrc || blobCache.get(srcKey)));
   }, [srcKey]);
 
   useEffect(() => {
@@ -157,8 +157,8 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
     lastWebTitleRef.current = webTitleKey;
     const cached = disableWebPoster || hasDirectCover || customPoster || src?.startsWith('data:image/') || src?.startsWith('blob:') ? '' : getCachedWebPoster(searchTitle, year, preferWebPoster);
     setWebPoster(cached);
-    setWebSrc(cached ? blobCache.get(cached) || '' : '');
-    setWebLoaded(Boolean(cached && blobCache.get(cached)));
+    setWebSrc(cached ? blobCache.get(cached) || cached : '');
+    setWebLoaded(false);
     setWebResolved(Boolean(cached));
     setWebWanted(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -218,13 +218,10 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
   // baixa de novo. Externa sem CORS cai para a URL direta (img exibe igual).
   useEffect(() => {
     if (!webPoster) return;
-    const cached = blobCache.get(webPoster);
-    if (cached) { setWebSrc(cached); setWebLoaded(true); return; }
-    let active = true;
-    loadPosterBlob(webPoster, webPoster)
-      .then((objectUrl) => { if (active) { setWebSrc(objectUrl); setWebLoaded(true); } })
-      .catch(() => { if (active) setWebSrc(webPoster); });
-    return () => { active = false; };
+    // URL direta na img: o navegador só baixa perto da tela (lazy) e o
+    // cache do aparelho guarda para a próxima abertura. Baixar blob de
+    // todas as capas fora da tela era o que travava a abertura.
+    setWebSrc(blobCache.get(webPoster) || webPoster);
   }, [webPoster]);
 
   // Miniatura da fonte. Serie com capa da internet nao baixa a miniatura
@@ -240,7 +237,7 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
 
   const tgWanted = webResolved && !webPoster || tgDelayPassed;
   useEffect(() => {
-    if (!src || directSrc || !isSafeMediaUrl(src) || exhausted || !tgWanted) return;
+    if (!src || directSrc || hasDirectCover || !isSafeMediaUrl(src) || exhausted || !tgWanted) return;
     if (officialPosterOnly && !directPosterIsOfficial && !customPoster) return;
     const cached = blobCache.get(srcKey);
     if (cached) { setTgSrc(cached); setTgLoaded(true); return; }
@@ -346,7 +343,7 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
           onError={() => {
             blobCache.delete(srcKey);
             setTgSrc(''); setTgLoaded(false);
-            scheduleRetryRef.current();
+            if (!hasDirectCover) scheduleRetryRef.current();
           }}
           className={`absolute inset-0 h-full w-full object-cover ${tgLoaded ? 'opacity-100' : 'opacity-0'}`}
         />

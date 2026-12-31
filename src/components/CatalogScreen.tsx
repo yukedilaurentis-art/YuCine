@@ -54,6 +54,7 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
   const [episodesLoading, setEpisodesLoading] = useState(false);
   const [seasonFilter, setSeasonFilter] = useState<number | null>(null);
   const [trailerOpen, setTrailerOpen] = useState(false);
+  const [enriching, setEnriching] = useState(true);
   const [listOpen, setListOpen] = useState(false);
   const [rateOpen, setRateOpen] = useState(false);
   const [draftStars, setDraftStars] = useState(0);
@@ -72,7 +73,9 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
 
   useEffect(() => {
     let alive = true;
+    setEnriching(true);
     void enrichCatalogItem(initialItem).then((enriched) => {
+      if (alive) setEnriching(false);
       if (alive) setItem((prev) => ({
         ...enriched,
         title: prev.title,
@@ -85,8 +88,9 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
         episodes: prev.episodes,
         backdropUrl: prev.backdropUrl || enriched.backdropUrl,
         rating: prev.rating || enriched.rating,
+        trailerUrl: prev.trailerUrl || enriched.trailerUrl,
       }));
-    });
+    }).catch(() => { if (alive) setEnriching(false); });
     if ((initialItem.catalogKind || initialItem.kindOverride) === 'series') {
       setEpisodesLoading(true);
       void fetchCatalogEpisodes(initialItem).then((list) => {
@@ -209,8 +213,8 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
 
       <div className="mx-auto max-w-3xl px-5 sm:px-7 pt-4 space-y-4">
         <div className="flex items-center justify-center gap-5 sm:gap-8">
-          {item.trailerUrl && (
-            <button type="button" onClick={openTrailer} className="flex w-16 flex-col items-center gap-1.5 text-[11.5px] font-medium text-[var(--yc-text)]">
+          {(item.trailerUrl || enriching) && (
+            <button type="button" disabled={!item.trailerUrl} onClick={openTrailer} className={`flex w-16 flex-col items-center gap-1.5 text-[11.5px] font-medium text-[var(--yc-text)] ${item.trailerUrl ? '' : 'opacity-50'}`}>
               <span className="flex h-12 w-12 items-center justify-center rounded-full yc-surface"><Clapperboard className="h-5 w-5" /></span>
               Trailer
             </button>
@@ -250,12 +254,22 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
         )}
         {searchingSource && !effectiveSource && <p className="text-[12px] yc-muted">Procurando na sua fonte</p>}
         {!searchingSource && !canWatchMovie && !firstSourceEpisode && (
-          <p className="text-[12px] yc-muted">{isSeries ? 'Sem fonte para assistir' : 'Sem fonte para assistir, só trailer'}</p>
+          <p className="text-[12px] yc-muted">'Sem fonte para assistir'</p>
         )}
 
         {trailerOpen && item.trailerUrl && (
           <div className="overflow-hidden rounded-3xl border border-[var(--yc-border)] bg-black">
-            <video ref={trailerRef} src={item.trailerUrl} controls playsInline className="aspect-video w-full" />
+            {item.trailerUrl.includes('dailymotion.com') ? (
+              <iframe
+                title={`Trailer de ${item.title}`}
+                src={`${item.trailerUrl}${item.trailerUrl.includes('?') ? '&' : '?'}autoplay=1`}
+                allow="autoplay; fullscreen; picture-in-picture"
+                allowFullScreen
+                className="aspect-video w-full border-0"
+              />
+            ) : (
+              <video ref={trailerRef} src={item.trailerUrl} controls playsInline className="aspect-video w-full" />
+            )}
           </div>
         )}
 
