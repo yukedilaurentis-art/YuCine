@@ -138,39 +138,37 @@ export const SeriesScreen: React.FC<SeriesScreenProps> = ({ series, history, onB
         )}
       </header>
 
-      <div className="mx-auto max-w-3xl px-5 sm:px-7 pt-5 space-y-5">
-        <div className="flex items-end gap-4">
-          <div className="w-[118px] shrink-0 overflow-hidden rounded-2xl border border-[var(--yc-border)]">
+      <div className="mx-auto max-w-3xl px-5 sm:px-7 pt-3 space-y-4">
+        <div className="flex items-start gap-4">
+          <div className="w-[104px] shrink-0 overflow-hidden rounded-2xl border border-[var(--yc-border)]">
             <VideoPoster src={series.posterUrl} title={series.title} year={series.year} preferWebPoster={!series.posterIsCustom && Boolean(series.posterSearchTitle || (series.seriesTitle && series.seriesTitle !== series.channelName))} webPosterTitle={series.posterSearchTitle || series.seriesTitle || series.title} aspect="poster" priority className="w-full" />
           </div>
-          <div className="min-w-0 space-y-2 pb-1">
+          <div className="min-w-0 space-y-2 pt-0.5">
             <h2 className="font-display text-[22px] font-bold leading-tight text-[var(--yc-text)]">{series.title}</h2>
             <p className="text-[12.5px] yc-muted font-mono-num">
               {[series.year, series.audioType, `${episodes.length} ${episodes.length === 1 ? 'episódio' : 'episódios'}`]
                 .filter(Boolean)
                 .join(' · ')}
             </p>
-            <div className="flex flex-wrap gap-2">
+            <div className="flex items-center gap-2">
             {nextToWatch && (
               <button
                 type="button"
                 onClick={() => onPlayEpisode(nextToWatch, episodes)}
-                className="inline-flex h-10 items-center gap-2 rounded-full bg-white px-5 text-[14px] font-semibold text-black shadow-lg shadow-black/40 transition active:scale-95"
+                className="inline-flex h-10 shrink-0 items-center gap-2 rounded-full bg-white px-5 text-[14px] font-semibold text-black shadow-lg shadow-black/40 transition active:scale-95"
               >
                 <Play className="h-4 w-4 fill-current" />
                 <span>Assistir</span>
               </button>
             )}
-            {onToggleFavorite && (
-              <button type="button" onClick={() => onToggleFavorite(series)} className="inline-flex h-10 items-center gap-2 rounded-full yc-surface px-4 text-[13.5px] font-semibold text-[var(--yc-text)] transition active:scale-95">
-                <Heart className={`h-4 w-4 ${isFavorite ? 'fill-red-500 text-red-500' : ''}`} />
-                <span>{isFavorite ? 'Favoritado' : 'Favoritar'}</span>
+            {(onToggleListVideo || onCreateListWithVideo) && (
+              <button type="button" aria-label="Adicionar à lista" onClick={() => setListOpen((v) => !v)} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full yc-surface text-[var(--yc-text)] transition active:scale-95">
+                <ListPlus className="h-4.5 w-4.5" />
               </button>
             )}
-            {(onToggleListVideo || onCreateListWithVideo) && (
-              <button type="button" onClick={() => setListOpen((v) => !v)} className="inline-flex h-10 items-center gap-2 rounded-full yc-surface px-4 text-[13.5px] font-semibold text-[var(--yc-text)] transition active:scale-95">
-                <ListPlus className="h-4 w-4" />
-                <span>Adicionar à lista</span>
+            {onToggleFavorite && (
+              <button type="button" aria-label={isFavorite ? 'Favoritado' : 'Favoritar'} onClick={() => onToggleFavorite(series)} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full yc-surface text-[var(--yc-text)] transition active:scale-95">
+                <Heart className={`h-4.5 w-4.5 ${isFavorite ? 'fill-red-500 text-red-500' : ''}`} />
               </button>
             )}
             </div>
