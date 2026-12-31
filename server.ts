@@ -37,6 +37,16 @@ import { isDriveId, proxyDrivePoster, streamDriveVideo } from './server/drive.js
 import { markPlaybackActive } from './server/playbackPriority.js';
 import { handlePdfImport, handleWebSourceFind, handleWebSourceIndex, handleWebSourceScan, streamDailymotionTrailer, streamTrailerSegment, streamWebSource, transcodeWebSource } from './server/webSource.js';
 
+// Erro de fundo (varredura/materialização/Telegram) nunca derruba o
+// servidor inteiro: registra e continua atendendo. Sem isto, uma
+// rejeição não tratada mata o processo no Railway (Deploy Crashed).
+process.on('unhandledRejection', (err) => {
+  console.error('Unhandled rejection (servidor continua):', err instanceof Error ? err.message : String(err));
+});
+process.on('uncaughtException', (err) => {
+  console.error('Uncaught exception (servidor continua):', err instanceof Error ? err.message : String(err));
+});
+
 const PORT = Number(process.env.PORT || 3000);
 // Canal numerico, grupo basico (chat_123) ou Mensagens salvas (saved).
 const TELEGRAM_PEER_ID_RE = /^(saved|chat_\d{1,24}|-?\d{1,24})$/;
@@ -282,7 +292,7 @@ async function bootstrap() {
     // Link continua JSON. Arquivo só processa em memória, não guarda.
     type: (req) => Boolean(req.headers['x-file-name'])
       || !String(req.headers['content-type'] || '').includes('json'),
-    limit: '512mb',
+    limit: '128mb',
   });
   app.post(
     '/api/web-source/import-pdf',
@@ -349,6 +359,13 @@ async function bootstrap() {
 
   app.get('/api/public/stream', (req, res) => {
     void proxyPublicStream(req, res);
+  });
+
+  // Erro numa rota vira resposta, nunca queda do processo.
+  app.use((err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    console.error('Route error:', err instanceof Error ? err.message : String(err));
+    if (res.headersSent) { next(err); return; }
+    res.status(500).json({ error: 'Erro interno.' });
   });
 
   if (!isProd) {
