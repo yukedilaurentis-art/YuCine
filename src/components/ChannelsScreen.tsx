@@ -238,11 +238,6 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
                           {item.episodes?.length ? `${item.episodes.length} eps` : formatDuration(item.duration)}
                         </span>
                       )}
-                      {item.hasSource && (
-                        <span className="absolute bottom-2 left-2 rounded-lg bg-[var(--yc-accent)] px-2 py-0.5 text-[11px] font-semibold text-white">
-                          Na sua fonte
-                        </span>
-                      )}
                     </div>
                     <p className="yc-card-title text-[13.5px] font-semibold text-[var(--yc-text)]">{item.title}</p>
                     <p className="yc-card-sub text-[11.5px] yc-muted">{[item.year, item.audioType].filter(Boolean).join(' · ') || '\u00a0'}</p>

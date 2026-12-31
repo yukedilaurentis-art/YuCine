@@ -61,9 +61,6 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
             aspect="poster"
             className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
           />
-          <span className="absolute bottom-2 right-2 rounded-lg bg-black/75 px-2 py-0.5 text-[11px] font-medium text-white">
-            {item.hasSource ? 'Na sua fonte' : 'Sem fonte'}
-          </span>
         </div>
         <p className="yc-card-title text-[13.5px] font-semibold text-[var(--yc-text)]">{item.title}</p>
         <div className="yc-card-sub flex items-center gap-1.5 text-[12px] yc-muted">

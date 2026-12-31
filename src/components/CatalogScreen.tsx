@@ -353,9 +353,6 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
           </button>
         )}
         {searchingSource && !effectiveSource && <p className="text-[12px] yc-muted">Procurando na sua fonte</p>}
-        {!searchingSource && !canWatchMovie && !firstSourceEpisode && (
-          <p className="text-[12px] yc-muted">Sem fonte para assistir</p>
-        )}
 
         {item.overview && (
           <p className="text-[14px] leading-relaxed text-[var(--yc-text)]">{item.overview}</p>
@@ -469,7 +466,7 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
                     <span className="min-w-0 flex-1">
                       <span className="block text-[15px] font-semibold text-[var(--yc-text)]">Episódio {selectedEpisodeData.episode}{selectedEpisodeData.name && selectedEpisodeData.name !== `Episódio ${selectedEpisodeData.episode}` ? ` · ${selectedEpisodeData.name}` : ''}</span>
                       <span className="mt-1 block text-[12px] yc-muted font-mono-num">
-                        {[selectedEpisodeData.airdate ? selectedEpisodeData.airdate.split('-').reverse().join('/') : '', selectedEpisodeData.runtime ? formatDuration(selectedEpisodeData.runtime * 60) : '', selectedEpisodeSource ? 'Na sua fonte' : 'Sem fonte'].filter(Boolean).join(' · ')}
+                        {[selectedEpisodeData.airdate ? selectedEpisodeData.airdate.split('-').reverse().join('/') : '', selectedEpisodeData.runtime ? formatDuration(selectedEpisodeData.runtime * 60) : '', ''].filter(Boolean).join(' · ')}
                       </span>
                     </span>
                   </button>

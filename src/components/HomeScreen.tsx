@@ -204,7 +204,7 @@ const VideoCard: React.FC<{
           />
           {(item.hasSource || item.catalogOnly || item.episodes?.length || item.duration > 0) && (
             <span className={`absolute bottom-2 right-2 rounded-lg backdrop-blur-md px-1.5 py-0.5 text-[10.5px] text-white ${item.hasSource ? 'bg-[var(--yc-accent)] font-semibold' : 'bg-black/70 font-mono-num'}`}>
-              {item.hasSource ? 'Na sua fonte' : item.catalogOnly ? 'Sem fonte' : item.episodes?.length ? `${item.episodes.length} eps` : formatDuration(item.duration)}
+              {item.episodes?.length ? `${item.episodes.length} eps` : item.duration > 0 ? formatDuration(item.duration) : item.year || ''}
             </span>
           )}
         </div>
