@@ -316,18 +316,25 @@ export async function fetchPublicCatalog(
 const prefetchedStarts = new Set<string>();
 let prefetchInFlight = 0;
 export function prefetchVideoStart(streamUrl?: string) {
-  if (!streamUrl || !(streamUrl.includes('/api/telegram/stream/') || streamUrl.includes('/api/drive/stream/') || streamUrl.includes('/api/web-source/stream'))) return;
+  if (!streamUrl) return;
+  // MKV/transcode também pré-aquece: busca o começo pelo stream direto
+  // (cache de cabeça do servidor), sem subir ffmpeg à toa.
+  const directUrl = streamUrl
+    .replace('/api/telegram/transcode/', '/api/telegram/stream/')
+    .replace('/api/web-source/transcode', '/api/web-source/stream');
+  if (!(directUrl.includes('/api/telegram/stream/') || directUrl.includes('/api/drive/stream/') || directUrl.includes('/api/web-source/stream'))) return;
+  streamUrl = directUrl;
   const token = getCachedMediaToken();
   const url = withFreshMediaToken(streamUrl, token);
   const dedupeKey = url.split('?')[0];
-  if (prefetchedStarts.has(dedupeKey) || prefetchInFlight >= 1) return;
+  if (prefetchedStarts.has(dedupeKey) || prefetchInFlight >= 2) return;
   prefetchedStarts.add(dedupeKey);
   if (prefetchedStarts.size > 60) {
     const oldest = prefetchedStarts.values().next().value;
     if (oldest) prefetchedStarts.delete(oldest);
   }
   prefetchInFlight += 1;
-  fetch(url, { headers: { Range: 'bytes=0-262143' } })
+  fetch(url, { headers: { Range: 'bytes=0-2097151' } })
     .then(async (res) => {
       try { await res.arrayBuffer(); } catch { /* so aquecimento */ }
     })
