@@ -669,7 +669,7 @@ export function catalogSearchTerms(item: VideoItem, overrides: SeriesOverride[] 
   add(item.rawTitle);
   add(item.seriesTitle);
   for (const override of overridesFor(item, overrides)) add(override.title);
-  return [...terms].slice(0, 5);
+  return [...terms].slice(0, 10);
 }
 
 // Edicao feita num canal (nome/capa) aponta o canal onde a fonte mora,

@@ -332,7 +332,7 @@ export function normalizeWebSources(raw: unknown): WebSource[] {
     if (!entry || typeof entry !== 'object') continue;
     const e = entry as Record<string, unknown>;
     const id = sanitizeId(String(e.id || ''));
-    const url = safeUrl(String(e.url || '')).slice(0, 1000);
+    const url = safeUrl(String(e.url || '')).slice(0, 8192);
     if (!id || id === 'item' || !/^https?:\/\//i.test(url) || seen.has(id)) continue;
     seen.add(id);
     let host = String(e.host || '').slice(0, 160);
@@ -345,7 +345,7 @@ export function normalizeWebSources(raw: unknown): WebSource[] {
         if (!rawItem || typeof rawItem !== 'object') continue;
         const item = rawItem as Record<string, unknown>;
         const videoKey = sanitizeId(String(item.videoKey || ''));
-        const streamUrl = safeUrl(String(item.streamUrl || '')).slice(0, 1000);
+        const streamUrl = safeUrl(String(item.streamUrl || '')).slice(0, 8192);
         const itemTitle = String(item.title || '').trim().slice(0, 200);
         if (!videoKey || videoKey === 'item' || !streamUrl || !itemTitle || seenItems.has(videoKey)) continue;
         seenItems.add(videoKey);
@@ -357,7 +357,7 @@ export function normalizeWebSources(raw: unknown): WebSource[] {
           description: String(item.description || '').slice(0, 600) || undefined,
           channelId: id,
           channelName: title,
-          posterUrl: safeUrl(String(item.posterUrl || '')).slice(0, 1000),
+          posterUrl: safeUrl(String(item.posterUrl || '')).slice(0, 8192),
           streamUrl,
           duration: clamp(Math.round(Number(item.duration || 0)), 0, 86400),
           sizeBytes: clamp(Math.round(Number(item.sizeBytes || 0)), 0, 100000000000),
