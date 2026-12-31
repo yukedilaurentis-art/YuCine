@@ -266,7 +266,7 @@ async function bootstrap() {
   });
 
   app.post('/api/web-source/index', requireFirebaseAuth, async (req: AuthedRequest, res) => {
-    await handleWebSourceIndex(req, res);
+    await handleWebSourceIndex(req, res, issueMediaToken(req.user!.uid));
   });
 
   app.post('/api/web-source/find', requireFirebaseAuth, async (req: AuthedRequest, res) => {
