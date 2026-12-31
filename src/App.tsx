@@ -198,7 +198,7 @@ function webSourcesSignature(list: WebSource[]): string {
   return list.map((source) => [
     source.id,
     source.title,
-    (source.items || []).map((item) => `${item.videoKey}:${item.title}:${item.posterUrl}:${item.streamUrl}:${item.year}:${item.episodes?.length || 0}`).join(','),
+    (source.items || []).map((item) => `${item.videoKey}:${item.title}:${item.posterUrl}:${item.streamUrl}:${item.year}:${item.youtubeVideoId || ''}:${item.episodes?.length || 0}`).join(','),
     (source.driveIndex || []).map((entry) => `${entry.kind}:${entry.id}:${entry.title}`).join(','),
     source.driveIndexComplete ? '1' : '0',
   ].join('|')).join(';;');
@@ -208,7 +208,7 @@ function mergeWebSourceLists(...lists: WebSource[][]): WebSource[] {
   const byId = new Map<string, WebSource>();
   for (const list of lists) {
     for (const source of normalizeWebSources(list)) {
-      const mergeKey = (() => { try { const u=new URL(source.url); return source.sourceKind?.startsWith('pdf') || /\.pdf$/i.test(u.pathname) ? `pdf:${u.hostname}${u.pathname}${u.search}` : `${u.hostname}${u.pathname.replace(/\/$/,'')}`; } catch { return source.id; } })();
+      const mergeKey = (() => { try { const u=new URL(source.url); return source.sourceKind === 'youtube' ? `youtube:${u.hostname}${u.pathname}${u.search}` : source.sourceKind?.startsWith('pdf') || /\.pdf$/i.test(u.pathname) ? `pdf:${u.hostname}${u.pathname}${u.search}` : `${u.hostname}${u.pathname.replace(/\/$/,'')}`; } catch { return source.id; } })();
       const previous = byId.get(mergeKey);
       if (!previous) { byId.set(mergeKey, source); continue; }
       const driveIndex = mergeDriveEntries(previous.driveIndex || [], source.driveIndex || []);
