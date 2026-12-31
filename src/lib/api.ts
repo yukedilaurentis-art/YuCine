@@ -18,7 +18,7 @@ async function fetchWithRetry(input: string, init: RequestInit, attempts = 3): P
   for (let attempt = 0; attempt < attempts; attempt++) {
     try {
       const res = await fetch(input, init);
-      if (res.ok || attempt === attempts - 1) return res;
+      if (res.ok || attempt === attempts - 1 || (res.status >= 400 && res.status < 500)) return res;
     } catch (err) {
       lastError = err;
       if (attempt === attempts - 1) throw err;
@@ -56,8 +56,15 @@ function captureTokenFromUrl(url?: string) {
 }
 
 let mediaTokenInFlight: Promise<string | null> | null = null;
+let lastForcedTokenAt = 0;
 
 export async function refreshMediaToken(force = false): Promise<string | null> {
+  // Dezenas de capas falhando juntas nao podem virar dezenas de renovacoes.
+  if (force && Date.now() - lastForcedTokenAt < 60_000) {
+    const cached = getCachedMediaToken();
+    if (cached) return cached;
+  }
+  if (force) lastForcedTokenAt = Date.now();
   if (!force) {
     const cached = getCachedMediaToken();
     if (cached) return cached;
@@ -246,14 +253,15 @@ export function prefetchVideoStart(streamUrl?: string) {
   if (!streamUrl || !streamUrl.includes('/api/telegram/stream/')) return;
   const token = getCachedMediaToken();
   const url = withFreshMediaToken(streamUrl, token);
-  if (prefetchedStarts.has(url) || prefetchInFlight >= 2) return;
-  prefetchedStarts.add(url);
+  const dedupeKey = url.split('?')[0];
+  if (prefetchedStarts.has(dedupeKey) || prefetchInFlight >= 1) return;
+  prefetchedStarts.add(dedupeKey);
   if (prefetchedStarts.size > 60) {
     const oldest = prefetchedStarts.values().next().value;
     if (oldest) prefetchedStarts.delete(oldest);
   }
   prefetchInFlight += 1;
-  fetch(url, { headers: { Range: 'bytes=0-1048575' } })
+  fetch(url, { headers: { Range: 'bytes=0-262143' } })
     .then(async (res) => {
       try { await res.arrayBuffer(); } catch { /* so aquecimento */ }
     })
