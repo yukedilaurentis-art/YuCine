@@ -49,7 +49,7 @@ const channelCaches = new Map<string, CachedChannels>();
 const mediaCache = new Map<string, CachedBuffer>();
 const mediaInFlight = new Map<string, Promise<CachedBuffer | null>>();
 const mediaNegativeAt = new Map<string, number>();
-const MEDIA_NEGATIVE_TTL_MS = 10 * 60 * 1000;
+const MEDIA_NEGATIVE_TTL_MS = 30 * 1000;
 const entityCache = new WeakMap<TelegramClient, Map<string, unknown>>();
 
 const CHANNEL_CACHE_TTL_MS = 3 * 60 * 1000;
@@ -146,11 +146,12 @@ function writePosterDisk(key: string, data: Buffer) {
   if (!key.includes(':th:') && !key.includes(':ch:')) return;
   void fs.promises.mkdir(POSTER_CACHE_DIR, { recursive: true }).then(() => fs.promises.writeFile(posterDiskPath(key), data)).catch(() => undefined);
 }
+const warmQueued = new Set<string>();
 export function warmVideoPosters(uid: string, items: VideoItem[]) {
-  const queue = items.slice(0, 36);
+  const queue = items.slice(0, 14).filter((it) => { const k = uid + it.posterUrl.split('?')[0]; if (warmQueued.has(k)) return false; warmQueued.add(k); return true; });
   let i = 0;
   const worker = async () => { while (i < queue.length) { const it = queue[i++]; const m = it.posterUrl.match(/\/poster\/([^/]+)\/(\d+)/); if (m) await getVideoPosterBuffer(uid, decodeURIComponent(m[1]), Number(m[2])).catch(() => null); } };
-  void Promise.all([worker(), worker(), worker(), worker(), worker(), worker()]);
+  void Promise.all([worker(), worker(), worker()]);
 }
 async function dedupeMedia(
   cacheKey: string,
@@ -552,19 +553,23 @@ function driveLinksInMessage(msg: Api.Message): DriveLink[] {
 
 async function driveItemsInMessages(
   messages: Api.Message[], channelId: string, channelName: string, mediaToken: string,
-  query?: string, maxItems = 40
+  query?: string, maxItems = 1000
 ): Promise<VideoItem[]> {
   const withLinks = messages
     .map((msg) => ({ msg, links: driveLinksInMessage(msg) }))
-    .filter((x) => x.links.length)
-    .slice(0, 12);
+    .filter((x) => x.links.length);
   if (!withLinks.length) return [];
-  const groups = await Promise.all(withLinks.map(({ msg, links }) =>
-    driveItemsFromLinks({
-      links, caption: msg.message || '', channelId, channelName, mediaToken,
-      date: msg.date || 0, messageId: msg.id, query, maxItems,
-    }).catch(() => [] as VideoItem[])
-  ));
+  // Todas as mensagens com link, em lotes paralelos (antes cortava em 12).
+  const groups: VideoItem[][] = [];
+  for (let i = 0; i < withLinks.length; i += 6) {
+    const batch = withLinks.slice(i, i + 6);
+    groups.push(...await Promise.all(batch.map(({ msg, links }) =>
+      driveItemsFromLinks({
+        links, caption: msg.message || '', channelId, channelName, mediaToken,
+        date: msg.date || 0, messageId: msg.id, query, maxItems,
+      }).catch(() => [] as VideoItem[])
+    )));
+  }
   const seen = new Set<string>();
   const out: VideoItem[] = [];
   for (const g of groups) for (const item of g) {
@@ -574,6 +579,72 @@ async function driveItemsInMessages(
     if (out.length >= maxItems) return out;
   }
   return out;
+}
+
+// Varredura profunda do canal atras de links do Drive: pagina o historico
+// inteiro (ate 2000 mensagens) em vez de so as recentes, com cache e
+// deduplicacao de varreduras simultaneas (home/busca/canal compartilham).
+const DRIVE_SCAN_TTL_MS = 30 * 60 * 1000;
+const driveScanCache = new Map<string, { items: VideoItem[]; at: number }>();
+const driveScanInFlight = new Map<string, Promise<VideoItem[]>>();
+let driveScanActive = 0;
+const driveScanWaiters: Array<() => void> = [];
+async function withDriveScanSlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (driveScanActive >= 3) await new Promise<void>((r) => driveScanWaiters.push(r));
+  driveScanActive += 1;
+  try { return await fn(); } finally {
+    driveScanActive -= 1;
+    driveScanWaiters.shift()?.();
+  }
+}
+function retokenizeDriveItems(items: VideoItem[], mediaToken: string): VideoItem[] {
+  const token = encodeURIComponent(mediaToken);
+  const swap = (url: string) => url ? url.replace(/([?&]mt=)[^&]*/, `$1${token}`) : url;
+  return items.map((it) => ({
+    ...it,
+    posterUrl: swap(it.posterUrl),
+    streamUrl: swap(it.streamUrl),
+    channelPhotoUrl: it.channelPhotoUrl ? swap(it.channelPhotoUrl) : it.channelPhotoUrl,
+  }));
+}
+async function scanChannelDriveItems(
+  uid: string, client: TelegramClient, entity: Api.Channel,
+  channelId: string, channelName: string, mediaToken: string
+): Promise<VideoItem[]> {
+  const key = `${uid}:${channelId}`;
+  const cached = driveScanCache.get(key);
+  if (cached && Date.now() - cached.at < DRIVE_SCAN_TTL_MS) {
+    return retokenizeDriveItems(cached.items, mediaToken);
+  }
+  const inFlight = driveScanInFlight.get(key);
+  if (inFlight) return retokenizeDriveItems(await inFlight, mediaToken);
+  const promise = withDriveScanSlot(async () => {
+    const withLinks: Api.Message[] = [];
+    let offsetId: number | undefined;
+    for (let page = 0; page < 20; page++) {
+      const messages = await client.getMessages(entity, { limit: 100, offsetId });
+      const msgList = messages.filter((m): m is Api.Message => m instanceof Api.Message);
+      if (!msgList.length) break;
+      for (const msg of msgList) if (driveLinksInMessage(msg).length) withLinks.push(msg);
+      const lastId = msgList[msgList.length - 1].id;
+      if (msgList.length < 100 || lastId === offsetId) break;
+      offsetId = lastId;
+    }
+    const items = await driveItemsInMessages(withLinks, channelId, channelName, mediaToken, undefined, 1000);
+    items.sort((a, b) => (b.date || 0) - (a.date || 0));
+    driveScanCache.set(key, { items, at: Date.now() });
+    if (driveScanCache.size > 60) driveScanCache.delete(driveScanCache.keys().next().value as string);
+    return items;
+  }).catch(() => [] as VideoItem[]);
+  driveScanInFlight.set(key, promise);
+  try { return retokenizeDriveItems(await promise, mediaToken); }
+  finally { driveScanInFlight.delete(key); }
+}
+const normDriveQuery = (v: string) => v.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+function filterDriveByQuery(items: VideoItem[], query?: string): VideoItem[] {
+  if (!query) return items;
+  const q = normDriveQuery(query);
+  return items.filter((it) => normDriveQuery(`${it.title} ${it.rawTitle || ''}`).includes(q));
 }
 
 export async function listFollowedChannels(uid: string, mediaToken: string): Promise<ChannelItem[]> {
@@ -739,10 +810,13 @@ export async function getChannelVideos(
       if (item) items.push(item);
     }
     // Links do Drive postados no canal entram junto, na ordem da data.
-    const driveItems = await driveItemsInMessages(msgList, channelId, channelName, mediaToken, undefined, limit);
+    const driveItems = offsetId
+      ? await driveItemsInMessages(msgList, channelId, channelName, mediaToken, undefined, 1000)
+      : await scanChannelDriveItems(uid, entry.client, entity, channelId, channelName, mediaToken);
+    const seenKeys = new Set<string>();
     const merged = [...items, ...driveItems]
       .sort((a, b) => (b.date || 0) - (a.date || 0))
-      .slice(0, Math.max(limit, driveItems.length));
+      .filter((it) => !seenKeys.has(it.videoKey) && seenKeys.add(it.videoKey));
     items.length = 0;
     items.push(...merged);
 
@@ -788,25 +862,38 @@ export async function searchTelegramVideos(
     const batch = await Promise.all(
       slice.map(async (ch) => {
         try {
-          const entity = await resolveChannelEntity(entry.client, ch.id);
-          // Sem filtro de video: mensagem com link do Drive tambem entra.
-          const messages = await entry.client.getMessages(entity, {
-            search: queryText || undefined,
-            limit: Math.min(Math.max(limitPerChannel * 3, 24), 60),
-          });
-          const msgList = messages.filter((m): m is Api.Message => m instanceof Api.Message);
+          const entity = (await resolveChannelEntity(entry.client, ch.id)) as Api.Channel;
+          // Busca paginada no Telegram (3 paginas) sem filtro de video:
+          // mensagem com link do Drive tambem entra.
+          const msgList: Api.Message[] = [];
+          let searchOffset: number | undefined;
+          for (let page = 0; page < 3; page++) {
+            const messages = await entry.client.getMessages(entity, {
+              search: queryText || undefined,
+              limit: 100,
+              offsetId: searchOffset,
+            });
+            const batch = messages.filter((m): m is Api.Message => m instanceof Api.Message);
+            if (!batch.length) break;
+            msgList.push(...batch);
+            const lastId = batch[batch.length - 1].id;
+            if (batch.length < 100 || lastId === searchOffset) break;
+            searchOffset = lastId;
+          }
           const photoMap = findAdjacentPhotoMap(msgList);
           const local: VideoItem[] = [];
           for (const msg of msgList) {
             const item = extractVideoMeta(msg, ch.id, ch.title, mediaToken, photoMap.get(msg.id));
             if (item) local.push(item);
           }
-          const driveItems = await driveItemsInMessages(
-            msgList, ch.id, ch.title, mediaToken, queryText || undefined, limitPerChannel
-          );
-          return [...local, ...driveItems]
+          // Drive: todos os links do canal (varredura profunda com cache),
+          // filtrados pela busca. Sem corte por canal.
+          const allDrive = await scanChannelDriveItems(uid, entry.client, entity, ch.id, ch.title, mediaToken);
+          const driveItems = filterDriveByQuery(allDrive, queryText || undefined);
+          const seenKeys = new Set<string>();
+          return [...local.slice(0, Math.max(limitPerChannel, 24)), ...driveItems]
             .sort((a, b) => (b.date || 0) - (a.date || 0))
-            .slice(0, Math.max(limitPerChannel, driveItems.length));
+            .filter((it) => !seenKeys.has(it.videoKey) && seenKeys.add(it.videoKey));
         } catch {
           return [];
         }
