@@ -3,6 +3,7 @@ import type { SeriesOverride, VideoItem, VideoSourceOption } from '../../shared/
 import { cleanEpisodeLabel, episodeDisplayTitle } from '../../shared/displayTitle';
 export { episodeDisplayTitle };
 import { officialPtTitle } from '../../shared/ptTitles';
+import { isRealSourceWork } from '../../shared/workFilter';
 import { getCachedSeriesPoster, getCachedWebName, getCachedWebPoster, prefetchSeriesPoster, prefetchWebPoster, prettyMediaTitle } from './webPoster';
 
 // Videos conhecidos com menos de 2 minutos ficam ocultos em todo o app.
@@ -16,6 +17,13 @@ export function isKnownTooShortDuration(duration?: number): boolean {
 export function longEnoughVideo(item: VideoItem): boolean {
   if (item.episodes?.length) return item.episodes.some(longEnoughVideo);
   return !isKnownTooShortDuration(item.duration);
+}
+
+export function isDisplayableSourceItem(item: VideoItem): boolean {
+  if (!item) return false;
+  if (item.episodes?.length) return item.episodes.some(isDisplayableSourceItem);
+  if (item.source === 'catalog' && !item.videoKey.includes('_fonte_')) return true;
+  return isRealSourceWork(enrichEpisodeItem(item));
 }
 
 export interface WithoutTooShortOptions {
@@ -37,13 +45,17 @@ export function withoutTooShortVideos(
 ): VideoItem[] {
   const out: VideoItem[] = [];
   for (const item of items) {
-    const alternatives = item.alternatives?.filter((alt) => !isKnownTooShortDuration(alt.duration));
+    const alternatives = item.alternatives?.filter((alt) => !isKnownTooShortDuration(alt.duration) && isRealSourceWork({ ...item, ...alt, title: item.title, rawTitle: item.rawTitle, seriesTitle: item.seriesTitle, folderName: item.folderName, episodeNumber: item.episodeNumber }));
     const visibleAlternative = alternatives?.[0];
     const linkedSource = item.linkedSource
       ? withoutTooShortVideos([item.linkedSource], { requireVisibleSource: true })[0]
       : undefined;
     const sourceOnlyCard = item.videoKey.includes('_fonte_');
     const genuineCatalog = (item.source === 'catalog' || item.catalogOnly) && !sourceOnlyCard;
+    // Purga de exibição: fonte que não é vídeo real de filme/série não
+    // aparece em Home/busca/detalhe/listas, mesmo vinda de cache antigo.
+    // Catálogo genuíno continua, só perde a fonte aleatória vinculada.
+    if (!genuineCatalog && !item.episodes?.length && !isDisplayableSourceItem(item)) continue;
     const itemTooShort = isKnownTooShortDuration(item.duration);
 
     if (item.episodes?.length) {
@@ -272,7 +284,8 @@ export function groupDuplicateVideos(items: VideoItem[], preserveTooShort = fals
   const expanded: VideoItem[] = [];
   const expand = (item: VideoItem) => {
     if (item.episodes?.length) item.episodes.forEach(expand);
-    else if (preserveTooShort || !isKnownTooShortDuration(item.duration)) expanded.push(item);
+    else if ((preserveTooShort || !isKnownTooShortDuration(item.duration))
+      && isDisplayableSourceItem(item)) expanded.push(item);
   };
   items.forEach(expand);
   for (const rawItem of expanded) {
@@ -304,6 +317,7 @@ export function groupDuplicateVideos(items: VideoItem[], preserveTooShort = fals
     const seenChannels = new Set<string>();
     const alternatives: VideoSourceOption[] = [];
     for (const v of sorted) {
+      if (!isDisplayableSourceItem(v)) continue;
       const chKey = `${v.channelId}:${v.videoKey}`;
       if (seenChannels.has(chKey)) continue;
       seenChannels.add(chKey);

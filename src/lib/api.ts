@@ -1,6 +1,23 @@
 import { auth } from './firebase';
 import type { ChannelItem, DriveIndexEntry, TelegramSourcePrefs, TelegramStatus, VideoItem, WebSource } from '../../shared/types';
 import { DEFAULT_TELEGRAM_SOURCES } from '../../shared/types';
+import { isRealSourceWork } from '../../shared/workFilter';
+import { normalizeWebSources } from './firebase';
+import { isPlaybackActive } from './playbackActivity';
+
+function hasManualOverride(item: VideoItem): boolean {
+  try {
+    const lists = [
+      JSON.parse(localStorage.getItem('yucine-series-overrides') || '[]'),
+      JSON.parse(localStorage.getItem('yucine-global-series-overrides') || '[]'),
+    ];
+    return lists.some((list) => Array.isArray(list) && list.some((entry) => entry && (
+      entry.id === `episode:${item.videoKey}`
+      || (item.seriesKey && entry.id === item.seriesKey && (!entry.channelId || entry.channelId === item.channelId))
+    ) && (entry.title || entry.posterUrl || entry.kind)));
+  } catch { return false; }
+}
+const realOrManual = (item: VideoItem) => isRealSourceWork(item) || hasManualOverride(item);
 
 export function telegramSourcesParam(sources?: TelegramSourcePrefs): string {
   const v = sources || DEFAULT_TELEGRAM_SOURCES;
@@ -209,7 +226,8 @@ export async function fetchTelegramChannelVideos(
   limit = 24,
   fast = false,
   retryEmpty = false,
-  force = false
+  force = false,
+  background = false
 ): Promise<{ items: VideoItem[]; nextOffsetId: number; channel?: ChannelItem; error?: boolean }> {
   const params = new URLSearchParams({
     offsetId: String(offsetId),
@@ -219,6 +237,7 @@ export async function fetchTelegramChannelVideos(
   // fast=1 (home): servidor devolve Telegram + Drive ja em cache na hora e
   // varre o Drive em segundo plano, sem travar a abertura.
   if (fast) params.set('fast', '1');
+  if (background) params.set('bg', '1');
   const url = `/api/telegram/channels/${encodeURIComponent(channelId)}/videos?${params.toString()}`;
   // Pagina do canal: servidor reiniciando/atualizando ou token vencido nao
   // pode virar "sem videos". Tenta de novo com login renovado; vazio de
@@ -229,6 +248,7 @@ export async function fetchTelegramChannelVideos(
       const res = await fetch(url, { headers: await authHeaders(attempt > 0) });
       if (res.ok) {
         const data = (await res.json()) as { items: VideoItem[]; nextOffsetId: number; channel?: ChannelItem; error?: boolean };
+        data.items = (data.items || []).filter(realOrManual);
         if (data.items[0]?.streamUrl) captureTokenFromUrl(data.items[0].streamUrl);
         if (!data.error && (data.items.length > 0 || !retryEmpty || attempt === attempts - 1)) return data;
       } else if (res.status !== 401 && res.status < 500) {
@@ -246,10 +266,12 @@ export async function searchTelegramApi(
   query: string,
   channelId?: string,
   sources?: TelegramSourcePrefs,
-  force = false
+  force = false,
+  background = false
 ): Promise<VideoItem[]> {
   const params = new URLSearchParams({ q: query });
   if (force) params.set('refresh', '1');
+  if (background) params.set('bg', '1');
   if (channelId) params.set('channelId', channelId);
   else params.set('sources', telegramSourcesParam(sources) || 'none');
   let res: Response;
@@ -260,7 +282,7 @@ export async function searchTelegramApi(
   }
   if (!res.ok) return [];
   const data = (await res.json()) as { items?: VideoItem[] };
-  const items = data.items || [];
+  const items = (data.items || []).filter(realOrManual);
   if (items[0]?.streamUrl) captureTokenFromUrl(items[0].streamUrl);
   return items;
 }
@@ -285,7 +307,7 @@ export async function fetchPublicCatalog(
   const res = await fetch(`/api/public/catalog?${params.toString()}`);
   if (!res.ok) return [];
   const data = (await res.json()) as { items?: VideoItem[] };
-  return (data.items || []).filter((i) => !['wikimedia','archive','nasa','pexels','pixabay'].includes(i.source) && !['wikimedia','archive','nasa','pexels','pixabay'].includes(i.channelId));
+  return (data.items || []).filter((i) => !['wikimedia','archive','nasa','pexels','pixabay'].includes(i.source) && !['wikimedia','archive','nasa','pexels','pixabay'].includes(i.channelId) && isRealSourceWork(i));
 }
 
 
@@ -313,8 +335,20 @@ export function prefetchVideoStart(streamUrl?: string) {
     .finally(() => { prefetchInFlight -= 1; });
 }
 
+// Avisa o servidor que o player está ativo: indexação/materialização de
+// fundo pausa lá também, para o stream ter a banda/sessão só para ele.
+export function notifyPlaybackActive(active: boolean) {
+  void authHeaders().then((headers) => fetch('/api/playback/active', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ active }),
+    keepalive: true,
+  })).catch(() => undefined);
+}
+
 const prefetchedPosters = new Set<string>();
 export function prefetchPosters(urls: Array<string | undefined>, limit = 8) {
+  if (isPlaybackActive()) return; // capa nunca disputa com o player
   const token = getCachedMediaToken();
   const queue = [...new Set(urls.filter(Boolean).map((u) => withFreshMediaToken(u as string, token)))]
     .filter((u) => !prefetchedPosters.has(u.split('?')[0]))
@@ -348,7 +382,7 @@ export async function scanWebSource(url: string): Promise<
     const data = await res.json().catch(() => null) as
       { ok?: boolean; source?: WebSource; error?: string } | null;
     if (res.ok && data?.ok && data.source) {
-      return { ok: true, source: data.source };
+      return { ok: true, source: normalizeWebSources([data.source])[0] || { ...data.source, items: [] } };
     }
     return {
       ok: false,
@@ -378,21 +412,25 @@ export interface WebSourceIndexUpdate {
 // Busca individual da obra aberta nas fontes de site ja adicionadas.
 export async function findWebSourceItems(
   sources: Array<string | { url: string; driveIndex?: DriveIndexEntry[] }>,
-  terms: string[]
+  terms: string[],
+  signal?: AbortSignal
 ): Promise<{ items: VideoItem[]; driveIndexes: WebSourceIndexUpdate[] }> {
   try {
     const res = await fetch('/api/web-source/find', {
       method: 'POST',
       headers: await authHeaders(),
       body: JSON.stringify({ sources, terms }),
+      signal,
     });
     const data = await res.json().catch(() => null) as {
       ok?: boolean; items?: VideoItem[];
       driveIndexes?: WebSourceIndexUpdate[];
     } | null;
     return {
-      items: res.ok && data?.ok && Array.isArray(data.items) ? data.items : [],
-      driveIndexes: res.ok && data?.ok && Array.isArray(data.driveIndexes) ? data.driveIndexes : [],
+      items: res.ok && data?.ok && Array.isArray(data.items) ? data.items.filter(isRealSourceWork) : [],
+      driveIndexes: res.ok && data?.ok && Array.isArray(data.driveIndexes)
+        ? data.driveIndexes.map((entry) => ({ ...entry, items: (entry.items || []).filter(isRealSourceWork) }))
+        : [],
     };
   } catch {
     return { items: [], driveIndexes: [] };
@@ -412,6 +450,6 @@ export async function indexWebSources(
     });
     const data = await res.json().catch(() => null) as
       { ok?: boolean; driveIndexes?: WebSourceIndexUpdate[] } | null;
-    return res.ok && data?.ok && Array.isArray(data.driveIndexes) ? data.driveIndexes : [];
+    return res.ok && data?.ok && Array.isArray(data.driveIndexes) ? data.driveIndexes.map((entry) => ({ ...entry, items: (entry.items || []).filter(isRealSourceWork) })) : [];
   } catch { return []; }
 }
