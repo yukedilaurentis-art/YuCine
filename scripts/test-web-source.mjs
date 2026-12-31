@@ -25,7 +25,11 @@ import { cleanPtOverview, franchiseSearchTerms, officialPtTitle, titleAliases } 
 import { parsePdf } from '../server/pdfSource.ts';
 import { extractDriveLinks } from '../server/drive.ts';
 import { isRealSourceWork, isWorkTitle } from '../shared/workFilter.ts';
-import { linkCatalogItems, linkSourceItems } from '../src/lib/catalogLink.ts';
+import { linkCatalogItems, linkSourceItems, mediaKindOf } from '../src/lib/catalogLink.ts';
+import { cleanSeriesName, cleanWorkTitle, parseCleanMediaTitle } from '../shared/titleParser.ts';
+import { workDisplayTitle } from '../shared/displayTitle.ts';
+import { needsTranscodeForIphone } from '../shared/playbackFormat.ts';
+import { groupDuplicateVideos } from '../src/lib/dedupe.ts';
 
 let passed = 0;
 const ok = (name) => { passed += 1; console.log(`ok - ${name}`); };
@@ -539,6 +543,86 @@ const docxImported = await importPdfSource({
 });
 assert.equal((docxImported.source.driveIndex || []).length, 1, 'link dentro do DOCX entra');
 ok('qualquer arquivo com links: TXT e DOCX/ZIP sem aviso de formato');
+
+
+// --- Nome limpo vincula, ano ajuda, aleatório nunca aparece ---
+assert.equal(cleanWorkTitle('sereia dominio publico dublado.mkv'), 'Sereia');
+assert.equal(cleanWorkTitle('Sereia (2023) Domínio Público Dublado 1080p WEB-DL DUAL-GRUPO.mkv'), 'Sereia');
+assert.equal(parseCleanMediaTitle('Sereia (2023) dominio publico dublado.mkv').year, '2023');
+assert.equal(cleanSeriesName('Sereia Temporada 2 Dublado 1080p').title, 'Sereia');
+assert.equal(cleanSeriesName('Sereia Temporada 2 Dublado 1080p').seasonNumber, 2);
+assert.equal(isWorkTitle('YYJÁÉ'), false, 'código aleatório com acento não é obra');
+assert.equal(workDisplayTitle({ title: 'YYJÁÉ', rawTitle: 'sereia dominio publico dublado.mkv' }), 'Sereia');
+assert.equal(workDisplayTitle({ title: 'YYJ' }), 'Filme');
+const sereiaSource = {
+  videoKey: 'drive_SEREIAFILE1234567', source: 'drive',
+  title: 'sereia dominio publico dublado',
+  rawTitle: 'sereia dominio publico dublado.mkv',
+  channelId: 'web_pdf', channelName: 'Catalogo',
+  posterUrl: '/api/drive/poster/SEREIAFILE1234567?mt=x',
+  streamUrl: '/api/drive/transcode/SEREIAFILE1234567?mt=x',
+  duration: 0, sizeBytes: 0, year: '2023', date: Date.now(), mimeType: 'video/x-matroska',
+};
+const sereiaCatalog = {
+  videoKey: 'catalogo_sereia', source: 'catalog', title: 'Sereia',
+  rawTitle: 'Sereia', posterSearchTitle: 'Sereia', channelId: 'catalogo',
+  channelName: 'Catálogo', posterUrl: 'https://exemplo.com/sereia.jpg',
+  streamUrl: '', duration: 0, sizeBytes: 0, year: '2023', date: Date.now(),
+  overview: 'Sinopse normal da Sereia.', catalogKind: 'movie', catalogOnly: true,
+};
+const sereiaLinked = linkSourceItems([sereiaSource], [sereiaCatalog], []);
+assert.equal(sereiaLinked.length, 1, 'Sereia: um card só, sem duplicar');
+assert.equal(sereiaLinked[0].title, 'Sereia', 'nome igual limpo, sem domínio público/dublado');
+assert.equal(sereiaLinked[0].posterUrl, 'https://exemplo.com/sereia.jpg');
+assert.equal(sereiaLinked[0].overview, 'Sinopse normal da Sereia.');
+assert.equal(sereiaLinked[0].linkedSource?.streamUrl, sereiaSource.streamUrl);
+// Mesmo nome, ano diferente de filme: não vincula no remake errado.
+assert.equal(linkCatalogItems([{ ...sereiaCatalog, year: '1989' }], [sereiaSource], [])[0].hasSource, false,
+  'ano diferente não vincula filme errado');
+// Série em pasta: episódios vinculam na série do catálogo.
+const sereiaEpisodes = [1, 2].map((episodeNumber) => ({
+  videoKey: `drive_sereia_ep${episodeNumber}`, source: 'drive',
+  title: 'Sereia', rawTitle: `Sereia S01E0${episodeNumber} dominio publico dublado.mkv`,
+  seriesTitle: 'Sereia', seriesKey: 'sereia', folderName: 'Sereia Temporada 1 Dublado',
+  seasonNumber: 1, episodeNumber, channelId: 'web_pdf', channelName: 'Catalogo',
+  posterUrl: '', streamUrl: `/api/drive/transcode/ep${episodeNumber}?mt=x`,
+  duration: 2700, sizeBytes: 0, year: '2023', date: Date.now(), mimeType: 'video/x-matroska',
+}));
+const sereiaSeriesCatalog = {
+  ...sereiaCatalog, videoKey: 'catalogo_sereia_serie', catalogKind: 'series',
+};
+const sereiaSeriesLinked = linkSourceItems(groupDuplicateVideos(sereiaEpisodes, true), [sereiaSeriesCatalog], []);
+assert.equal(sereiaSeriesLinked.length, 1);
+assert.equal(sereiaSeriesLinked[0].episodes?.length, 2, 'pasta de série: episódios dentro do card');
+ok('nome limpo: Sereia vincula filme/série pelo nome e ano, sem nome aleatório');
+
+// --- Um vídeo só de 1h e tanto é filme, nunca série de um episódio ---
+const longSingle = {
+  ...sereiaEpisodes[0], videoKey: 'drive_sereia_filme_longo',
+  duration: 3720, episodeNumber: 1,
+};
+assert.equal(mediaKindOf(longSingle), 'movie');
+const longGrouped = groupDuplicateVideos([longSingle], true);
+assert.equal(longGrouped.length, 1);
+assert.equal(longGrouped[0].episodes, undefined, 'não vira série de um episódio');
+assert.equal(longGrouped[0].episodeNumber, undefined);
+const longLinked = linkSourceItems(longGrouped, [sereiaCatalog], []);
+assert.equal(longLinked[0].catalogKind, 'movie', 'vincula como filme');
+assert.equal(longLinked[0].hasSource, true);
+ok('vídeo único de 1h e tanto: filme, vincula como filme');
+
+// --- Formato iPhone: Drive/site/Telegram convertem o que não toca ---
+for (const name of ['filme.mkv', 'filme.avi', 'filme.ts', 'filme.wmv', 'filme.rmvb', 'filme.mpd']) {
+  assert.equal(needsTranscodeForIphone({ fileName: name }), true, `${name} converte`);
+}
+for (const name of ['filme.mp4', 'filme.mov', 'filme.m4v', 'filme.m3u8']) {
+  assert.equal(needsTranscodeForIphone({ fileName: name }), false, `${name} toca direto`);
+}
+assert.equal(needsTranscodeForIphone({ url: '/api/drive/stream/ABC?mt=x', mimeType: 'video/x-matroska' }), true,
+  'Drive antigo salvo MKV abre convertido');
+assert.equal(needsTranscodeForIphone({ url: '/api/web-source/stream?url=https%3A%2F%2Fx.exemplo%2Ffilme.avi' }), true,
+  'site AVI converte');
+ok('playback: formato incompatível converte em Drive/site/Telegram');
 
 
 console.log(`\n${passed} grupos de teste passaram.`);

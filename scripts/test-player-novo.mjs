@@ -48,3 +48,25 @@ assert(web.includes('waitForPlaybackIdleServer'),'indexação/materialização p
 const serverTs=read('server.ts');
 assert(serverTs.includes("/api/playback/active")&&serverTs.includes("req.query.bg === '1'"),'rota de prioridade + fundo Telegram');
 console.log('ok - player tem prioridade sobre fundo e detalhe pré-aquece');
+
+const driveTs=read('server/drive.ts');
+assert(driveTs.includes('transcodeDriveVideo')&&driveTs.includes("needsTranscodeForIphone"),'Drive MKV/AVI tem conversão');
+assert(serverTs.includes('/api/drive/transcode/:fileId'),'rota de conversão do Drive');
+assert(overlay.includes('/api/drive/transcode/')&&overlay.includes('sourceNeedsTranscode'),'player abre Drive incompatível convertido');
+assert(overlay.includes('maxAttempts')&&overlay.includes('Recuperação invisível'),'recuperação invisível');
+assert(!overlay.includes('const delays = [700, 1800, 4000, 8000, 12000]'),'sem repetir mesmo stream por 26s');
+console.log('ok - Drive converte e recuperação não entra em ciclo');
+
+assert(!overlay.includes('Tentar de novo')&&!overlay.includes('Não foi possível reproduzir este vídeo')&&!overlay.includes('mediaError'),
+  'player nunca pede para tentar de novo');
+assert(overlay.includes('recoveryRoundRef')&&overlay.includes('waitMs')&&overlay.includes('scheduleRecovery(true)'),
+  'rodadas automáticas invisíveis com espera crescente');
+assert(tg.includes('GetCdnFile')&&tg.includes('aes-256-ctr')&&tg.includes('ReuploadCdnFile')&&tg.includes('cdnDisabled'),
+  'Telegram CDN descriptografa/confere e volta ao DC principal');
+assert(tg.includes('SHORT_PART')&&tg.includes('FLOOD_WAIT')&&tg.includes('refreshLocation')&&tg.includes('reconnectClient'),
+  'trecho Telegram recupera referência/conexão/flood');
+assert(!tg.includes("ext.endsWith('.mkv')) return 'video/webm'"),'MKV não disfarçado de WebM');
+const ffmpegRetry=read('server/ffmpegRetry.ts');
+assert(ffmpegRetry.includes('attempt < 2')&&ffmpegRetry.includes('streamFfmpegWithRetry'),
+  'conversão tenta de novo no servidor antes do primeiro byte');
+console.log('ok - recuperação invisível, sem pedir tentar novamente, Telegram CDN/flood/referência');
