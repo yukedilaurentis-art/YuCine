@@ -127,10 +127,23 @@ function mergeWebSourceLists(...lists: WebSource[][]): WebSource[] {
   for (const list of lists) {
     for (const source of normalizeWebSources(list)) {
       const previous = byId.get(source.id);
-      if (!previous || source.updatedAt >= previous.updatedAt) byId.set(source.id, source);
+      if (!previous) { byId.set(source.id, source); continue; }
+      const driveByKey = new Map((previous.driveIndex || []).map((e) => [`${e.kind}:${e.id}`, e]));
+      for (const entry of source.driveIndex || []) driveByKey.set(`${entry.kind}:${entry.id}`, entry);
+      const itemsByKey = new Map(previous.items.map((item) => [item.videoKey, item]));
+      for (const item of source.items) itemsByKey.set(item.videoKey, item);
+      const driveIndex = [...driveByKey.values()];
+      byId.set(source.id, {
+        ...(source.updatedAt >= previous.updatedAt ? source : previous),
+        items: [...itemsByKey.values()],
+        driveIndex,
+        driveLinkCount: driveIndex.length,
+        driveIndexComplete: Boolean(previous.driveIndexComplete || source.driveIndexComplete),
+        driveIndexUpdatedAt: Math.max(previous.driveIndexUpdatedAt || 0, source.driveIndexUpdatedAt || 0),
+      });
     }
   }
-  return [...byId.values()].slice(0, 100);
+  return [...byId.values()];
 }
 
 const SERIES_OVERRIDES_STORAGE_KEY = 'yucine-series-overrides';
@@ -1037,7 +1050,7 @@ function YuCineApp() {
             const terms = [...new Set([...baseTerms, ...translated.filter(Boolean)])].slice(0, 16);
             const overrideChannels = overrideChannelsForCatalog(linked, overrides)
               .filter((entry) => !hiddenIdsRef.current.has(entry.channelId));
-            const [searched, channelItems, webFound] = await Promise.all([
+            const [searched, channelItems, webResult] = await Promise.all([
               canTelegram
                 ? Promise.all(terms.map((term) =>
                   searchTelegramApi(term, undefined, telegramSourcesRef.current).catch(() => [] as VideoItem[])))
@@ -1056,19 +1069,29 @@ function YuCineApp() {
                 }))
                 : Promise.resolve([] as VideoItem[][]),
               (async () => {
-                if (!webSources.length) return [] as VideoItem[];
+                if (!webSources.length) return { items: [] as VideoItem[], driveIndexes: [] };
                 if (!auth.currentUser) await loginAsGuest().catch(() => undefined);
-                if (!auth.currentUser) return [] as VideoItem[];
-                return findWebSourceItems(webSources.map((source) => source.url), terms);
+                if (!auth.currentUser) return { items: [] as VideoItem[], driveIndexes: [] };
+                return findWebSourceItems(webSources.map((source) => ({ url: source.url, driveIndex: source.driveIndex || [] })), terms);
               })(),
             ]);
-            if (webFound.length) {
+            const webFound = webResult.items;
+            if (webFound.length || webResult.driveIndexes.length) {
               const nextSources = webSourcesRef.current.map((source) => {
                 const fresh = webFound.filter((item) => item.channelId === source.id || item.channelName === source.title || item.channelName === source.host || webSourcesRef.current.length === 1);
-                if (!fresh.length) return source;
+                const indexUpdate = webResult.driveIndexes.find((entry) => entry.url === source.url);
+                if (!fresh.length && !indexUpdate) return source;
                 const byKey = new Map(source.items.map((item) => [item.videoKey, item]));
                 for (const item of fresh) byKey.set(item.videoKey, item);
-                return { ...source, items: [...byKey.values()], updatedAt: Date.now() };
+                const driveByKey = new Map((source.driveIndex || []).map((e) => [`${e.kind}:${e.id}`, e]));
+                for (const entry of indexUpdate?.entries || []) driveByKey.set(`${entry.kind}:${entry.id}`, entry);
+                const driveIndex = [...driveByKey.values()];
+                return {
+                  ...source, items: [...byKey.values()], driveIndex,
+                  driveLinkCount: driveIndex.length,
+                  driveIndexComplete: Boolean(source.driveIndexComplete || indexUpdate?.complete),
+                  driveIndexUpdatedAt: Date.now(), updatedAt: Date.now(),
+                };
               });
               webSourcesRef.current = nextSources;
               saveWebSourcesLocal(nextSources);
@@ -1084,7 +1107,7 @@ function YuCineApp() {
                   || sourceKindEnabled(kindOfItem(v), telegramSourcesRef.current)),
               true
             );
-            const source = findSourceForCatalog(linked, found, overrides) || found.find((item) => item.source === 'website') || local;
+            const source = findSourceForCatalog(linked, found, overrides) || found.find((item) => item.source === 'website' || item.source === 'drive') || local;
             setCatalogSource(source);
             if (source) {
               catalogSourceByKeyRef.current.set(linked.videoKey, source);
@@ -1699,10 +1722,7 @@ function YuCineApp() {
       }])[0];
     }
     if (!source) return { ok: true };
-    const next = mergeWebSourceLists(
-      (prefs.webSources || []).filter((item) => item.id !== source.id && item.url !== source.url),
-      [source]
-    );
+    const next = mergeWebSourceLists(prefs.webSources || [], [source]);
     await handleUpdatePrefs({ webSources: next });
     return { ok: true };
   };
@@ -1715,8 +1735,10 @@ function YuCineApp() {
       ...res.source,
       id: source.id,
       addedAt: source.addedAt,
-      // Atualizar nao apaga o que ja foi achado obra por obra.
-      items: source.items,
+      // Atualizar nao apaga o que ja foi achado obra por obra nem o índice.
+      items: [...new Map([...source.items, ...(res.source.items || [])].map((item) => [item.videoKey, item])).values()],
+      driveIndex: [...new Map([...(source.driveIndex || []), ...(res.source.driveIndex || [])].map((e) => [`${e.kind}:${e.id}`, e])).values()],
+      driveIndexComplete: Boolean(source.driveIndexComplete || res.source.driveIndexComplete),
     }])[0];
     if (!fresh) return { ok: true };
     const next = (prefs.webSources || []).map((item) => item.id === source.id ? fresh : item);
