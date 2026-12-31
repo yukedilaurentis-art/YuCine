@@ -1,4 +1,15 @@
-export type ThemeMode = 'oled-blue' | 'black' | 'light';
+export type ThemeMode = 'oled-pro' | 'light';
+
+export type AccentColor = 'purple' | 'pink' | 'blue' | 'orange' | 'green' | 'red';
+
+export const ACCENT_COLORS: Record<AccentColor, { hex: string; rgb: string }> = {
+  purple: { hex: '#9333ea', rgb: '147 51 234' },
+  pink: { hex: '#db2777', rgb: '219 39 119' },
+  blue: { hex: '#2563eb', rgb: '37 99 235' },
+  orange: { hex: '#d97706', rgb: '217 119 6' },
+  green: { hex: '#059669', rgb: '5 150 105' },
+  red: { hex: '#dc2626', rgb: '220 38 38' },
+};
 
 export type VideoSource = 'telegram' | 'archive' | 'wikimedia' | 'mec' | 'nasa' | 'pexels' | 'pixabay';
 
@@ -67,6 +78,7 @@ export interface TelegramStatus {
 
 export interface UserPreferences {
   theme: ThemeMode;
+  accentColor: AccentColor;
   autoNextEpisode: boolean;
   defaultSpeed: number;
   defaultQuality: string;
