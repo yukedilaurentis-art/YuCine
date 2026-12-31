@@ -14,6 +14,108 @@ export function isKnownTooShortDuration(duration?: number): boolean {
   return Number(duration) > 0 && Number(duration) < MIN_VIDEO_DURATION_SEC;
 }
 
+// Identidade YouTube de um item recebido (Home/busca/listas/fila): o
+// mesmo youtubeVideoId é o mesmo vídeo, mesmo com título, canal ou
+// videoKey diferentes. O id pode vir no campo próprio, na URL oficial,
+// no embed, na videoKey youtube_<id>, na fonte vinculada ou numa fonte
+// alternativa. Card de série (com episódios) não herda o id de um
+// episódio: a identidade dele é a série, e os episódios deduplicam
+// dentro da própria lista.
+export interface YouTubeIdentifiable {
+  videoKey?: string;
+  source?: string;
+  youtubeVideoId?: string;
+  youtubeUrl?: string;
+  streamUrl?: string;
+  officialEmbedUrl?: string;
+  officialSourceName?: string;
+  channelId?: string;
+  episodes?: unknown[];
+  linkedSource?: YouTubeIdentifiable | null;
+  alternatives?: YouTubeIdentifiable[];
+}
+
+const YOUTUBE_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+
+function youtubeIdFromUrl(value?: string): string {
+  if (!value) return '';
+  const match = value.match(
+    /(?:youtube(?:-nocookie)?\.com\/(?:embed|shorts|live|v)\/|youtu\.be\/)([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])/
+  ) || (/youtube(?:-nocookie)?\.com\//.test(value)
+    ? value.match(/[?&]v=([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])/)
+    : null);
+  return match ? match[1] : '';
+}
+
+export function youtubeVideoIdsOf(item: YouTubeIdentifiable | null | undefined, depth = 0): string[] {
+  if (!item || depth > 3 || item.episodes?.length) return [];
+  const ids = new Set<string>();
+  if (item.youtubeVideoId && YOUTUBE_ID_RE.test(item.youtubeVideoId)) ids.add(item.youtubeVideoId);
+  for (const url of [item.youtubeUrl, item.streamUrl, item.officialEmbedUrl]) {
+    const id = youtubeIdFromUrl(url);
+    if (id) ids.add(id);
+  }
+  const keyMatch = (item.videoKey || '').match(/(?:^|[_-])youtube[_-]([A-Za-z0-9_-]{11})(?=$|[_-])/i);
+  if (keyMatch) ids.add(keyMatch[1]);
+  for (const id of youtubeVideoIdsOf(item.linkedSource, depth + 1)) ids.add(id);
+  for (const alternative of item.alternatives || []) {
+    for (const id of youtubeVideoIdsOf(alternative, depth + 1)) ids.add(id);
+  }
+  return [...ids];
+}
+
+export function youtubeVideoIdOf(item: YouTubeIdentifiable | null | undefined): string {
+  return youtubeVideoIdsOf(item)[0] || '';
+}
+
+// Item cuja fonte é o YouTube (não obra do catálogo vinculada a ele):
+// só aparece em Fontes > YouTube, nunca como fonte normal da
+// Home/busca geral.
+export function isYouTubeSourceItem(item: YouTubeIdentifiable | null | undefined): boolean {
+  if (!item) return false;
+  if (item.source === 'youtube') return true;
+  // Obra do catálogo vinculada a um vídeo do YouTube continua sendo
+  // obra do catálogo; só o item-fonte do YouTube fica fora.
+  if (item.source === 'catalog') return false;
+  return item.officialSourceName === 'YouTube'
+    || (item.channelId === 'youtube' && Boolean(youtubeVideoIdOf(item)));
+}
+
+export function withoutYouTubeSourceItems<T extends YouTubeIdentifiable>(items: T[]): T[] {
+  return items.filter((item) => !isYouTubeSourceItem(item));
+}
+
+// Deduplica uma lista recebida pelo youtubeVideoId (título diferente
+// não importa) e pela videoKey exata, mantendo a primeira posição.
+// preferVideoKey mantém o item atual da fila no lugar da cópia dele.
+export function dedupeByYouTubeVideoId<T extends YouTubeIdentifiable>(
+  items: T[],
+  preferVideoKey?: string
+): T[] {
+  const out: T[] = [];
+  const slotByKey = new Map<string, number>();
+  for (const item of items) {
+    const keys = [
+      ...(item.videoKey ? [`video:${item.videoKey}`] : []),
+      ...youtubeVideoIdsOf(item).map((id) => `youtube:${id}`),
+    ];
+    const existingSlot = keys
+      .map((key) => slotByKey.get(key))
+      .find((slot) => slot !== undefined);
+    if (existingSlot !== undefined) {
+      if (preferVideoKey && item.videoKey === preferVideoKey) {
+        out[existingSlot] = item;
+        keys.forEach((key) => slotByKey.set(key, existingSlot));
+      }
+      continue;
+    }
+    const slot = out.length;
+    keys.forEach((key) => slotByKey.set(key, slot));
+    out.push(item);
+  }
+  return out;
+}
+
 // Um vídeo só de 1h e tanto nunca é série de um episódio: é filme e
 // vincula como filme. Só vale quando a contagem é conhecida (um item
 // ou um episódio distinto); série com vários episódios longos continua.
@@ -180,7 +282,9 @@ export function withoutTooShortVideos(
         : item.hasSource,
     });
   }
-  return out;
+  // Lista recebida: mesmo youtubeVideoId com títulos diferentes é um
+  // vídeo só, em qualquer tela que monte a exibição por aqui.
+  return dedupeByYouTubeVideoId(out);
 }
 
 // Nome/capa que a pessoa escolheu para a serie (conta + aparelho).
@@ -363,9 +467,14 @@ export function groupDuplicateVideos(items: VideoItem[], preserveTooShort = fals
     const overrideTag = itemOverride?.title
       ? `:ov:${seriesBaseKey(itemOverride.title)}${overrideHint ? `:t${overrideHint}` : ''}`
       : '';
-    const key = item.source === 'drive'
-      ? `drive:${item.videoKey}`
-      : `${normalizeMediaKey(item.rawTitle || item.title, item.year)}${item.episodeNumber ? `:s${item.seasonNumber || 1}e${item.episodeNumber}` : ''}${overrideTag}`;
+    // Mesmo youtubeVideoId é o mesmo vídeo mesmo com títulos
+    // diferentes: agrupa pelo id antes de qualquer título/arquivo.
+    const youtubeId = youtubeVideoIdOf(item);
+    const key = youtubeId
+      ? `youtube:${youtubeId}`
+      : item.source === 'drive'
+        ? `drive:${item.videoKey}`
+        : `${normalizeMediaKey(item.rawTitle || item.title, item.year)}${item.episodeNumber ? `:s${item.seasonNumber || 1}e${item.episodeNumber}` : ''}${overrideTag}`;
     const list = groups.get(key) || [];
     list.push(item);
     groups.set(key, list);
@@ -382,8 +491,12 @@ export function groupDuplicateVideos(items: VideoItem[], preserveTooShort = fals
     for (const v of sorted) {
       if (!isDisplayableSourceItem(v)) continue;
       const chKey = `${v.channelId}:${v.videoKey}`;
-      if (seenChannels.has(chKey)) continue;
+      // Mesmo vídeo do YouTube não vira duas fontes alternativas.
+      const altYoutubeId = youtubeVideoIdOf(v);
+      const ytKey = altYoutubeId ? `youtube:${altYoutubeId}` : '';
+      if (seenChannels.has(chKey) || (ytKey && seenChannels.has(ytKey))) continue;
       seenChannels.add(chKey);
+      if (ytKey) seenChannels.add(ytKey);
       alternatives.push({
         videoKey: v.videoKey,
         source: v.source,
@@ -396,6 +509,10 @@ export function groupDuplicateVideos(items: VideoItem[], preserveTooShort = fals
         sizeBytes: v.sizeBytes,
         telegramKind: v.telegramKind,
         audioType: v.audioType, mimeType: v.mimeType,
+        youtubeVideoId: v.youtubeVideoId || altYoutubeId || undefined,
+        youtubeUrl: v.youtubeUrl,
+        officialEmbedUrl: v.officialEmbedUrl,
+        officialSourceName: v.officialSourceName,
       });
     }
 
@@ -498,7 +615,12 @@ function sortEpisodes(items: VideoItem[]): VideoItem[] {
 function dedupeEpisodes(items: VideoItem[]): VideoItem[] {
   const byEpisode = new Map<string, VideoItem[]>();
   for (const item of items) {
-    const key = `${item.seasonNumber || 1}x${item.episodeNumber || item.videoKey}`;
+    // Mesmo youtubeVideoId é o mesmo episódio/vídeo, título ou número
+    // de episódio diferente não duplica.
+    const youtubeId = youtubeVideoIdOf(item);
+    const key = youtubeId
+      ? `youtube:${youtubeId}`
+      : `${item.seasonNumber || 1}x${item.episodeNumber || item.videoKey}`;
     const list = byEpisode.get(key) || [];
     list.push(item);
     byEpisode.set(key, list);
@@ -512,18 +634,28 @@ function dedupeEpisodes(items: VideoItem[]): VideoItem[] {
     const alternatives: VideoSourceOption[] = [];
     for (const v of sorted) {
       for (const alt of v.alternatives || []) {
-        if (seen.has(alt.videoKey)) continue;
+        const altYoutubeId = youtubeVideoIdOf(alt);
+        const altYtKey = altYoutubeId ? `youtube:${altYoutubeId}` : '';
+        if (seen.has(alt.videoKey) || (altYtKey && seen.has(altYtKey))) continue;
         seen.add(alt.videoKey);
+        if (altYtKey) seen.add(altYtKey);
         alternatives.push(alt);
       }
-      if (!seen.has(v.videoKey)) {
+      const vYoutubeId = youtubeVideoIdOf(v);
+      const vYtKey = vYoutubeId ? `youtube:${vYoutubeId}` : '';
+      if (!seen.has(v.videoKey) && !(vYtKey && seen.has(vYtKey))) {
         seen.add(v.videoKey);
+        if (vYtKey) seen.add(vYtKey);
         alternatives.push({
           videoKey: v.videoKey, source: v.source, channelId: v.channelId,
           channelName: v.channelName, channelPhotoUrl: v.channelPhotoUrl,
           posterUrl: v.posterUrl || primary.posterUrl, streamUrl: v.streamUrl,
           duration: v.duration || primary.duration, sizeBytes: v.sizeBytes,
           telegramKind: v.telegramKind, audioType: v.audioType, mimeType: v.mimeType,
+          youtubeVideoId: v.youtubeVideoId || vYoutubeId || undefined,
+          youtubeUrl: v.youtubeUrl,
+          officialEmbedUrl: v.officialEmbedUrl,
+          officialSourceName: v.officialSourceName,
         });
       }
     }
@@ -794,6 +926,9 @@ export function groupSeriesVideos(items: VideoItem[], preserveTooShort = false):
         titleIsCustom: manualTitle,
         posterSearchTitle: searchableTitle || undefined,
         duration: 0,
+        // Card da série não é o vídeo do primeiro episódio.
+        youtubeVideoId: undefined,
+        youtubeUrl: undefined,
         episodeNumber: undefined,
         seasonNumber: undefined,
         // Episodio nao tem capa automatica propria: todos mostram a
@@ -811,7 +946,9 @@ export function groupSeriesVideos(items: VideoItem[], preserveTooShort = false):
     });
   }
 
-  return placed.sort((a, b) => a.index - b.index).map((p) => applyAutoArt(p.item));
+  return dedupeByYouTubeVideoId(
+    placed.sort((a, b) => a.index - b.index).map((p) => applyAutoArt(p.item))
+  );
 }
 
 // Nome automatico bonito + capa automatica, sem tocar no que a pessoa

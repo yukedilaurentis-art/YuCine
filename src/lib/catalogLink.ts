@@ -26,6 +26,30 @@ export function mediaKindOf(item: VideoItem): MediaKind {
   return 'movie';
 }
 
+// YouTube só vive dentro da fonte oficial em Fontes. Item de YouTube
+// (ou card cuja fonte vinculada/episódios são YouTube) nunca entra
+// como fonte do catálogo normal, da Home ou da busca geral; ele só é
+// mantido quando a pessoa abre o card explicitamente dentro da fonte.
+export function isYouTubeSourceItem(item: VideoItem | null | undefined): boolean {
+  if (!item) return false;
+  if (item.source === 'youtube' || item.youtubeVideoId) return true;
+  if (item.linkedSource && isYouTubeSourceItem(item.linkedSource)) return true;
+  const episodes = item.episodes || [];
+  return episodes.length > 0 && episodes.every((episode) => isYouTubeSourceItem(episode));
+}
+
+export function withoutYouTubeSourceItems(items: VideoItem[]): VideoItem[] {
+  return (items || []).filter((item) => !isYouTubeSourceItem(item));
+}
+
+// Identidade de um vídeo de fonte oficial: ID do YouTube ou embed,
+// nunca o título (o mesmo vídeo volta com nomes diferentes).
+export function sourceVideoIdentity(item: VideoItem): string {
+  return item.youtubeVideoId
+    || (item.officialEmbedUrl ? item.officialEmbedUrl.split('?')[0] : '')
+    || item.videoKey;
+}
+
 function baseTitleOf(item: VideoItem): string {
   const candidates = item.source === 'catalog'
     ? [item.posterSearchTitle, item.title, item.rawTitle]
@@ -401,6 +425,10 @@ function alternativeOf(item: VideoItem, primary: VideoItem) {
     sizeBytes: item.sizeBytes,
     telegramKind: item.telegramKind,
     audioType: item.audioType, mimeType: item.mimeType,
+    youtubeVideoId: item.youtubeVideoId,
+    youtubeUrl: item.youtubeUrl,
+    officialEmbedUrl: item.officialEmbedUrl,
+    officialSourceName: item.officialSourceName,
   };
 }
 
@@ -426,10 +454,13 @@ export function mergeSourceCards(sources: VideoItem[]): VideoItem | null {
     const alternatives = [];
     for (const item of list) {
       for (const alt of item.alternatives || []) {
-        if (!seen.has(alt.videoKey)) { seen.add(alt.videoKey); alternatives.push(alt); }
+        const identity = alt.youtubeVideoId
+          || (alt.officialEmbedUrl ? alt.officialEmbedUrl.split('?')[0] : '')
+          || alt.videoKey;
+        if (!seen.has(identity)) { seen.add(identity); alternatives.push(alt); }
       }
-      if (!seen.has(item.videoKey)) {
-        seen.add(item.videoKey);
+      if (!seen.has(sourceVideoIdentity(item))) {
+        seen.add(sourceVideoIdentity(item));
         alternatives.push(alternativeOf(item, primary));
       }
     }
@@ -463,10 +494,13 @@ export function mergeSourceCards(sources: VideoItem[]): VideoItem | null {
     const alternatives = [];
     for (const item of sorted) {
       for (const alt of item.alternatives || []) {
-        if (!seen.has(alt.videoKey)) { seen.add(alt.videoKey); alternatives.push(alt); }
+        const identity = alt.youtubeVideoId
+          || (alt.officialEmbedUrl ? alt.officialEmbedUrl.split('?')[0] : '')
+          || alt.videoKey;
+        if (!seen.has(identity)) { seen.add(identity); alternatives.push(alt); }
       }
-      if (!seen.has(item.videoKey)) {
-        seen.add(item.videoKey);
+      if (!seen.has(sourceVideoIdentity(item))) {
+        seen.add(sourceVideoIdentity(item));
         alternatives.push(alternativeOf(item, first));
       }
     }
@@ -539,10 +573,22 @@ function applyCatalogOverrides(item: VideoItem, overrides: SeriesOverride[]): Vi
   };
 }
 
-export function linkCatalogCard(catalog: VideoItem, sources: VideoItem[], overrides: SeriesOverride[] = getAllSeriesOverrides()): VideoItem {
+export interface LinkCatalogOptions {
+  // Só dentro da fonte oficial (Fontes) o card explícito de YouTube
+  // mantém a fonte; catálogo normal/Home/busca geral nunca.
+  allowYouTubeSource?: boolean;
+}
+
+export function linkCatalogCard(
+  catalog: VideoItem,
+  sources: VideoItem[],
+  overrides: SeriesOverride[] = getAllSeriesOverrides(),
+  options: LinkCatalogOptions = {},
+): VideoItem {
   const withOverrides = applyCatalogOverrides(catalog, overrides);
   const implicit = linkedSourceOf(catalog);
   const usableSources = (sources.length ? sources : implicit ? [implicit] : [])
+    .filter((source) => options.allowYouTubeSource || !isYouTubeSourceItem(source))
     .filter((source) => hasSpecificSourceIdentity(source, overrides));
   const merged = mergeSourceCards(usableSources);
   const catalogKey = canonicalCatalogKey(withOverrides);
@@ -642,7 +688,7 @@ export function wrapSourceAsCatalog(rawSource: VideoItem, overrides: SeriesOverr
     streamUrl: kind === 'movie' ? source.streamUrl : '',
     episodes: kind === 'series' ? (source.episodes?.length ? source.episodes : [source]) : undefined,
   };
-  return linkCatalogCard(wrapped, [source], overrides);
+  return linkCatalogCard(wrapped, [source], overrides, { allowYouTubeSource: true });
 }
 
 export function linkCatalogItems(
@@ -667,7 +713,10 @@ export function linkCatalogItems(
     }
     return index;
   });
-  const usableSources = sources.filter((source) => hasSpecificSourceIdentity(source, overrides));
+  // Catálogo normal (Home/busca/detalhe): YouTube nunca é fonte aqui,
+  // mesmo se um item antigo dele aparecer no pool.
+  const usableSources = withoutYouTubeSourceItems(sources)
+    .filter((source) => hasSpecificSourceIdentity(source, overrides));
   const assignment = assignSources(representatives, usableSources, overrides);
   return catalogs.map((catalog, index) => {
     const assigned = (assignment.byCatalog.get(groupOf[index]) || []).map((sourceIndex) => usableSources[sourceIndex]);
@@ -681,9 +730,12 @@ export function linkCatalogItems(
 export function linkSourceItems(
   sources: VideoItem[],
   catalogs: VideoItem[],
-  overrides: SeriesOverride[] = getAllSeriesOverrides()
+  overrides: SeriesOverride[] = getAllSeriesOverrides(),
+  options: LinkCatalogOptions = { allowYouTubeSource: true }
 ): VideoItem[] {
-  const usableSources = sources.filter((source) => hasSpecificSourceIdentity(source, overrides));
+  const usableSources = sources
+    .filter((source) => options.allowYouTubeSource || !isYouTubeSourceItem(source))
+    .filter((source) => hasSpecificSourceIdentity(source, overrides));
   const assignment = assignSources(catalogs, usableSources, overrides);
   const emittedCatalogs = new Set<number>();
   const out: VideoItem[] = [];
@@ -696,7 +748,7 @@ export function linkSourceItems(
     if (emittedCatalogs.has(catalogIndex)) return;
     emittedCatalogs.add(catalogIndex);
     const assigned = (assignment.byCatalog.get(catalogIndex) || []).map((index) => usableSources[index]);
-    out.push(linkCatalogCard(catalogs[catalogIndex], assigned, overrides));
+    out.push(linkCatalogCard(catalogs[catalogIndex], assigned, overrides, options));
   });
   return out;
 }

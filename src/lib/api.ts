@@ -1,5 +1,5 @@
 import { auth } from './firebase';
-import type { ChannelItem, DriveIndexEntry, TelegramSourcePrefs, TelegramStatus, VideoItem, WebSource } from '../../shared/types';
+import type { ChannelItem, DriveIndexEntry, OfficialFreeSiteSource, SourceOpenMode, TelegramSourcePrefs, TelegramStatus, VideoItem, WebSource } from '../../shared/types';
 import { DEFAULT_TELEGRAM_SOURCES } from '../../shared/types';
 import { isRealSourceWork } from '../../shared/workFilter';
 import { normalizeWebSources } from './firebase';
@@ -415,21 +415,31 @@ export function prefetchPosters(urls: Array<string | undefined>, limit = 8) {
 }
 
 
-// Adicionar fonte por URL: servidor lê o site e devolve os vídeos
-// reproduzíveis. Sem vídeo, volta erro claro e nada é salvo.
-export async function scanWebSource(url: string): Promise<
+// Adicionar fonte por URL na intenção escolhida. Internal: servidor
+// lê o site e devolve os vídeos reais; se não carregar, a fonte fica
+// interna procurando de novo, nunca vira navegador. External (Fonte
+// de fora): servidor não varre nada, só devolve a casca salva para
+// abrir sempre no navegador.
+export async function scanWebSource(
+  url: string,
+  intent: SourceOpenMode = 'internal',
+): Promise<
   { ok: true; source: WebSource } | { ok: false; error: string }
 > {
   try {
     const res = await fetch('/api/web-source/scan', {
       method: 'POST',
       headers: await authHeaders(),
-      body: JSON.stringify({ url }),
+      body: JSON.stringify({ url, intent }),
     });
     const data = await res.json().catch(() => null) as
       { ok?: boolean; source?: WebSource; error?: string } | null;
     if (res.ok && data?.ok && data.source) {
-      return { ok: true, source: normalizeWebSources([data.source])[0] || { ...data.source, items: [] } };
+      const normalized = normalizeWebSources([data.source])[0]
+        || { ...data.source, items: [] };
+      // normalizeWebSources não guarda openMode: recoloca a intenção
+      // (o id web_ext_ também a carrega para sobreviver à sincronização).
+      return { ok: true, source: { ...normalized, openMode: data.source.openMode || intent } };
     }
     return {
       ok: false,
@@ -482,46 +492,8 @@ export async function findWebSourceItems(
   }
 }
 
-// YouTube nativo/interno: abrir a obra procura sozinho, sem colar link
-// e sem adicionar fonte. Só filme/série completo, embed oficial.
-export async function findNativeYouTubeItems(
-  terms: string[],
-  year = '',
-  kind?: 'movie' | 'series',
-  signal?: AbortSignal,
-): Promise<VideoItem[]> {
-  try {
-    const res = await fetch('/api/youtube/find', {
-      method: 'POST',
-      headers: await authHeaders(),
-      body: JSON.stringify({ terms, year, kind }),
-      signal,
-    });
-    const data = await res.json().catch(() => null) as { ok?: boolean; items?: VideoItem[] } | null;
-    return res.ok && data?.ok && Array.isArray(data.items)
-      ? data.items.filter(isRealSourceWork)
-      : [];
-  } catch {
-    return [];
-  }
-}
-
-// Fileira "Filmes do YouTube" da Home, carregada em segundo plano.
-export async function fetchYouTubeHomeMovies(signal?: AbortSignal): Promise<VideoItem[]> {
-  try {
-    const res = await fetch('/api/youtube/home', {
-      headers: await authHeaders(),
-      signal,
-    });
-    const data = await res.json().catch(() => null) as { ok?: boolean; items?: VideoItem[] } | null;
-    return res.ok && data?.ok && Array.isArray(data.items)
-      ? data.items.filter(isRealSourceWork)
-      : [];
-  } catch {
-    return [];
-  }
-}
-
+// YouTube SÓ em Fontes: busca e browse da fonte oficial. Home,
+// busca geral e detalhe do catálogo não chamam YouTube.
 // Browse infinito da fonte YouTube: sem query, muitos filmes/séries
 // completos variados; com query, busca interna pelo título. O cursor
 // é opaco: devolve o nextCursor na próxima chamada para continuar.
@@ -546,10 +518,15 @@ export async function fetchYouTubeBrowse(input: {
     if (!res.ok || !data?.ok || !Array.isArray(data.items)) {
       return { items: [], nextCursor: '' };
     }
+    // Mesmo vídeo com título diferente deduplica pelo ID/embed
+    // oficial, nunca pelo nome.
     const seen = new Set<string>();
     const items = data.items.filter((item) => {
-      if (!isRealSourceWork(item) || seen.has(item.videoKey)) return false;
-      seen.add(item.videoKey);
+      const identity = item.youtubeVideoId
+        || (item.officialEmbedUrl ? item.officialEmbedUrl.split('?')[0] : '')
+        || item.videoKey;
+      if (!isRealSourceWork(item) || seen.has(identity)) return false;
+      seen.add(identity);
       return true;
     });
     return { items, nextCursor: typeof data.nextCursor === 'string' ? data.nextCursor : '' };
@@ -558,8 +535,9 @@ export async function fetchYouTubeBrowse(input: {
   }
 }
 
-// Busca por título no YouTube mesmo sem catálogo: só filme/série
-// completo com match forte, sem celebridade/trailer/clipe.
+// Busca por título DENTRO da fonte YouTube (tela Fontes): só
+// filme/série completo com match forte, sem celebridade/trailer/clipe.
+// Nunca é a busca geral do YuCine.
 export async function searchYouTubeWorks(
   query: string,
   signal?: AbortSignal,
@@ -569,13 +547,14 @@ export async function searchYouTubeWorks(
   const first = await fetchYouTubeBrowse({ query: text, signal });
   if (first.items.length >= 6 || !first.nextCursor) return first.items;
   const second = await fetchYouTubeBrowse({ query: text, cursor: first.nextCursor, signal });
-  const seen = new Set(first.items.map((item) => item.videoKey));
-  return [...first.items, ...second.items.filter((item) => !seen.has(item.videoKey))];
+  const seen = new Set(first.items.map((item) => item.youtubeVideoId || item.videoKey));
+  return [...first.items, ...second.items.filter((item) =>
+    !seen.has(item.youtubeVideoId || item.videoKey))];
 }
 
-// Fontes oficiais gratuitas: YouTube no centro, Dailymotion e
-// PeerTube ao lado, só embed oficial público. Sem Archive/Wikimedia/
-// NASA/Pexels/Pixabay e sem Vimeo (busca exige token).
+// Fontes oficiais gratuitas com catálogo interno: YouTube,
+// Dailymotion e PeerTube, só embed oficial público. Sem Archive/
+// Wikimedia/NASA/Pexels/Pixabay e sem Vimeo (busca exige token).
 export type OfficialSourceId = 'youtube' | 'dailymotion' | 'peertube';
 
 export async function fetchOfficialSourceBrowse(input: {
@@ -601,10 +580,15 @@ export async function fetchOfficialSourceBrowse(input: {
     if (!res.ok || !data?.ok || !Array.isArray(data.items)) {
       return { items: [], nextCursor: '' };
     }
+    // Mesmo vídeo com título diferente deduplica pelo ID/embed
+    // oficial, nunca pelo nome.
     const seen = new Set<string>();
     const items = data.items.filter((item) => {
-      if (!isRealSourceWork(item) || seen.has(item.videoKey)) return false;
-      seen.add(item.videoKey);
+      const identity = item.youtubeVideoId
+        || (item.officialEmbedUrl ? item.officialEmbedUrl.split('?')[0] : '')
+        || item.videoKey;
+      if (!isRealSourceWork(item) || seen.has(identity)) return false;
+      seen.add(identity);
       return true;
     });
     return { items, nextCursor: typeof data.nextCursor === 'string' ? data.nextCursor : '' };
@@ -698,5 +682,24 @@ export async function importPdfSource(
     return parse(await res.json().catch(() => null), res.status);
   } catch {
     return { ok: false, error: 'procurando' };
+  }
+}
+
+// Sites oficiais gratuitos sem catálogo interno (Fonte de fora):
+// registro testado no servidor, modo iframe/external por bloqueio de
+// frame. Abrir é sempre navegador; nada é varrido nem extraído.
+export async function fetchOfficialFreeSites(
+  signal?: AbortSignal,
+): Promise<OfficialFreeSiteSource[]> {
+  try {
+    const res = await fetch('/api/sources/official-sites', {
+      headers: await authHeaders(),
+      signal,
+    });
+    const data = await res.json().catch(() => null) as
+      { ok?: boolean; sources?: OfficialFreeSiteSource[] } | null;
+    return res.ok && data?.ok && Array.isArray(data.sources) ? data.sources : [];
+  } catch {
+    return [];
   }
 }
