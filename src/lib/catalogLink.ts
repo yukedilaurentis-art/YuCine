@@ -37,7 +37,7 @@ export function canonicalCatalogKey(item: VideoItem): string {
 
 const GENERIC_ALIASES = new Set([
   'video', 'filme', 'filmes', 'serie', 'series', 'temporada', 'episodio',
-  'canal', 'dublado', 'legendado', 'completo', 'completa', 'assistir',
+  'canal', 'dublado', 'legendado', 'completo', 'completa', 'assistir', 'qualidade', 'hd', 'fullhd', '4k', '720p', '1080p', 'online', 'gratis', 'filme', 'serie', 'temporada', 'episodio',
   'download', 'novelinha', 'dorama', 'anime', 'catalogo', 'hd', 'full_hd',
 ]);
 const ARTICLE_WORDS = new Set(['o', 'a', 'os', 'as', 'um', 'uma', 'the']);

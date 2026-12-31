@@ -19,8 +19,8 @@ export interface CatalogEpisode {
   summary?: string;
 }
 
-const HOME_CACHE_KEY = 'yucine-catalogo-home-v6';
-const OLD_HOME_CACHE_KEY = 'yucine-catalogo-home-v5';
+const HOME_CACHE_KEY = 'yucine-catalogo-home-v7';
+const OLD_HOME_CACHE_KEY = 'yucine-catalogo-home-v6';
 const HOME_CACHE_MS = 60 * 60 * 1000;
 
 async function fetchJson(url: string, timeoutMs = 6000, outerSignal?: AbortSignal): Promise<unknown> {
@@ -199,7 +199,7 @@ export const CATALOG_GENRE_DEFS: Array<{
   { id: 'terror', title: 'Terror', qids: ['Q200092'], terms: ['terror', 'horror'] },
   { id: 'suspense', title: 'Suspense', qids: ['Q2484376', 'Q11304653'], terms: ['suspense', 'thriller'] },
   { id: 'romance', title: 'Romance', qids: ['Q1054574'], terms: ['romance'] },
-  { id: 'lgbt', title: 'LGBT', qids: ['Q20442589'], terms: ['lgbt', 'lgbtq', 'queer'] },
+  { id: 'lgbt', title: 'LGBT', qids: ['Q20442589'], terms: ['lgbt', 'lgbtq', 'queer', 'gay', 'lesbian', 'lesbica', 'bisexual', 'transgender', 'homossexual'] },
   { id: 'acao', title: 'Ação', qids: ['Q188473'], terms: ['acao', 'action'] },
   { id: 'aventura', title: 'Aventura', qids: ['Q319221'], terms: ['aventura', 'adventure'] },
   { id: 'comedia', title: 'Comédia', qids: ['Q157443'], terms: ['comedia', 'comedy'] },
@@ -364,7 +364,7 @@ async function fetchWikidataGenres(): Promise<Map<string, VideoItem[]>> {
               wdt:P577 ?date ;
               wdt:P18 ?image ;
               wikibase:sitelinks ?sitelinks .
-        FILTER(?sitelinks >= 25)
+        FILTER(?sitelinks >= 10)
         ?article schema:about ?item ;
                  schema:isPartOf <https://pt.wikipedia.org/> .
         SERVICE wikibase:label { bd:serviceParam wikibase:language "pt,en". }
@@ -1081,7 +1081,7 @@ async function searchWikipediaCatalog(query: string, kind: MediaKind, lang: 'pt'
 // aparece), cancelamento da busca antiga e nada de esperar fonte lenta
 // para mostrar o que já chegou. Ordenação interna: mais popular
 // primeiro, sem enterrar o título exato procurado.
-const SEARCH_CACHE_KEY = 'yucine-catalogo-busca-v2';
+const SEARCH_CACHE_KEY = 'yucine-catalogo-busca-v3';
 const SEARCH_CACHE_MS = 6 * 60 * 60 * 1000;
 const searchMemoryCache = new Map<string, { at: number; items: VideoItem[] }>();
 
@@ -1166,10 +1166,11 @@ export function rankCatalogSearchResults(items: VideoItem[], query: string): Vid
   const queryWords = new Set(queryKey.split('_').filter((word) => word.length >= 2));
   const score = (item: VideoItem): number => {
     const titleKey = normalizeMediaKey(item.title, '');
+    const rawKey = normalizeMediaKey(item.rawTitle || '', '');
     let value = (item.popularity || 0) * 14;
-    if (titleKey === queryKey) value += 10000;
+    if (titleKey === queryKey || rawKey === queryKey) value += 10000;
     else if (titleKey.startsWith(`${queryKey}_`) || queryKey.startsWith(`${titleKey}_`)) value += 6000;
-    else if (titleKey.includes(queryKey)) value += 3500;
+    else if (titleKey.includes(queryKey) || rawKey.includes(queryKey)) value += 3500;
     else {
       const words = titleKey.split('_').filter((word) => word.length >= 2);
       const common = words.filter((word) => queryWords.has(word)).length;
@@ -1182,6 +1183,7 @@ export function rankCatalogSearchResults(items: VideoItem[], query: string): Vid
     return value;
   };
   return mergeCatalogSearchResults(items)
+    .filter((item) => score(item) > 0)
     .sort((a, b) => score(b) - score(a))
     .slice(0, 40);
 }
@@ -1362,13 +1364,13 @@ async function fetchDefaultTrailer(item: VideoItem): Promise<string | undefined>
 // Capa manual nunca e trocada, capa boa já presente também não.
 export async function enrichCatalogItem(item: VideoItem): Promise<VideoItem> {
   const usableTrailer = item.trailerUrl && !item.trailerUrl.includes('dailymotion.com') ? item.trailerUrl : undefined;
-  if (usableTrailer && item.overview && item.posterUrl) return item;
+  
   const kind = item.catalogKind || 'movie';
   const terms = [...new Set([item.title, item.rawTitle, item.posterSearchTitle].filter(Boolean) as string[])];
   const [foundLists, wikiPt, wikiEn, defaultTrailer] = await Promise.all([
     Promise.all(terms.map((term) => searchItunesCatalog(term, kind, 8))),
-    item.overview && item.posterUrl ? Promise.resolve([] as VideoItem[]) : searchWikipediaCatalog(item.title, kind, 'pt'),
-    item.overview && item.posterUrl ? Promise.resolve([] as VideoItem[]) : searchWikipediaCatalog(item.title, kind, 'en'),
+    searchWikipediaCatalog(item.rawTitle || item.title, kind, 'pt'),
+    searchWikipediaCatalog(item.title, kind, 'en'),
     usableTrailer ? Promise.resolve(undefined) : fetchDefaultTrailer(item),
   ]);
   const found = foundLists.flat();
@@ -1379,10 +1381,12 @@ export async function enrichCatalogItem(item: VideoItem): Promise<VideoItem> {
     && (!item.year || !candidate.year || candidate.year === item.year);
   const match = found.find(strictMatch);
   const wiki = [...wikiPt, ...wikiEn].find(strictMatch);
+  const wikiPtMatch = wikiPt.find(strictMatch);
   return {
     ...item,
+    title: wikiPtMatch?.title || match?.title || item.title,
     trailerUrl: usableTrailer || match?.trailerUrl || defaultTrailer,
-    overview: item.overview && item.overview.length > 80 ? item.overview : (wiki?.overview || item.overview || match?.overview),
+    overview: wikiPtMatch?.overview || match?.overview || wiki?.overview || item.overview,
     genre: item.genre || match?.genre,
     duration: item.duration || match?.duration || 0,
     year: item.year || match?.year || wiki?.year || '',
