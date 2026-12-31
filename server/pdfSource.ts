@@ -311,7 +311,17 @@ export function parsePdf(buffer: Buffer): PdfDocument {
   const byUrl = new Map<string, PdfLink>();
 
   const addLink = (url: string, title: string, context: string) => {
-    const cleanUrl = url.replace(/[),.;]+$/, '');
+    let cleanUrl = url.trim().replace(/[),.;]+$/, '');
+    if (/^(?:drive|docs)\.google\.com\//i.test(cleanUrl)) cleanUrl = `https://${cleanUrl}`;
+    // Redirecionador do Google dentro do PDF: vale o destino, não a
+    // página genérica do Google/Drive.
+    try {
+      const parsed = new URL(cleanUrl);
+      if (/(^|\.)google\.[a-z.]+$/i.test(parsed.hostname) && parsed.pathname === '/url') {
+        const target = parsed.searchParams.get('q') || parsed.searchParams.get('url');
+        if (target) cleanUrl = target;
+      }
+    } catch { /* segue com o texto cru */ }
     if (!/^https?:\/\//i.test(cleanUrl)) return;
     const cleanTitle = cleanLine(title).slice(0, 300);
     const existing = byUrl.get(cleanUrl);
@@ -335,7 +345,10 @@ export function parsePdf(buffer: Buffer): PdfDocument {
         .filter((l) => l.y !== null && !usedTitleOrders.has(l.order))
         .map((l) => ({ line: l, dy: (l.y as number) - (annotation.rectY as number) }))
         .filter(({ dy }) => dy >= -14 && dy <= 220)
-        .sort((a, b) => Math.abs(a.dy) - Math.abs(b.dy));
+        // Y repete a cada página: sem pesar a ordem, o link da página 5
+        // pegava o título da página 1 que estava na mesma altura.
+        .sort((a, b) => (Math.abs(a.dy) + Math.abs(a.line.order - index) * 6)
+          - (Math.abs(b.dy) + Math.abs(b.line.order - index) * 6));
       const sameRow = above.find(({ dy }) => Math.abs(dy) <= 14);
       const chosen = sameRow || above.find(({ dy }) => dy > 0) || above[0];
       if (chosen) {
@@ -371,6 +384,15 @@ export function parsePdf(buffer: Buffer): PdfDocument {
       addLink(m[0], title, `${docTitle} ${title} ${line.text}`.trim());
     }
   });
+  // URL quebrada entre linhas do PDF (muito comum em catálogo): junta as
+  // linhas sem espaço só para achar o link inteiro do Drive/vídeo; o
+  // título é a linha de obra mais perto antes dele na ordem do texto.
+  const joinedLines = lines.map((l) => l.text).join('');
+  for (const m of joinedLines.matchAll(/(?:https?:\/\/)?(?:drive|docs)\.google\.com\/[^\s<>"']+/gi)) {
+    const beforeText = joinedLines.slice(Math.max(0, (m.index || 0) - 600), m.index || 0);
+    const title = [...titleLines].reverse().find((l) => beforeText.includes(l.text))?.text || '';
+    addLink(m[0], title, `${docTitle} ${title}`.trim());
+  }
   // URL solta fora do texto extraído (script/objeto): entra sem título e
   // só materializa se for Drive/vídeo com título achado em outro lugar.
   for (const chunk of chunks) {

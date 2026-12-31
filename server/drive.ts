@@ -19,6 +19,19 @@ export function isDriveId(id: string): boolean { return FILE_ID_RE.test(id); }
 
 export function extractDriveLinks(text: string): DriveLink[] {
   if (!text) return [];
+  // PDF/site costuma trazer o link codificado, escapado ou dentro de um
+  // redirecionador do Google. Desfaz só a codificação; o id continua sendo
+  // validado antes de qualquer uso.
+  let decoded = String(text)
+    .replace(/&amp;/gi, '&').replace(/&#38;/g, '&')
+    .replace(/\\u0026/gi, '&').replace(/\\\//g, '/');
+  for (let i = 0; i < 2; i++) {
+    try {
+      const next = decodeURIComponent(decoded);
+      if (next === decoded) break;
+      decoded = next;
+    } catch { break; }
+  }
   const out: DriveLink[] = [];
   const seen = new Set<string>();
   const push = (kind: DriveLink['kind'], id?: string) => {
@@ -29,15 +42,23 @@ export function extractDriveLinks(text: string): DriveLink[] {
     out.push({ kind, id });
   };
   const patterns: Array<[RegExp, DriveLink['kind']]> = [
-    [/(?:drive|docs)\.google\.com\/file\/d\/([A-Za-z0-9_-]+)/gi, 'file'],
+    [/(?:drive|docs)\.google\.com\/(?:file|document|presentation|spreadsheets|drawings)\/d\/([A-Za-z0-9_-]+)/gi, 'file'],
     [/drive\.google\.com\/drive\/(?:u\/\d+\/)?folders\/([A-Za-z0-9_-]+)/gi, 'folder'],
-    [/drive\.google\.com\/(?:open|uc|embeddedfolderview|thumbnail)\?[^ \n"'<>]*\bid=([A-Za-z0-9_-]+)/gi, 'file'],
+    [/drive\.google\.com\/embeddedfolderview\?[^ \n"'<>]*\bid=([A-Za-z0-9_-]+)/gi, 'folder'],
+    [/(?:drive|docs)\.google\.com\/(?:open|uc|thumbnail|viewerng\/viewer)\?[^ \n"'<>]*\bid=([A-Za-z0-9_-]+)/gi, 'file'],
+    [/drive\.usercontent\.google\.com\/download\?[^ \n"'<>]*\bid=([A-Za-z0-9_-]+)/gi, 'file'],
     [/drive\.google\.com\/drive\/(?:u\/\d+\/)?(?:my-drive|shared-with-me|recent|starred)\?[^ \n"'<>]*\bid=([A-Za-z0-9_-]+)/gi, 'folder'],
   ];
   for (const [re, kind] of patterns) {
-    for (const m of text.matchAll(re)) push(kind, m[1]);
+    for (const m of decoded.matchAll(re)) push(kind, m[1]);
   }
   return out;
+}
+
+export function isGoogleDriveHost(hostname: string): boolean {
+  const host = String(hostname || '').toLowerCase().replace(/\.$/, '');
+  return host === 'drive.google.com' || host === 'docs.google.com'
+    || host === 'drive.usercontent.google.com';
 }
 
 const VIDEO_EXT_RE = /\.(mp4|mkv|webm|mov|m4v|avi|flv|wmv|ts|m2ts|mts|m2v|mpg|mpeg|mp4v|ogv|3gp|3gpp|3g2|asf|divx|vob|rm|rmvb|f4v|qt)$/i;
@@ -106,6 +127,129 @@ export async function getDriveFileName(fileId: string): Promise<string> {
   fileNameCache.set(fileId, { name, at: Date.now() });
   if (fileNameCache.size > 100000) fileNameCache.delete(fileNameCache.keys().next().value as string);
   return name;
+}
+
+// Download público do Drive com a página de confirmação resolvida.
+// Usado para ler o PDF da fonte e para provar que um arquivo sem
+// extensão é vídeo de verdade antes de ele aparecer no app.
+const driveDownloadUrlCache = new Map<string, { url: string; at: number }>();
+async function fetchDriveDownload(fileId: string, headers: Record<string, string>, timeoutMs = 20000): Promise<Awaited<ReturnType<typeof fetch>> | null> {
+  // URL confirmada fica em cache: cada Range do player não renegocia a
+  // página de confirmação do Drive antes de começar a tocar.
+  const cachedUrl = driveDownloadUrlCache.get(fileId);
+  if (cachedUrl && Date.now() - cachedUrl.at < 30 * 60 * 1000) {
+    try {
+      const upstream = await fetch(cachedUrl.url, {
+        headers: { 'User-Agent': UA, ...headers },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!(upstream.headers.get('content-type') || '').includes('text/html')) return upstream;
+      await upstream.body?.cancel().catch(() => undefined);
+    } catch { /* renegocia abaixo */ }
+    driveDownloadUrlCache.delete(fileId);
+  }
+  const first = `https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}&confirm=t`;
+  try {
+    let upstream = await fetch(first, {
+      headers: { 'User-Agent': UA, ...headers },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const type = upstream.headers.get('content-type') || '';
+    if (!type.includes('text/html')) return upstream;
+    const html = await upstream.text();
+    const confirm = html.match(/confirm=([A-Za-z0-9_-]+)/)?.[1]
+      || html.match(/name="confirm" value="([^"]+)"/)?.[1];
+    const uuid = html.match(/name="uuid" value="([^"]+)"/)?.[1];
+    if (!confirm) return null;
+    const url = `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=${encodeURIComponent(confirm)}${uuid ? `&uuid=${encodeURIComponent(uuid)}` : ''}`;
+    upstream = await fetch(url, {
+      headers: { 'User-Agent': UA, ...headers },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if ((upstream.headers.get('content-type') || '').includes('text/html')) {
+      await upstream.body?.cancel().catch(() => undefined);
+      return null;
+    }
+    driveDownloadUrlCache.set(fileId, { url, at: Date.now() });
+    return upstream;
+  } catch {
+    return null;
+  }
+}
+
+export async function downloadDriveFileBuffer(fileId: string, maxBytes = 128 * 1024 * 1024): Promise<Buffer | null> {
+  if (!isDriveId(fileId)) return null;
+  const upstream = await fetchDriveDownload(fileId, {}, 60000);
+  if (!upstream?.ok || !upstream.body) return null;
+  const reader = upstream.body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = Buffer.from(value);
+      chunks.push(chunk);
+      total += chunk.length;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return Buffer.concat(chunks).subarray(0, maxBytes);
+      }
+    }
+  } catch {
+    return null;
+  }
+  return Buffer.concat(chunks);
+}
+
+function looksLikeVideoBytes(buf: Buffer): boolean {
+  if (buf.length < 12) return false;
+  if (buf.toString('ascii', 4, 8) === 'ftyp') return true; // mp4/mov/m4v
+  if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) return true; // mkv/webm
+  if (buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'AVI ') return true;
+  if (buf.toString('ascii', 0, 4) === 'OggS' || buf.toString('ascii', 0, 3) === 'FLV') return true;
+  if (buf.toString('hex', 0, 16) === '3026b2758e66cf11a6d900aa0062ce6c') return true; // asf/wmv
+  if (buf[0] === 0x47 && buf[188] === 0x47 && buf[376] === 0x47) return true; // mpeg-ts
+  if (buf[0] === 0 && buf[1] === 0 && buf[2] === 1 && (buf[3] === 0xba || buf[3] === 0xb3)) return true; // mpg
+  return false;
+}
+
+const driveProbeCache = new Map<string, { video: boolean; at: number }>();
+const driveProbeInFlight = new Map<string, Promise<boolean>>();
+export async function probeDriveFileIsVideo(fileId: string): Promise<boolean> {
+  if (!isDriveId(fileId)) return false;
+  const cached = driveProbeCache.get(fileId);
+  if (cached && Date.now() - cached.at < FILE_NAME_TTL_MS) return cached.video;
+  const existing = driveProbeInFlight.get(fileId);
+  if (existing) return existing;
+  const promise = (async () => {
+    const upstream = await fetchDriveDownload(fileId, { Range: 'bytes=0-65535' }, 12000);
+    if (!upstream || (!upstream.ok && upstream.status !== 206) || !upstream.body) return false;
+    const type = (upstream.headers.get('content-type') || '').toLowerCase();
+    const reader = upstream.body.getReader();
+    const chunks: Buffer[] = [];
+    let total = 0;
+    try {
+      while (total < 65536) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(Buffer.from(value));
+        total += value.length;
+      }
+    } catch { /* prova parcial ainda vale */ }
+    await reader.cancel().catch(() => undefined);
+    const head = Buffer.concat(chunks);
+    return type.startsWith('video/') || looksLikeVideoBytes(head);
+  })().then((video) => {
+    driveProbeCache.set(fileId, { video, at: Date.now() });
+    if (driveProbeCache.size > 100000) driveProbeCache.delete(driveProbeCache.keys().next().value as string);
+    return video;
+  }).finally(() => driveProbeInFlight.delete(fileId));
+  driveProbeInFlight.set(fileId, promise);
+  return promise;
 }
 
 // Pasta "Show (2020) Dublado Temporada 2": serie "Show", temporada 2.
@@ -193,45 +337,27 @@ export async function driveItemsFromLinks(args: {
     }));
   };
 
-  // Todos os links da mensagem, sem corte. Arquivos resolvem em paralelo.
-  const fileLinks = args.links.filter((l) => l.kind === 'file');
-  for (let i = 0; i < fileLinks.length && items.length < max; i += 16) {
-    const batch = fileLinks.slice(i, i + 16);
-    const names = await Promise.all(batch.map((l) => getDriveFileName(l.id).catch(() => '')));
-    batch.forEach((link, j) => {
-      const name = names[j];
-      // Arquivo do Drive só entra com prova de vídeo: extensão de vídeo.
-      // PDF/imagem/áudio/zip/genérico sem extensão fica fora, mesmo com
-      // título bonito antes do link.
-      if (!name || !hasVideoExtension(name)) return;
-      if (accept(name)) addFile(link.id, name, true);
-    });
-  }
-  for (const link of args.links.filter((l) => l.kind === 'folder')) {
-    if (items.length >= max) break;
-    try {
-      // Pasta e subpastas (BFS): todos os videos, sem corte de subpastas.
-      // Nome limpo da pasta = nome da serie ("Show Dublado Temporada 2"
-      // vira "Show", temporada 2); subpastas de temporada, com ou sem o
-      // nome da serie, entram na mesma serie.
-      const rootName = await getDriveFileName(link.id).catch(() => '');
-      const rootClean = cleanFolderSeriesName(rootName);
-      const genericRoot = !rootClean.title
-        || /^(videos?|filmes?|series?|séries?|drive|pasta|temporadas?|cat[aá]logo|cole[cç][aã]o|downloads?|arquivos?)$/i.test(rootClean.title);
-      const rootSeries = genericRoot ? captionTitle : rootName;
-      const indexBySeason = new Map<string, number>();
-      interface QueueItem { entry: DriveEntry; depth: number; season?: number; seriesName: string }
-      const queue: QueueItem[] = (await listDriveFolder(link.id))
-        .map((entry) => ({ entry, depth: 0, season: rootClean.season, seriesName: rootSeries }));
-      const seenFolders = new Set<string>([link.id]);
-      let folders = 0;
-      while (queue.length && items.length < max) {
-        const { entry, depth, season, seriesName } = queue.shift()!;
-        const entryIsVideo = hasVideoExtension(entry.name)
-          || (!hasNonVideoExtension(entry.name) && !/\.[a-z0-9]{2,8}$/i.test(entry.name)
-            && isWorkTitle(seriesName) && (/^\d{1,4}$/.test(entry.name.trim())
-              || /(?:episodio|episódio|episode|capitulo|capítulo)\s*\d+/i.test(entry.name)));
-        if (entryIsVideo) {
+  const resolveFolder = async (link: DriveLink) => {
+    // Pasta e subpastas: todos os vídeos, sem corte. Subpastas listam em
+    // paralelo e arquivo sem extensão só entra com prova de vídeo.
+    const rootName = await getDriveFileName(link.id).catch(() => '');
+    const rootClean = cleanFolderSeriesName(rootName);
+    const genericRoot = !rootClean.title
+      || /^(videos?|filmes?|series?|séries?|drive|pasta|temporadas?|cat[aá]logo|cole[cç][aã]o|downloads?|arquivos?)$/i.test(rootClean.title);
+    const rootSeries = genericRoot ? captionTitle : rootName;
+    const indexBySeason = new Map<string, number>();
+    interface QueueItem { entry: DriveEntry; depth: number; season?: number; seriesName: string }
+    let queue: QueueItem[] = (await listDriveFolder(link.id))
+      .map((entry) => ({ entry, depth: 0, season: rootClean.season, seriesName: rootSeries }));
+    const seenFolders = new Set<string>([link.id]);
+    while (queue.length && items.length < max) {
+      const level = queue;
+      queue = [];
+      const unknown: QueueItem[] = [];
+      const subfolders: QueueItem[] = [];
+      for (const job of level) {
+        const { entry, season, seriesName } = job;
+        if (hasVideoExtension(entry.name)) {
           if (accept(entry.name) || (seriesName && accept(seriesName))) {
             const indexKey = `${normalizeSeriesKey(seriesName)}:${season || 1}`;
             const index = indexBySeason.get(indexKey) || 0;
@@ -239,24 +365,83 @@ export async function driveItemsFromLinks(args: {
             addFile(entry.id, entry.name, false,
               seriesName ? { id: link.id, name: seriesName, season, index } : undefined);
           }
-        } else if (!seenFolders.has(entry.id) && !hasNonVideoExtension(entry.name)
-          && !/\.[a-z0-9]{2,5}$/i.test(entry.name)) {
-          seenFolders.add(entry.id);
-          folders += 1;
-          const sub = cleanFolderSeriesName(entry.name);
-          const subGeneric = !sub.title
-            || /^(videos?|filmes?|series?|séries?|drive|pasta|temporadas?|cat[aá]logo|cole[cç][aã]o|downloads?|arquivos?)$/i.test(sub.title);
-          // Subpasta "Show Temporada 2" dentro de pasta generica nomeia a
-          // serie; dentro da pasta da serie, so a temporada muda.
-          const nextSeries = subGeneric ? seriesName
-            : (!seriesName || genericRoot && depth === 0 ? entry.name : seriesName);
-          const inner = await listDriveFolder(entry.id).catch(() => []);
-          queue.push(...inner.map((e) => ({
-            entry: e, depth: depth + 1, season: sub.season || season, seriesName: nextSeries,
-          })));
+        } else if (hasNonVideoExtension(entry.name)) {
+          continue; // PDF/foto/áudio/zip dentro da pasta nunca vira obra
+        } else if (entry.isFolder || !/\.[a-z0-9]{2,8}$/i.test(entry.name)) {
+          // Sem extensão pode ser subpasta OU episódio sem extensão.
+          // A listagem decide: se listar, é pasta; se não listar, prova
+          // o começo do arquivo antes de mostrar.
+          if (!seenFolders.has(entry.id)) subfolders.push(job);
+          unknown.push(job);
+        } else {
+          unknown.push(job); // extensão desconhecida: só com prova
         }
       }
-    } catch { /* link privado/quebrado: ignora */ }
+      // Subpastas do mesmo nível em paralelo (antes era uma por uma e a
+      // série demorava horrores para materializar).
+      const listed = await Promise.all(subfolders.map(async (job) => {
+        if (seenFolders.has(job.entry.id)) return { job, inner: [] as DriveEntry[] };
+        seenFolders.add(job.entry.id);
+        return { job, inner: await listDriveFolder(job.entry.id).catch(() => [] as DriveEntry[]) };
+      }));
+      const listedIds = new Set<string>();
+      for (const { job, inner } of listed) {
+        if (!inner.length) continue;
+        listedIds.add(job.entry.id);
+        const sub = cleanFolderSeriesName(job.entry.name);
+        const subGeneric = !sub.title
+          || /^(videos?|filmes?|series?|séries?|drive|pasta|temporadas?|cat[aá]logo|cole[cç][aã]o|downloads?|arquivos?)$/i.test(sub.title);
+        const nextSeries = subGeneric ? job.seriesName
+          : (!job.seriesName || genericRoot && job.depth === 0 ? job.entry.name : job.seriesName);
+        queue.push(...inner.map((e) => ({
+          entry: e, depth: job.depth + 1, season: sub.season || job.season, seriesName: nextSeries,
+        })));
+      }
+      const toProbe = unknown.filter((job) => !listedIds.has(job.entry.id));
+      for (let i = 0; i < toProbe.length && items.length < max; i += 8) {
+        const batch = toProbe.slice(i, i + 8);
+        const proofs = await Promise.all(batch.map((job) => probeDriveFileIsVideo(job.entry.id).catch(() => false)));
+        batch.forEach((job, j) => {
+          if (!proofs[j]) return;
+          const { entry, season, seriesName } = job;
+          if (!(accept(entry.name) || (seriesName && accept(seriesName)))) return;
+          const indexKey = `${normalizeSeriesKey(seriesName)}:${season || 1}`;
+          const index = indexBySeason.get(indexKey) || 0;
+          indexBySeason.set(indexKey, index + 1);
+          addFile(entry.id, /\.[a-z0-9]{2,8}$/i.test(entry.name) ? entry.name : `${entry.name}.mp4`, false,
+            seriesName ? { id: link.id, name: seriesName, season, index } : undefined);
+        });
+      }
+    }
+  };
+
+  // Todos os links, sem corte. Arquivo só entra com prova de vídeo
+  // (extensão ou começo do arquivo); link open?id que na verdade é
+  // pasta resolve como pasta.
+  const fileLinks = args.links.filter((l) => l.kind === 'file');
+  const folderLinks = [...args.links.filter((l) => l.kind === 'folder')];
+  for (let i = 0; i < fileLinks.length && items.length < max; i += 24) {
+    const batch = fileLinks.slice(i, i + 24);
+    const resolved = await Promise.all(batch.map(async (link) => {
+      const name = await getDriveFileName(link.id).catch(() => '');
+      if (name && hasVideoExtension(name)) return { link, name, video: true, folder: false };
+      if (name && hasNonVideoExtension(name)) return { link, name, video: false, folder: false };
+      const [video, inner] = await Promise.all([
+        probeDriveFileIsVideo(link.id).catch(() => false),
+        listDriveFolder(link.id).catch(() => [] as DriveEntry[]),
+      ]);
+      return { link, name, video, folder: !video && inner.length > 0 };
+    }));
+    for (const { link, name, video, folder } of resolved) {
+      if (folder) { folderLinks.push({ kind: 'folder', id: link.id }); continue; }
+      if (!video) continue;
+      const fileName = name && hasVideoExtension(name) ? name
+        : `${captionTitle || name || 'Filme'}.mp4`;
+      if (accept(fileName) || accept(captionTitle)) addFile(link.id, fileName, true);
+    }
+  }
+  for (let i = 0; i < folderLinks.length && items.length < max; i += 4) {
+    await Promise.all(folderLinks.slice(i, i + 4).map((link) => resolveFolder(link).catch(() => undefined)));
   }
   return items.filter(isRealSourceWork);
 }
@@ -313,28 +498,18 @@ export async function proxyDrivePoster(req: Request, res: Response, fileId: stri
 
 // Streaming: repassa Range pro download publico do Drive, sem baixar tudo.
 export async function streamDriveVideo(req: Request, res: Response, fileId: string): Promise<void> {
-  const range = req.headers.range;
-  const headers: Record<string, string> = { 'User-Agent': UA };
-  if (range) headers.Range = range;
-  const downloadUrl = (confirm: string) =>
-    `https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}&confirm=${confirm}`;
+  const headers: Record<string, string> = {};
+  if (req.headers.range) headers.Range = req.headers.range;
   try {
-    let upstream = await fetch(downloadUrl('t'), { headers, redirect: 'follow' });
-    let type = upstream.headers.get('content-type') || '';
-    // Arquivo grande pode devolver a pagina de confirmacao (virus scan).
-    if (type.includes('text/html')) {
-      const html = await upstream.text();
-      const confirm = html.match(/confirm=([A-Za-z0-9_-]+)/)?.[1]
-        || html.match(/name="confirm" value="([^"]+)"/)?.[1];
-      const uuid = html.match(/name="uuid" value="([^"]+)"/)?.[1];
-      if (!confirm) { res.status(502).json({ error: 'Vídeo do Drive indisponível.' }); return; }
-      const url = `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=${encodeURIComponent(confirm)}${uuid ? `&uuid=${encodeURIComponent(uuid)}` : ''}`;
-      upstream = await fetch(url, { headers, redirect: 'follow' });
-      type = upstream.headers.get('content-type') || '';
-      if (type.includes('text/html')) { res.status(502).json({ error: 'Vídeo do Drive indisponível.' }); return; }
+    const upstream = await fetchDriveDownload(fileId, headers, 30000);
+    if (!upstream || (!upstream.ok && upstream.status !== 206)) {
+      res.status(upstream?.status === 404 ? 404 : 502).json({ error: 'Vídeo do Drive indisponível.' });
+      return;
     }
-    if (!upstream.ok && upstream.status !== 206) {
-      res.status(upstream.status === 404 ? 404 : 502).json({ error: 'Vídeo do Drive indisponível.' });
+    const type = upstream.headers.get('content-type') || '';
+    if (!type.startsWith('video/') && !type.includes('octet-stream')) {
+      await upstream.body?.cancel().catch(() => undefined);
+      res.status(502).json({ error: 'Vídeo do Drive indisponível.' });
       return;
     }
     res.status(upstream.status === 206 ? 206 : 200);
@@ -346,7 +521,11 @@ export async function streamDriveVideo(req: Request, res: Response, fileId: stri
     }
     res.setHeader('Cache-Control', 'private, max-age=1800');
     res.setHeader('X-Accel-Buffering', 'no');
-    if (req.method === 'HEAD' || !upstream.body) { res.end(); return; }
+    if (req.method === 'HEAD' || !upstream.body) {
+      await upstream.body?.cancel().catch(() => undefined);
+      res.end();
+      return;
+    }
     const body = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);
     res.on('close', () => { if (!res.writableFinished) body.destroy(); });
     body.on('error', () => { if (!res.writableEnded) res.end(); });

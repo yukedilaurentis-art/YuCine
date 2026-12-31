@@ -14,7 +14,7 @@ import { decryptSession, encryptSession, isEncryptionConfigured, maskPhoneNumber
 import { deleteStoredTelegram, getStoredTelegram, saveStoredTelegram } from './sessionStore.js';
 import { driveItemsFromLinks, extractDriveLinks, type DriveLink } from './drive.js';
 import { hasNonVideoExtension, isNonVideoMime, isWorkTitle } from '../shared/workFilter.js';
-import { waitForPlaybackIdleServer } from './playbackPriority.js';
+import { isPlaybackActiveServer, waitForPlaybackIdleServer } from './playbackPriority.js';
 
 
 interface PendingAuth {
@@ -219,10 +219,13 @@ const warmQueued = new Set<string>();
 const warmQueue: Array<{ uid: string; channelId: string; messageId: number }> = [];
 let warmActive = 0;
 function pumpWarmQueue() {
-  while (warmActive < 6 && warmQueue.length) {
+  if (isPlaybackActiveServer()) { setTimeout(pumpWarmQueue, 2000); return; }
+  while (warmActive < 3 && warmQueue.length) {
     const job = warmQueue.shift()!;
     warmActive += 1;
-    void getVideoPosterBuffer(job.uid, job.channelId, job.messageId)
+    // Capa de fundo nunca disputa sessão/banda com o vídeo tocando.
+    void waitForPlaybackIdleServer(job.uid)
+      .then(() => getVideoPosterBuffer(job.uid, job.channelId, job.messageId))
       .catch(() => null)
       .finally(() => {
         warmActive -= 1;
@@ -291,10 +294,10 @@ interface CachedVideoLoc {
 }
 
 const videoLocCache = new Map<string, CachedVideoLoc>();
-const VIDEO_LOC_TTL_MS = 10 * 60 * 1000;
+const VIDEO_LOC_TTL_MS = 55 * 60 * 1000;
 
 function setVideoLocCache(key: string, entry: CachedVideoLoc) {
-  if (videoLocCache.size >= 250) {
+  if (videoLocCache.size >= 1000) {
     const oldest = videoLocCache.keys().next().value;
     if (oldest) videoLocCache.delete(oldest);
   }
@@ -579,7 +582,8 @@ function extractVideoMeta(
   channelName: string,
   mediaToken: string,
   pairedPosterMsgId?: number,
-  telegramKind: TelegramSourceKind = kindForChannelId(channelId)
+  telegramKind: TelegramSourceKind = kindForChannelId(channelId),
+  uid = ''
 ): VideoItem | null {
   if (!msg.media || !(msg.media instanceof Api.MessageMediaDocument)) return null;
   const doc = msg.media.document;
@@ -631,6 +635,18 @@ function extractVideoMeta(
     parsed.episodeNumber && (novelinhaChannelHint || (duration > 0 && duration <= 900))
   );
 
+  if (uid && sizeBytes > 0) {
+    // A listagem já tem o documento: tocar não precisa buscar a
+    // mensagem de novo no Telegram antes do primeiro trecho.
+    setVideoLocCache(`${uid}:${channelId}:${msg.id}`, {
+      doc,
+      msgMedia: msg.media,
+      dcId: doc.dcId,
+      totalSize: sizeBytes,
+      mimeType: normalizePlayableMime(mime, fileName),
+      fetchedAt: Date.now(),
+    });
+  }
   return {
     videoKey: safeKey,
     source: 'telegram',
@@ -1119,7 +1135,7 @@ export async function getChannelVideos(
       const photoMap = findAdjacentPhotoMap(fresh);
       for (const msg of fresh) {
         try {
-          const item = extractVideoMeta(msg, channelId, channelName, mediaToken, photoMap.get(msg.id), telegramKind);
+          const item = extractVideoMeta(msg, channelId, channelName, mediaToken, photoMap.get(msg.id), telegramKind, uid);
           if (item) items.push(item);
         } catch {
           // Uma legenda/midia estranha nao pode apagar o canal inteiro.
@@ -1216,7 +1232,7 @@ export async function searchTelegramVideos(
           const photoMap = findAdjacentPhotoMap(msgList);
           const local: VideoItem[] = [];
           for (const msg of msgList) {
-            const item = extractVideoMeta(msg, ch.id, ch.title, mediaToken, photoMap.get(msg.id), ch.kind || 'channel');
+            const item = extractVideoMeta(msg, ch.id, ch.title, mediaToken, photoMap.get(msg.id), ch.kind || 'channel', uid);
             if (item) local.push(item);
           }
           // Drive: todos os links do canal (varredura profunda com cache),
@@ -1302,9 +1318,10 @@ const CHUNK_TIMEOUT_MS = 30000;
 // voltas (cada uma reabria o download no Telegram) e o video travava
 // carregando mesmo sendo curto.
 const PART_BYTES = 256 * 1024; // primeiro trecho chega antes (maximo do upload.getFile e 512 KB)
-const PARALLEL_PARTS = 4; // partes baixadas ao mesmo tempo, escritas em ordem
-const HEAD_CACHE_PARTS = 8; // inicio do video (2 MB) guardado em memoria
-const HEAD_CACHE_MAX_VIDEOS = 24;
+const PARALLEL_PARTS = 8; // partes baixadas ao mesmo tempo, escritas em ordem
+const HEAD_CACHE_PARTS = 16; // inicio do video (4 MB) guardado em memoria
+const HEAD_CACHE_MAX_VIDEOS = 32;
+const partInFlight = new Map<string, Promise<Buffer>>();
 const headPartCache = new Map<string, Map<number, Buffer>>();
 
 function cacheHeadPart(key: string, partIndex: number, buf: Buffer) {
@@ -1420,6 +1437,16 @@ export async function streamTelegramVideo(
     const fetchPart = async (partIndex: number): Promise<Buffer> => {
       const cached = headPartCache.get(cacheKey)?.get(partIndex);
       if (cached) return cached;
+      // Prefetch e play pedem o mesmo trecho: um download só, não dois
+      // competindo pela mesma sessão do Telegram.
+      const sharedKey = `${cacheKey}:${partIndex}`;
+      const shared = partInFlight.get(sharedKey);
+      if (shared) return shared;
+      const promise = fetchPartFresh(partIndex).finally(() => partInFlight.delete(sharedKey));
+      partInFlight.set(sharedKey, promise);
+      return promise;
+    };
+    const fetchPartFresh = async (partIndex: number): Promise<Buffer> => {
       for (let attempt = 0; attempt < 3; attempt++) {
         try {
           const location = new Api.InputDocumentFileLocation({
@@ -1556,9 +1583,9 @@ export async function transcodeTelegramVideo(
     '-loglevel',
     'error',
     '-analyzeduration',
-    '1000000',
+    '500000',
     '-probesize',
-    '1000000',
+    '500000',
     '-seekable',
     '1',
     ...(startSec > 0 ? ['-ss', startSec.toFixed(2)] : []),
@@ -1572,7 +1599,7 @@ export async function transcodeTelegramVideo(
     '-c:v',
     'libx264',
     '-preset',
-    'veryfast',
+    'ultrafast',
     '-tune',
     'zerolatency',
     '-crf',
@@ -1594,7 +1621,7 @@ export async function transcodeTelegramVideo(
     '-movflags',
     'frag_keyframe+empty_moov+default_base_moof+faststart',
     '-frag_duration',
-    '1000000',
+    '500000',
     '-f',
     'mp4',
     'pipe:1',

@@ -9,8 +9,8 @@ import type { Request, Response } from 'express';
 import { parseCleanMediaTitle } from '../shared/titleParser.js';
 import { titleAliases } from '../shared/ptTitles.js';
 import type { DriveIndexEntry, VideoItem } from '../shared/types.js';
-import { driveItemsFromLinks, extractDriveLinks, type DriveLink } from './drive.js';
-import { hasNonVideoExtension, isNonVideoMime, isRealSourceWork, isWorkTitle, VIDEO_EXT_PATTERN } from '../shared/workFilter.js';
+import { downloadDriveFileBuffer, driveItemsFromLinks, extractDriveLinks, getDriveFileName, isGoogleDriveHost, listDriveFolder, probeDriveFileIsVideo, type DriveLink } from './drive.js';
+import { hasNonVideoExtension, hasVideoExtension, isNonVideoMime, isRealSourceWork, isWorkTitle, VIDEO_EXT_PATTERN } from '../shared/workFilter.js';
 import { waitForPlaybackIdleServer } from './playbackPriority.js';
 import { isPdfBuffer, parsePdf } from './pdfSource.js';
 
@@ -1018,6 +1018,9 @@ interface PageResult {
   feeds: string[];
   directVideo?: string;
   drive: DriveIndexEntry[];
+  // PDF/Drive: documento com links, não site para sair varrendo caminho
+  // genérico (/videos, sitemap, login) do hospedeiro.
+  document?: boolean;
 }
 
 function driveEntryUrl(link: DriveLink): string {
@@ -1075,8 +1078,143 @@ export function extractDriveContexts(html: string, pageTitle: string, pageUrl = 
   return out;
 }
 
+export function isDocumentSourceUrl(rawUrl: string): boolean {
+  try {
+    const url = parsePublicUrl(rawUrl);
+    return isGoogleDriveHost(url.hostname) || /\.pdf$/i.test(url.pathname);
+  } catch {
+    return false;
+  }
+}
+
+function emptyDocumentPage(finalUrl: string, title = ''): PageResult {
+  return {
+    finalUrl,
+    meta: { title, siteName: '', posterUrl: '' },
+    candidates: [], links: [], playerLinks: [], scripts: [], feeds: [], drive: [],
+    document: true,
+  };
+}
+
+export function pdfPageResult(buffer: Buffer, finalUrl: string, fallbackTitle = ''): PageResult {
+  const pdf = parsePdf(buffer);
+  const candidates: VideoCandidate[] = [];
+  const drive: DriveIndexEntry[] = [];
+  const links: string[] = [];
+  const playerLinks: string[] = [];
+  const seenDrive = new Set<string>();
+  for (const link of pdf.links) {
+    const resolved = resolveUrl(link.url, finalUrl);
+    if (!resolved) continue;
+    try { parsePublicUrl(resolved.toString()); } catch { continue; }
+    const driveLinks = extractDriveLinks(resolved.toString());
+    if (driveLinks.length) {
+      // Cada link do PDF entra pelo título antes dele. Nunca vira crawl
+      // da página genérica do Drive.
+      for (const driveLink of driveLinks) {
+        const key = `${driveLink.kind}:${driveLink.id}`;
+        if (seenDrive.has(key)) continue;
+        seenDrive.add(key);
+        drive.push({
+          url: driveEntryUrl(driveLink), id: driveLink.id, kind: driveLink.kind,
+          title: link.title, context: link.context || link.title,
+          pageUrl: finalUrl, foundAt: Date.now(),
+        });
+      }
+      continue;
+    }
+    if (isGoogleDriveHost(resolved.hostname)) continue; // Drive sem id: nada
+    if (isVideoUrl(resolved) || isLikelyVideoEndpoint(resolved)) {
+      if (isWorkTitle(link.title) || isWorkTitle(prettifyFileName(resolved))) {
+        candidates.push({
+          url: resolved.toString(), title: link.title, posterUrl: '',
+          pageUrl: finalUrl, kind: 'link', context: link.context || link.title,
+        });
+      }
+      continue;
+    }
+    if (hasNonVideoExtension(resolved.pathname) && !/\.pdf$/i.test(resolved.pathname)) continue;
+    if (PLAYER_HINT_RE.test(`${resolved.hostname}${resolved.pathname}`)) playerLinks.push(resolved.toString());
+    else if (isWorkTitle(link.title) || /\.pdf$/i.test(resolved.pathname)) links.push(resolved.toString());
+  }
+  return {
+    finalUrl,
+    meta: { title: pdf.title || fallbackTitle, siteName: '', posterUrl: '' },
+    candidates, links, playerLinks, scripts: [], feeds: [], drive,
+    document: true,
+  };
+}
+
+async function drivePageResult(url: URL): Promise<PageResult> {
+  const finalUrl = url.toString();
+  const links = extractDriveLinks(finalUrl);
+  if (!links.length) return emptyDocumentPage(finalUrl); // home/login/my-drive: não varre
+  const link = links[0];
+  if (link.kind === 'folder') {
+    const name = await getDriveFileName(link.id).catch(() => '');
+    return {
+      ...emptyDocumentPage(finalUrl, name),
+      drive: [{
+        url: driveEntryUrl(link), id: link.id, kind: 'folder',
+        title: name, context: name, pageUrl: finalUrl, foundAt: Date.now(),
+      }],
+    };
+  }
+  const name = await getDriveFileName(link.id).catch(() => '');
+  const isDocsFile = /\/(document|presentation|spreadsheets|drawings)\/d\//i.test(url.pathname);
+  if (isDocsFile || /\.pdf$/i.test(name)) {
+    // O PDF está hospedado no Drive: baixa o arquivo e lê os links dele,
+    // em vez de ler a página do Drive em si.
+    const buffer = await downloadDriveFileBuffer(link.id).catch(() => null);
+    if (buffer && isPdfBuffer(buffer)) {
+      return pdfPageResult(buffer, finalUrl, name.replace(/\.pdf$/i, ''));
+    }
+    return emptyDocumentPage(finalUrl, name);
+  }
+  if (name && hasNonVideoExtension(name)) return emptyDocumentPage(finalUrl, name);
+  if (name && hasVideoExtension(name)) {
+    return {
+      ...emptyDocumentPage(finalUrl, name),
+      drive: [{
+        url: driveEntryUrl(link), id: link.id, kind: 'file',
+        title: name, context: name, pageUrl: finalUrl, foundAt: Date.now(),
+      }],
+    };
+  }
+  // Sem extensão/nome: prova o começo do arquivo ou descobre que era pasta.
+  const [video, inner] = await Promise.all([
+    probeDriveFileIsVideo(link.id).catch(() => false),
+    listDriveFolder(link.id).catch(() => []),
+  ]);
+  if (!video && inner.length) {
+    return {
+      ...emptyDocumentPage(finalUrl, name),
+      drive: [{
+        url: driveEntryUrl({ kind: 'folder', id: link.id }), id: link.id, kind: 'folder',
+        title: name, context: name, pageUrl: finalUrl, foundAt: Date.now(),
+      }],
+    };
+  }
+  if (!video) {
+    // Pode ser PDF sem .pdf no nome: só aceita se a assinatura for PDF.
+    const buffer = await downloadDriveFileBuffer(link.id).catch(() => null);
+    if (buffer && isPdfBuffer(buffer)) return pdfPageResult(buffer, finalUrl, name);
+    return emptyDocumentPage(finalUrl, name);
+  }
+  return {
+    ...emptyDocumentPage(finalUrl, name),
+    drive: [{
+      url: driveEntryUrl(link), id: link.id, kind: 'file',
+      title: name, context: name, pageUrl: finalUrl, foundAt: Date.now(),
+    }],
+  };
+}
+
 async function fetchPage(url: string, rootUrl: string, deadline: number): Promise<PageResult> {
   const parsed = parsePublicUrl(url);
+  // Drive nunca é varrido como site: arquivo/pasta resolve direto e o
+  // PDF hospedado lá é baixado e lido link a link.
+  if (isGoogleDriveHost(parsed.hostname)) return drivePageResult(parsed);
   const res = await fetchPublic(url, {
     headers: {
       ...baseHeaders(parsed, 'text/html,application/xhtml+xml,application/json;q=0.8,*/*;q=0.5'),
@@ -1102,60 +1240,24 @@ async function fetchPage(url: string, rootUrl: string, deadline: number): Promis
       directVideo: finalUrl,
     };
   }
-  const looksPdf = contentType.includes('application/pdf') || /\.pdf$/i.test(res.url.pathname)
-    || (contentType.includes('application/octet-stream') && !hasNonVideoExtension(res.url.pathname)
-      && !VIDEO_EXT_RE.test(res.url.pathname)
-      && Number(res.headers['content-length'] || 0) > 0
-      && Number(res.headers['content-length'] || 0) <= 128 * 1024 * 1024);
+  const looksPdf = contentType.includes('pdf') || /\.pdf$/i.test(res.url.pathname)
+    || ((contentType.includes('octet-stream') || contentType.includes('binary') || !contentType)
+      && !hasNonVideoExtension(res.url.pathname)
+      && !VIDEO_EXT_RE.test(res.url.pathname));
   if (looksPdf) {
     const { buffer } = await readBodyCapped(res, 128 * 1024 * 1024, deadline);
     if (isPdfBuffer(buffer)) {
-      const pdf = parsePdf(buffer);
-      const candidates: VideoCandidate[] = [];
-      const drive: DriveIndexEntry[] = [];
-      const links: string[] = [];
-      const playerLinks: string[] = [];
-      for (const link of pdf.links) {
-        const resolved = resolveUrl(link.url, finalUrl);
-        if (!resolved) continue;
-        try { parsePublicUrl(resolved.toString()); } catch { continue; }
-        const driveLinks = extractDriveLinks(resolved.toString());
-        if (driveLinks.length) {
-          for (const driveLink of driveLinks) {
-            drive.push({
-              url: driveEntryUrl(driveLink), id: driveLink.id, kind: driveLink.kind,
-              title: link.title, context: link.context || link.title,
-              pageUrl: finalUrl, foundAt: Date.now(),
-            });
-          }
-          continue;
-        }
-        if (isVideoUrl(resolved) || isLikelyVideoEndpoint(resolved)) {
-          // Vídeo direto do PDF só com título de obra antes/perto do link
-          // (ou nome de arquivo que já é o título).
-          if (isWorkTitle(link.title) || isWorkTitle(prettifyFileName(resolved))) {
-            candidates.push({
-              url: resolved.toString(), title: link.title, posterUrl: '',
-              pageUrl: finalUrl, kind: 'link', context: link.context || link.title,
-            });
-          }
-          continue;
-        }
-        if (hasNonVideoExtension(resolved.pathname) && !/\.pdf$/i.test(resolved.pathname)) continue;
-        // Página/player da obra: segue o link e materializa lá dentro.
-        // Link sem título de obra e sem cara de player não é seguido.
-        if (PLAYER_HINT_RE.test(`${resolved.hostname}${resolved.pathname}`)) playerLinks.push(resolved.toString());
-        else if (isWorkTitle(link.title) || /\.pdf$/i.test(resolved.pathname)) links.push(resolved.toString());
-      }
       const fileTitle = decodeURIComponent(res.url.pathname.split('/').filter(Boolean).pop() || '')
         .replace(/\.pdf$/i, '').replace(/[-_.+]+/g, ' ').trim();
-      return {
-        finalUrl,
-        meta: { title: pdf.title || fileTitle, siteName: '', posterUrl: '' },
-        candidates, links, playerLinks, scripts: [], feeds: [], drive,
-      };
+      return pdfPageResult(buffer, finalUrl, fileTitle);
     }
-    return { finalUrl, meta: { title: '', siteName: '', posterUrl: '' }, candidates: [], links: [], playerLinks: [], scripts: [], feeds: [], drive: [] };
+    return emptyDocumentPage(finalUrl);
+  }
+  // Redirect caiu numa página genérica do Drive: não extrai id aleatório
+  // do HTML dela.
+  if (isGoogleDriveHost(res.url.hostname)) {
+    res.body.destroy();
+    return drivePageResult(res.url);
   }
   const looksText =
     contentType.includes('text/') || contentType.includes('json') || contentType.includes('xml') || contentType.includes('javascript') || contentType.includes('ecmascript') || !contentType;
@@ -1477,24 +1579,30 @@ export function startDriveIndex(rawUrl: string, seedPage?: PageResult | null, fo
   } else {
     enqueue([rootUrl], 100, 0);
   }
-  enqueue(deepSeedUrls(rootUrl), 30);
-  // Os próprios sitemaps entram: video sitemap traz content_loc/player_loc.
-  try {
-    const root = parsePublicUrl(rootUrl);
-    enqueue([
-      new URL('/sitemap.xml', root).toString(),
-      new URL('/sitemap_index.xml', root).toString(),
-      new URL('/wp-sitemap.xml', root).toString(),
-      new URL('/sitemap-index.xml', root).toString(),
-    ], 42);
-  } catch { /* raiz já validada */ }
+  // PDF/Drive é documento: segue só os links titulados dele. Nada de
+  // /videos, /filmes ou sitemap no hospedeiro genérico competindo.
+  const documentRoot = Boolean(seedPage?.document) || isDocumentSourceUrl(rootUrl);
+  if (!documentRoot) {
+    enqueue(deepSeedUrls(rootUrl), 30);
+    try {
+      const root = parsePublicUrl(rootUrl);
+      enqueue([
+        new URL('/sitemap.xml', root).toString(),
+        new URL('/sitemap_index.xml', root).toString(),
+        new URL('/wp-sitemap.xml', root).toString(),
+        new URL('/sitemap-index.xml', root).toString(),
+      ], 42);
+    } catch { /* raiz já validada */ }
+  }
 
   const run = (async () => {
-    try { enqueue(await sitemapLinks(rootUrl, deadline, true), 44); } catch { /* bonus */ }
+    if (!documentRoot) {
+      try { enqueue(await sitemapLinks(rootUrl, deadline, true), 44); } catch { /* bonus */ }
+    }
     while (queue.length) {
       await waitForPlaybackIdleServer();
       queue.sort((a, b) => b.score - a.score);
-      const batch = queue.splice(0, 16);
+      const batch = queue.splice(0, 8);
       const results = await Promise.all(batch.map(async (job) => {
         try { return { job, result: await fetchPage(job.url, rootUrl, deadline) }; }
         catch { return { job, result: null }; }
@@ -1569,7 +1677,13 @@ export function startDriveMaterialize(rawUrl: string, mediaToken: string, force 
   const run = (async () => {
     for (;;) {
       await waitForPlaybackIdleServer();
-      const pending = [...state.entries.values()].filter((e) => !state.resolved.has(`${e.kind}:${e.id}`));
+      const pending = [...state.entries.values()]
+        .filter((e) => !state.resolved.has(`${e.kind}:${e.id}`))
+        // Título de obra e arquivo primeiro: o primeiro vídeo aparece
+        // rápido; pasta grande resolve depois, sem segurar os filmes.
+        .sort((a, b) => Number(isWorkTitle(b.title)) - Number(isWorkTitle(a.title))
+          || Number(a.kind === 'folder') - Number(b.kind === 'folder')
+          || (a.foundAt || 0) - (b.foundAt || 0));
       if (!pending.length) {
         if (state.promise) {
           // Progressivo: espera um pouco e pega links novos da varredura,
@@ -1579,8 +1693,12 @@ export function startDriveMaterialize(rawUrl: string, mediaToken: string, force 
         }
         break;
       }
-      for (let i = 0; i < pending.length; i += 16) {
-        const batch = pending.slice(i, i + 16);
+      for (let i = 0; i < pending.length;) {
+        await waitForPlaybackIdleServer();
+        const first = pending[i];
+        const size = first.kind === 'folder' ? 4 : 24;
+        const batch = pending.slice(i, i + size);
+        i += batch.length;
         const lists = await Promise.all(batch.map((entry) => driveItemsFromLinks({
           links: [{ kind: entry.kind, id: entry.id }],
           caption: entry.title || entry.context || '',
@@ -1625,6 +1743,21 @@ export function driveMaterializedSnapshot(rawUrl: string) {
       && [...state.entries.keys()].every((key) => state.resolved.has(key)),
     indexing: Boolean(state.promise || state.materializePromise),
   };
+}
+
+async function waitMaterialized(rawUrl: string, waitMs: number): Promise<void> {
+  const deadline = Date.now() + waitMs;
+  while (Date.now() < deadline) {
+    const snapshot = driveMaterializedSnapshot(rawUrl);
+    if (snapshot.hasVideos || snapshot.materializedComplete) return;
+    const state = driveIndexState(rawUrl);
+    const waits = [state.promise, state.materializePromise].filter(Boolean) as Array<Promise<void>>;
+    if (!waits.length) return;
+    await Promise.race([
+      Promise.allSettled(waits),
+      new Promise((resolve) => setTimeout(resolve, Math.min(400, Math.max(1, deadline - Date.now())))),
+    ]);
+  }
 }
 
 export async function scanWebSource(rawUrl: string, quick = false, mediaToken = ''): Promise<WebSource> {
@@ -1673,10 +1806,13 @@ export async function scanWebSource(rawUrl: string, quick = false, mediaToken = 
   // Adicionar fonte e leve: valida e guarda o site na hora. A procura
   // da obra acontece depois, individualmente, ao abrir filme ou serie.
   collectPage(finalRootUrl, rootPage);
-  if (quick) {
+  if (quick || rootPage.document) {
     void startDriveIndex(finalRootUrl, rootPage);
     if (mediaToken) void startDriveMaterialize(finalRootUrl, mediaToken);
-    const driveIndex = await driveIndexWait(finalRootUrl, 2500);
+    // Documento/PDF/Drive: espera o primeiro vídeo real materializar
+    // (progressivo) em vez de devolver só a contagem de links.
+    await waitMaterialized(finalRootUrl, rootPage.document ? 9000 : 2500);
+    const driveIndex = driveIndexSnapshot(finalRootUrl).entries;
     return sourceFromFound(finalRootUrl, rootPage, found, driveIndex, driveIndexSnapshot(finalRootUrl).complete);
   }
 
@@ -1693,7 +1829,7 @@ export async function scanWebSource(rawUrl: string, quick = false, mediaToken = 
   };
   const deepResources: PageResult[] = [rootPage];
   enqueue(rootPage.links, frontier);
-  if (!rootPage.directVideo && found.size < 20 && Date.now() < deadline - 5000) {
+  if (!rootPage.document && !rootPage.directVideo && found.size < 20 && Date.now() < deadline - 5000) {
     enqueue(await sitemapLinks(finalRootUrl, deadline), frontier);
   }
 
@@ -1726,7 +1862,7 @@ export async function scanWebSource(rawUrl: string, quick = false, mediaToken = 
   // Entra em sitemap inteiro, robots, feeds, WordPress/API, scripts,
   // players externos embutidos, subdominios e caminhos comuns de video,
   // seguindo links bem mais fundo antes de dizer que nao tem video.
-  if (!rootPage.directVideo) {
+  if (!rootPage.document && !rootPage.directVideo) {
     const deepDeadline = Date.now() + WEB_SOURCE_LIMITS.deepScanExtraMs;
     type DeepJob = { url: string; depth: number; score: number };
     const deepVisited = new Set<string>(visited);
@@ -2074,16 +2210,16 @@ export async function transcodeWebSource(
   const input = `http://127.0.0.1:${port}${proxyStreamUrl(rawUrl, mediaToken)}`;
   const args = [
     '-hide_banner', '-loglevel', 'error',
-    '-analyzeduration', '5000000', '-probesize', '5000000',
+    '-analyzeduration', '500000', '-probesize', '500000',
     '-seekable', '1',
     ...(startSec > 0 ? ['-ss', startSec.toFixed(2)] : []),
     '-i', input,
     '-sn', '-map', '0:v:0', '-map', '0:a:0?',
-    '-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'zerolatency',
-    '-crf', '18', '-pix_fmt', 'yuv420p', '-profile:v', 'main', '-level', '4.1',
-    '-c:a', 'aac', '-ac', '2', '-b:a', '192k',
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency',
+    '-crf', '20', '-pix_fmt', 'yuv420p', '-profile:v', 'main', '-level', '4.1',
+    '-c:a', 'aac', '-ac', '2', '-b:a', '160k',
     '-avoid_negative_ts', 'make_zero',
-    '-movflags', 'frag_keyframe+empty_moov+default_base_moof',
+    '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-frag_duration', '500000',
     '-f', 'mp4', 'pipe:1',
   ];
   const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -2202,6 +2338,18 @@ export async function findInWebSource(rawUrl: string, terms: string[], mediaToke
   // Índice salvo no cliente + cache do servidor entram antes de varrer:
   // abrir a obra resolve só os links que casam, sem baixar o resto.
   if (suppliedIndex.length) mergeDriveIndexEntries(rawUrl, suppliedIndex);
+  if (mediaToken) void startDriveMaterialize(rawUrl, mediaToken);
+  const matchedSnapshot = () => driveMaterializedSnapshot(rawUrl).items.filter((item) =>
+    strongMatch(item.title) || strongMatch(item.rawTitle || '')
+    || strongMatch(item.seriesTitle || '') || strongMatch(item.description || '')
+    || strongMatch(item.folderName || ''));
+  // Já materializou e casa: devolve na hora. Antes varria o site inteiro
+  // por até 60s mesmo com o vídeo na mão, e abrir a obra demorava demais.
+  const alreadyMatched = matchedSnapshot();
+  if (alreadyMatched.length) {
+    void startDriveIndex(rawUrl);
+    return alreadyMatched.filter(isRealSourceWork);
+  }
   void startDriveIndex(rawUrl);
   let rootPage: PageResult | null = null;
   try {
@@ -2256,7 +2404,8 @@ export async function findInWebSource(rawUrl: string, terms: string[], mediaToke
       } catch { /* endereco fora */ }
     }
   };
-  enqueue([...seeds], 1, 35);
+  const documentRoot = Boolean(rootPage?.document) || isDocumentSourceUrl(finalRootUrl);
+  if (!documentRoot) enqueue([...seeds], 1, 35);
   if (rootPage) {
     enqueue(rootPage.links, 1, 10);
     enqueue(rootPage.playerLinks, 1, 25);
@@ -2264,16 +2413,18 @@ export async function findInWebSource(rawUrl: string, terms: string[], mediaToke
     enqueue(rootPage.scripts, 1, 12);
   }
   // Sitemap filtrado pelo titulo costuma achar a pagina da obra direto.
-  try {
-    const mapLinks = await sitemapLinks(finalRootUrl, Math.min(deadline, Date.now() + 15000), true);
-    enqueue(mapLinks, 1, 45);
-  } catch { /* sitemap e bonus */ }
+  if (!documentRoot) {
+    try {
+      const mapLinks = await sitemapLinks(finalRootUrl, Math.min(deadline, Date.now() + 15000), true);
+      enqueue(mapLinks, 1, 45);
+    } catch { /* sitemap e bonus */ }
+  }
 
   let pages = 0;
   while (queue.length && Date.now() < deadline - 800) {
     queue.sort((a, b) => b.score - a.score);
     // Depois das sementes, link sem relacao com o titulo nao entra.
-    const batch = queue.splice(0, 16);
+    const batch = queue.splice(0, 8);
     if (!batch.length) break;
     pages += batch.length;
     const results = await Promise.all(batch.map(async (job) => {
@@ -2290,6 +2441,7 @@ export async function findInWebSource(rawUrl: string, terms: string[], mediaToke
       enqueue(result.feeds, job.depth + 1, 12);
       enqueue(result.scripts, job.depth + 1, 10);
     }
+    if (found.size || matchedSnapshot().length) break;
   }
   const { host: sourceHost, sourceId: webSourceId } = sourceIdentity(finalRootUrl);
   const channelName = rootPage?.meta.siteName || driveIndexState(finalRootUrl).rootTitle || sourceHost;
