@@ -1,5 +1,6 @@
 import { cleanSeriesName, normalizeSeriesKey, parseCleanMediaTitle } from '../../shared/titleParser';
 import type { SeriesOverride, VideoItem, VideoSourceOption } from '../../shared/types';
+import { getCachedSeriesPoster, prefetchSeriesPoster } from './webPoster';
 
 // Nome/capa que a pessoa escolheu para a serie (conta + aparelho).
 // A identidade da serie nao muda ao renomear: o override e pelo id original.
@@ -15,6 +16,16 @@ export function setSeriesOverrides(list: SeriesOverride[] | undefined): void {
 
 export function getSeriesOverride(id: string): SeriesOverride | undefined {
   return seriesOverrides.get(id);
+}
+
+// "Sereia temporada 2" editado na mao: nome da serie e "Sereia", a
+// temporada 2 e so a posicao dela dentro da serie fundida.
+export function seriesBaseTitle(title: string): string {
+  return cleanSeriesName(title || '').title || (title || '').trim();
+}
+
+export function seriesBaseKey(title: string): string {
+  return normalizeSeriesKey(seriesBaseTitle(title));
 }
 
 function scoreOption(v: VideoItem): number {
@@ -92,9 +103,17 @@ export function groupDuplicateVideos(items: VideoItem[]): VideoItem[] {
     const item = enrichEpisodeItem(rawItem);
     // Drive: cada arquivo e um video; titulo generico igual nao pode
     // agrupar arquivos diferentes num card so. Episodios distintos tambem.
+    // Grupo renomeado para outra temporada ("Sereia temporada 2") nao e
+    // copia do episodio de mesmo numero da temporada 1: nao colapsa aqui,
+    // a fusao de series junta depois ja na temporada certa.
+    const itemOverride = item.seriesKey ? overrideForSeriesKey(item.seriesKey) : undefined;
+    const overrideHint = itemOverride?.title ? cleanSeriesName(itemOverride.title).seasonNumber : undefined;
+    const overrideTag = itemOverride?.title
+      ? `:ov:${seriesBaseKey(itemOverride.title)}${overrideHint ? `:t${overrideHint}` : ''}`
+      : '';
     const key = item.source === 'drive'
       ? `drive:${item.videoKey}`
-      : `${normalizeMediaKey(item.rawTitle || item.title, item.year)}${item.episodeNumber ? `:s${item.seasonNumber || 1}e${item.episodeNumber}` : ''}`;
+      : `${normalizeMediaKey(item.rawTitle || item.title, item.year)}${item.episodeNumber ? `:s${item.seasonNumber || 1}e${item.episodeNumber}` : ''}${overrideTag}`;
     const list = groups.get(key) || [];
     list.push(item);
     groups.set(key, list);
@@ -259,11 +278,27 @@ function dedupeEpisodes(items: VideoItem[]): VideoItem[] {
 
 // Serie vira um card so na home e nos resultados: episodios (13x1, 13x2...),
 // pastas do Drive por temporada e copias em canais diferentes agrupam pelo
-// nome limpo da serie. Tocar no card abre a lista de episodios ordenados.
+// nome limpo da serie. Canal inteiro de uma serie so (legenda so com
+// temporada/episodio) tambem e um card so, com todas as temporadas dentro,
+// sem limite. Tocar no card abre a lista de episodios ordenados.
 export function groupSeriesVideos(items: VideoItem[]): VideoItem[] {
-  interface SeriesGroup { key: string; year: string; index: number; items: VideoItem[] }
+  interface SeriesGroup {
+    key: string;
+    year: string;
+    index: number;
+    items: VideoItem[];
+    // Preenchidos na fusao: nome que a pessoa editou e temporada pedida nele.
+    seasonHint?: number;
+    merged?: boolean;
+    mergedTitle?: string;
+    mergedPoster?: string;
+  }
   const groups: SeriesGroup[] = [];
   const placed: Array<{ index: number; item: VideoItem }> = [];
+
+  const episodePairs = (group: SeriesGroup) => new Set(
+    group.items.filter((i) => i.episodeNumber).map((i) => `${i.seasonNumber || 1}x${i.episodeNumber}`)
+  );
 
   const addCandidate = (rawItem: VideoItem, index: number) => {
     const item = normalizeSeriesItem(enrichEpisodeItem(rawItem));
@@ -273,9 +308,15 @@ export function groupSeriesVideos(items: VideoItem[]): VideoItem[] {
       placed.push({ index, item });
       return;
     }
-    // Mesmo nome com anos diferentes sao series diferentes (remake); ano
-    // faltando numa pasta nao separa a serie.
-    let group = groups.find((g) => g.key === key && (!g.year || !item.year || g.year === item.year));
+    // Mesmo nome: ano diferente nao separa as temporadas (a ultima costuma
+    // vir com outro ano na legenda). So separa se for remake de verdade:
+    // anos diferentes E mesmos temporada/episodio dos dois lados.
+    let group = groups.find((g) => {
+      if (g.key !== key) return false;
+      if (!g.year || !item.year || g.year === item.year) return true;
+      if (!item.episodeNumber) return true;
+      return !episodePairs(g).has(`${item.seasonNumber || 1}x${item.episodeNumber}`);
+    });
     if (!group) {
       group = { key, year: item.year || '', index, items: [] };
       groups.push(group);
@@ -294,7 +335,124 @@ export function groupSeriesVideos(items: VideoItem[]): VideoItem[] {
     flatten(item);
   });
 
+  // ---- Fusao de grupos que sao a mesma serie ----
+  const groupOverride = (group: SeriesGroup) => overrideForSeriesKey(group.key);
+  const effectiveTitle = (group: SeriesGroup) =>
+    groupOverride(group)?.title?.trim() || canonicalSeriesTitle(group.items[0]);
+  const seasonsOf = (group: SeriesGroup) =>
+    new Set(group.items.map((i) => i.seasonNumber || 1));
+  const channelsOf = (group: SeriesGroup) =>
+    new Set(group.items.map((i) => i.channelId));
+  const complementarySeasons = (a: SeriesGroup, b: SeriesGroup) => {
+    const sa = seasonsOf(a);
+    return [...seasonsOf(b)].every((season) => !sa.has(season));
+  };
+
+  const mergeInto = (target: SeriesGroup, source: SeriesGroup) => {
+    const sourceOverride = groupOverride(source);
+    // Nome/capa editados do lado que entra nao se perdem na fusao.
+    if (sourceOverride?.title && !groupOverride(target)?.title) {
+      target.mergedTitle = seriesBaseTitle(sourceOverride.title);
+    }
+    if (sourceOverride?.posterUrl && !groupOverride(target)?.posterUrl && !target.mergedPoster) {
+      target.mergedPoster = sourceOverride.posterUrl;
+    }
+    if (source.mergedTitle && !target.mergedTitle) target.mergedTitle = source.mergedTitle;
+    if (source.mergedPoster && !target.mergedPoster) target.mergedPoster = source.mergedPoster;
+    if (sourceOverride?.title) {
+      const clean = cleanSeriesName(sourceOverride.title);
+      if (clean.seasonNumber) source.seasonHint = clean.seasonNumber;
+    }
+    // Temporada pedida no nome editado ("Sereia temporada 2"): se o grupo
+    // inteiro e de uma temporada so, ela vira a temporada pedida.
+    if (source.seasonHint && seasonsOf(source).size <= 1) {
+      source.items = source.items.map((i) => ({ ...i, seasonNumber: source.seasonHint }));
+    }
+    target.items.push(...source.items);
+    target.index = Math.min(target.index, source.index);
+    if (!target.year && source.year) target.year = source.year;
+    target.merged = true;
+    groups.splice(groups.indexOf(source), 1);
+  };
+
+  // 1) Nome editado na mao funde: "Sereia" + "Sereia temporada 2" viram uma
+  // serie so (temporada 1 e 2). Vale tambem canal renomeado para o nome de
+  // uma serie que ja existe em outro canal/pasta.
+  let mergedAny = true;
+  while (mergedAny) {
+    mergedAny = false;
+    for (let i = 0; i < groups.length && !mergedAny; i++) {
+      for (let j = i + 1; j < groups.length; j++) {
+        const a = groups[i];
+        const b = groups[j];
+        const aEdited = Boolean(groupOverride(a)?.title);
+        const bEdited = Boolean(groupOverride(b)?.title);
+        if (!aEdited && !bEdited) continue;
+        const baseA = seriesBaseKey(effectiveTitle(a));
+        const baseB = seriesBaseKey(effectiveTitle(b));
+        if (!baseA || baseA !== baseB) continue;
+        // Quem nao tem temporada no nome editado fica como base (temporada
+        // dela continua); quem tem, entra na temporada pedida.
+        const hintA = aEdited ? cleanSeriesName(effectiveTitle(a)).seasonNumber : undefined;
+        const hintB = bEdited ? cleanSeriesName(effectiveTitle(b)).seasonNumber : undefined;
+        const [target, source] = hintA && !hintB ? [b, a] : [a, b];
+        source.seasonHint = target === a ? hintB : hintA;
+        mergeInto(target, source);
+        mergedAny = true;
+        break;
+      }
+    }
+  }
+
+  // 2) Canal inteiro de uma serie so: temporadas com legenda so de
+  // temporada/episodio (grupo do canal) e a temporada em que a legenda traz
+  // o nome da serie sao a mesma serie, se o canal so tem essa serie nomeada.
+  for (const channelGroup of [...groups]) {
+    if (!channelGroup.key.startsWith('canal_')) continue;
+    const channelIds = channelsOf(channelGroup);
+    const named = groups.filter(
+      (g) => g !== channelGroup && !g.key.startsWith('canal_') &&
+        [...channelsOf(g)].some((id) => channelIds.has(id))
+    );
+    const channelEdited = groupOverride(channelGroup)?.title;
+    if (named.length === 1 && (!channelEdited || seriesBaseKey(channelEdited) === seriesBaseKey(effectiveTitle(named[0])))) {
+      mergeInto(named[0], channelGroup);
+    }
+  }
+
+  // 3) Mesmo canal, nome comecando igual e temporadas que se completam
+  // ("Sereia" T1-T4 + "Sereia: O Retorno" T5): uma serie so. Temporada
+  // repetida dos dois lados nao funde (pode ser outra serie/spin-off).
+  mergedAny = true;
+  while (mergedAny) {
+    mergedAny = false;
+    for (let i = 0; i < groups.length && !mergedAny; i++) {
+      for (let j = i + 1; j < groups.length; j++) {
+        const a = groups[i];
+        const b = groups[j];
+        if (a.key.startsWith('canal_') || b.key.startsWith('canal_')) continue;
+        const wordsA = seriesBaseKey(effectiveTitle(a)).split('_').filter(Boolean);
+        const wordsB = seriesBaseKey(effectiveTitle(b)).split('_').filter(Boolean);
+        if (!wordsA.length || !wordsB.length || wordsA[0] !== wordsB[0]) continue;
+        const [shorter, longer] = wordsA.length <= wordsB.length ? [wordsA, wordsB] : [wordsB, wordsA];
+        if (!shorter.every((word, at) => longer[at] === word)) continue;
+        const sharedChannel = [...channelsOf(a)].some((id) => channelsOf(b).has(id));
+        if (!sharedChannel || !complementarySeasons(a, b)) continue;
+        mergeInto(wordsA.length <= wordsB.length ? a : b, wordsA.length <= wordsB.length ? b : a);
+        mergedAny = true;
+        break;
+      }
+    }
+  }
+
   for (const group of groups) {
+    const ownOverride = groupOverride(group);
+    if (ownOverride?.title) {
+      const hint = cleanSeriesName(ownOverride.title).seasonNumber;
+      if (hint && seasonsOf(group).size <= 1) {
+        group.items = group.items.map((i) => ({ ...i, seasonNumber: hint }));
+      }
+    }
     // Episodio sem numero (pasta antiga) ganha numero pela ordem da temporada.
     const sorted = sortEpisodes(group.items);
     const nextBySeason = new Map<number, number>();
@@ -314,14 +472,31 @@ export function groupSeriesVideos(items: VideoItem[]): VideoItem[] {
     const episodes = dedupeEpisodes(numbered);
     // Episodio com temporada (13x1, Temporada 13 Ep 1) e serie mesmo se so
     // um episodio carregou nesta lista: nao sai como filme.
-    const explicitSeries = group.key.startsWith('canal_') || episodes.some((e) => (e.seasonNumber || 0) >= 1 && e.episodeNumber && /\d+\s*x\s*\d+|temporada|season|\b[st]\s*\d{1,2}\s*[ex]\s*\d+/i.test(e.rawTitle || e.title || ''));
+    const explicitSeries = group.key.startsWith('canal_') || episodes.some((e) => (e.seasonNumber || 0) >= 1 && e.episodeNumber && /\d+\s*x\s*\d+|temporada|season|\b[st]\s*\d{1,3}\s*(?:ep|e|x)\s*\d+/i.test(e.rawTitle || e.title || ''));
     if (episodes.length < 2 && !explicitSeries) {
       episodes.forEach((item) => placed.push({ index: group.index, item }));
       continue;
     }
     const first = episodes[0];
-    const override = overrideForSeriesKey(group.key);
-    const title = override?.title?.trim() || canonicalSeriesTitle(first);
+    const override = groupOverride(group);
+    // Nome exibido nunca carrega "temporada N": isso e posicao, nao nome.
+    let title = seriesBaseTitle(group.mergedTitle || effectiveTitle(group)) || canonicalSeriesTitle(first);
+    const key = group.merged ? (seriesBaseKey(title) || group.key) : group.key;
+    // Editar a serie ja fundida salva pelo nome fundido: vale nas proximas.
+    const mergedOverride = key !== group.key ? seriesOverrides.get(key) : undefined;
+    if (mergedOverride?.title) title = seriesBaseTitle(mergedOverride.title) || title;
+    const customPoster = override?.posterUrl || mergedOverride?.posterUrl || group.mergedPoster || '';
+    // Capa: manual da pessoa manda; senao, ao agrupar ja pesquisa o nome na
+    // internet e usa o link da capa real. Nao achou: silencio, fica a
+    // miniatura do episodio. Canal sem nome de serie nao pesquisa pelo nome
+    // do canal (pode trazer capa de outra coisa).
+    const searchableTitle = override?.title || mergedOverride?.title || group.mergedTitle || !group.key.startsWith('canal_') ? title : '';
+    const webPoster = searchableTitle && !customPoster
+      ? getCachedSeriesPoster(searchableTitle, group.year || first.year)
+      : '';
+    if (searchableTitle && !customPoster && !webPoster) {
+      prefetchSeriesPoster(searchableTitle, group.year || first.year);
+    }
     placed.push({
       index: group.index,
       item: {
@@ -329,16 +504,17 @@ export function groupSeriesVideos(items: VideoItem[]): VideoItem[] {
         title,
         rawTitle: title,
         seriesTitle: title,
-        seriesKey: group.key,
+        seriesKey: key,
         folderName: episodes.some((e) => e.folderName) ? title : first.folderName,
         year: group.year || first.year,
         audioType: first.audioType || episodes.find((e) => e.audioType)?.audioType,
-        posterUrl: override?.posterUrl || episodes.find((e) => e.posterUrl)?.posterUrl || first.posterUrl,
-        posterIsCustom: Boolean(override?.posterUrl),
+        posterUrl: customPoster || webPoster || episodes.find((e) => e.posterUrl)?.posterUrl || first.posterUrl,
+        posterIsCustom: Boolean(customPoster),
+        posterSearchTitle: searchableTitle || undefined,
         duration: 0,
         episodeNumber: undefined,
         seasonNumber: undefined,
-        episodes: episodes.map((e) => ({ ...e, seriesKey: group.key, seriesTitle: title, ...(override?.posterUrl ? { posterUrl: override.posterUrl, posterIsCustom: true } : {}) })),
+        episodes: episodes.map((e) => ({ ...e, seriesKey: key, seriesTitle: title, ...(customPoster ? { posterUrl: customPoster, posterIsCustom: true } : {}) })),
       },
     });
   }
