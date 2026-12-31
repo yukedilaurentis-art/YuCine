@@ -256,7 +256,8 @@ const json = (data) => new Response(JSON.stringify(data), {
   assert.equal(settings.includes("id: 'sources'"), false, 'sem Fontes em Configurações');
   assert.equal(settings.includes('<SourcesScreen'), false, 'sem tela de Fontes em Configurações');
   for (const [name, text] of [['Fontes', sources], ['Canais', channels], ['Perfil', profile], ['Configurações', settings]]) {
-    assert.ok(text.includes('<YuCineLogo size="sm"'), `${name} com logo pequena`);
+    assert.ok(text.includes('<YuCineLogo size="md"'), `${name} com logo do mesmo tamanho da aba Buscar`);
+    assert.equal(text.includes('<YuCineLogo size="sm"'), false, `${name} sem logo pequena`);
   }
 }
 

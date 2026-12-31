@@ -11,7 +11,7 @@ import {
   isProtectedOfficialHost,
   probeOfficialSite,
 } from '../server/officialSources.ts';
-import { externalWebSource, isProtectedOfficialHost as webProtectedHost } from '../server/webSource.ts';
+import { externalWebSource, isProtectedOfficialHost as webProtectedHost, probePublicSiteFrame } from '../server/webSource.ts';
 
 const item = (patch) => ({
   videoKey: patch.videoKey || patch.title,
@@ -166,6 +166,10 @@ assert.equal(
     throw new Error('rede');
   });
   assert.equal(dead.ok, false);
+  // Probe usado pelo navegador interno: SSRF não vira bloqueio real
+  // nem abre destino privado; só cabeçalho restritivo bloqueia.
+  const ssrf = await probePublicSiteFrame('http://127.0.0.1/admin');
+  assert.deepEqual([ssrf.ok, ssrf.frameBlocked, ssrf.mode], [false, false, 'iframe']);
 }
 
 // Protegido (login/DRM) nunca é varrido como Fonte interna; Libreflix

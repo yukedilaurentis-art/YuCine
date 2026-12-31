@@ -1,5 +1,5 @@
 // Home: catálogo normal sem fileira/item do YouTube (só Fontes >
-// YouTube), cabeçalho logo+YuCine pequeno. Busca geral: YouTube e
+// YouTube), cabeçalho logo+YuCine no tamanho da aba Buscar. Busca geral: YouTube e
 // pessoa fora, obra fica. Mesmo youtubeVideoId deduplica.
 // Rodar: npx tsx scripts/test-home-youtube-busca-pessoa.mjs
 import assert from 'node:assert/strict';
@@ -78,7 +78,7 @@ const homeProps = {
 };
 
 // YouTube não entra na Home: nem fileira, nem carregando, nem item
-// solto em lista nenhuma. Cabeçalho é logo+YuCine pequeno.
+// solto em lista nenhuma. Cabeçalho é logo+YuCine no tamanho da aba Buscar.
 {
   const soYoutube = { ...youtubeMovie, title: 'Só no YouTube XYZ' };
   for (const youtubeLoading of [true, false]) {
@@ -237,7 +237,7 @@ assert.deepEqual(
 
 console.log('home-youtube-busca-pessoa: ok');
 
-// Home catálogo normal: logo+YuCine pequeno, abas, top ranqueado e
+// Home catálogo normal: logo+YuCine no tamanho da aba Buscar, abas, top ranqueado e
 // nenhum item do YouTube, mesmo recebendo a lista antiga dele.
 const {
   SourcesScreen,
@@ -261,7 +261,7 @@ const manyYoutube = Array.from({ length: 70 }, (_, i) => ({
     youtubeLoading: false,
   }));
   assert.equal(html.includes('>Início</h1>'), false, 'sem Início enorme');
-  assert.ok(html.includes('aria-label="YuCine"'), 'logo+YuCine pequeno no cabeçalho');
+  assert.ok(html.includes('aria-label="YuCine"'), 'logo+YuCine no tamanho da aba Buscar no cabeçalho');
   assert.ok(html.includes('Descobrir') && html.includes('Em breve'), 'abas da Home');
   assert.ok(html.includes('Mais populares') && html.includes('Top 1: Maré Alta') && html.includes('Top 2: Rio Bravo'),
     'top 1/top 2 ranqueado');
@@ -318,8 +318,10 @@ const manyYoutube = Array.from({ length: 70 }, (_, i) => ({
     'Fawesome', 'RetroCrush',
   ];
   assert.deepEqual(OFFICIAL_FREE_SITE_SOURCES.map((source) => source.title), expectedTitles);
-  assert.ok(OFFICIAL_FREE_SITE_SOURCES.every((source) => source.mode === 'iframe'),
-    'fonte de fora tenta navegador interno, Abrir site é fallback');
+  const modeByTitle = new Map(OFFICIAL_FREE_SITE_SOURCES.map((source) => [source.title, source.mode]));
+  assert.equal(modeByTitle.get('Pluto TV'), 'iframe', 'Pluto abre no navegador interno');
+  assert.equal(modeByTitle.get('iQIYI'), 'iframe', 'iQIYI abre no navegador interno');
+  assert.equal(modeByTitle.get('Mercado Play'), 'external', 'Mercado Play tem bloqueio real de frame');
   const directory = OFFICIAL_FREE_SITE_SOURCES.map((source) => ({
     name: source.title, host: source.host, aliases: source.aliases,
     state: 'Fonte de fora', detail: source.host,
@@ -332,9 +334,7 @@ const manyYoutube = Array.from({ length: 70 }, (_, i) => ({
     ['band play', 'BandPlay'], ['spcine', 'SPCine Play'],
   ]) assert.ok(find(query).includes(name), `busca ${query} encontra ${name}`);
   const appCode = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
-  assert.equal(appCode.includes("if (target.mode === 'external')"), false,
-    'fonte de fora não abre fora automaticamente');
-  assert.ok(appCode.includes("setOfficialSite({ ...target, mode: 'iframe' })"));
+  assert.ok(appCode.includes('setOfficialSite(target)'), 'App preserva o modo testado da fonte');
   const sourcesCode = readFileSync(new URL('../src/components/SourcesScreen.tsx', import.meta.url), 'utf8');
   assert.ok(sourcesCode.includes("onAddWebSource(site.url, 'internal')"));
   assert.ok(sourcesCode.includes("onAddWebSource(site.url, 'external')"));
@@ -342,17 +342,31 @@ const manyYoutube = Array.from({ length: 70 }, (_, i) => ({
 }
 console.log('inicio-fontes-oficiais: ok');
 
-// Navegador interno: iframe, Abrir site, voltar e safe-area, sem textos removidos.
+// Navegador interno: Pluto dentro com vídeo e sem Abrir site;
+// Mercado Play com bloqueio real mostra Abrir site sem iframe branco.
 {
+  const pluto = OFFICIAL_FREE_SITE_SOURCES.find((source) => source.title === 'Pluto TV');
+  const plutoHtml = renderToStaticMarkup(React.createElement(OfficialSiteScreen, {
+    title: pluto.title, url: pluto.url, subtitle: pluto.subtitle,
+    mode: pluto.mode, onBack: () => {},
+  }));
+  assert.ok(plutoHtml.includes('<iframe'), 'Pluto no navegador interno');
+  assert.equal(plutoHtml.includes('Abrir site'), false, 'sem Abrir site quando abre dentro');
+  assert.ok(plutoHtml.includes('encrypted-media'), 'vídeo/DRM liberado no iframe');
+  assert.ok(plutoHtml.includes('storage-access'), 'sessão/cookies do site liberados');
+  assert.ok(plutoHtml.includes('data-yc-browser-gesture="right"'), 'gesto lateral traz o cabeçalho');
+  assert.ok(plutoHtml.includes('aria-label="Voltar"'));
+  assert.ok(plutoHtml.includes('aria-label="Sair"'), 'sair fácil no cabeçalho');
+
   const mercado = OFFICIAL_FREE_SITE_SOURCES.find((source) => source.title === 'Mercado Play');
-  const html = renderToStaticMarkup(React.createElement(OfficialSiteScreen, {
+  const mercadoHtml = renderToStaticMarkup(React.createElement(OfficialSiteScreen, {
     title: mercado.title, url: mercado.url, subtitle: mercado.subtitle,
     mode: mercado.mode, onBack: () => {},
   }));
-  assert.ok(html.includes('<iframe'));
-  assert.ok(html.includes('Abrir site'));
-  assert.equal(/Conectar conta|Site oficial|Abrir fora|login só/.test(html), false);
-  assert.ok(html.includes('aria-label="Voltar"'));
+  assert.equal(mercadoHtml.includes('<iframe'), false, 'Mercado Play sem iframe branco');
+  assert.ok(mercadoHtml.includes('Abrir site'), 'Abrir site só no bloqueio real');
+  assert.equal(/Conectar conta|Site oficial|Abrir fora|login só/.test(mercadoHtml), false);
+  assert.ok(mercadoHtml.includes('aria-label="Voltar"'));
 }
 console.log('fontes-oficiais-gratis: ok');
 await vite.close();
