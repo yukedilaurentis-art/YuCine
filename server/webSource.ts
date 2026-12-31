@@ -1475,7 +1475,7 @@ export async function handleWebSourceFind(req: Request, res: Response): Promise<
     ? body.sources.filter((value): value is string => typeof value === 'string' && value.length <= 4096).slice(0, 20)
     : [];
   const terms = Array.isArray(body.terms)
-    ? body.terms.filter((value): value is string => typeof value === 'string' && value.trim().length >= 2).map((value) => value.trim().slice(0, 160)).slice(0, 5)
+    ? body.terms.filter((value): value is string => typeof value === 'string' && value.trim().length >= 2).map((value) => value.trim().slice(0, 160)).slice(0, 8)
     : [];
   if (!sources.length || !terms.length) {
     res.json({ ok: true, items: [] });
