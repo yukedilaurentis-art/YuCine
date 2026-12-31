@@ -467,6 +467,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                       <span className="block truncate text-[15px] font-semibold text-[var(--yc-text)]">{source.title}</span>
                       <span className="block truncate text-[12.5px] yc-muted">
                         {source.host}
+                        {(source.driveLinkCount || source.driveIndex?.length)
+                          ? ` · ${source.driveLinkCount || source.driveIndex?.length} links do Drive`
+                          : ''}
                       </span>
                     </span>
                     <button
