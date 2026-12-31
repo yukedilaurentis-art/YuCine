@@ -2020,9 +2020,13 @@ export async function transcodeWebSource(
 // titulo aberto, sem varrer o site inteiro ao adicionar a fonte.
 // ---------------------------------------------------------------------------
 
+const TITLE_STOPWORDS = new Set([
+  'de', 'da', 'do', 'das', 'dos', 'e', 'the', 'of', 'and', 'o', 'a', 'os',
+  'as', 'um', 'uma', 'para', 'com', 'em', 'no', 'na', 'nos', 'nas', 'ao', 'aos',
+]);
 function normalizedWords(text: string): string[] {
   return text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
-    .split(/[^a-z0-9]+/).filter((word) => word.length > 1 && !['de', 'da', 'do', 'das', 'dos', 'e', 'the', 'of'].includes(word));
+    .split(/[^a-z0-9]+/).filter((word) => word.length > 1 && !TITLE_STOPWORDS.has(word));
 }
 
 export async function findInWebSource(rawUrl: string, terms: string[], mediaToken = '', suppliedIndex: DriveIndexEntry[] = []): Promise<VideoItem[]> {
@@ -2033,17 +2037,44 @@ export async function findInWebSource(rawUrl: string, terms: string[], mediaToke
   const termWords = allTerms.map(normalizedWords).filter((words) => words.length);
   if (!termWords.length) return [];
   const overlap = (text: string) => {
-    const words = new Set(normalizedWords(decodeURIComponent(text).replace(/[-_]+/g, ' ')));
+    let decoded = text;
+    try { decoded = decodeURIComponent(text); } catch { /* texto cru mesmo */ }
+    const words = new Set(normalizedWords(decoded.replace(/[-_]+/g, ' ')));
     return Math.max(...termWords.map((wanted) => wanted.filter((word) => words.has(word)).length / wanted.length), 0);
+  };
+  // Associação firme, varredura livre: a página continua sendo lida sem
+  // restrição nenhuma, mas mídia só entra na obra quando o título dela
+  // (PT, EN ou original) casa inteiro no título/contexto/link. Antes
+  // bastava 1 palavra igual e entrava um monte de coisa aleatória.
+  const strongMatch = (text: string) => {
+    let decoded = text;
+    try { decoded = decodeURIComponent(text); } catch { /* texto cru mesmo */ }
+    const words = new Set(normalizedWords(decoded.replace(/[-_]+/g, ' ')));
+    return termWords.some((wanted) => {
+      const matched = wanted.filter((word) => words.has(word)).length;
+      return matched === wanted.length
+        || (wanted.length >= 4 && matched >= wanted.length - 1);
+    });
+  };
+  const genericCandidate = (title: string) => {
+    const words = normalizedWords(title || '');
+    return words.length <= 2
+      || words.every((word) => ['episodio', 'episode', 'temporada', 'season', 'parte', 'part', 'capitulo', 'dublado', 'legendado', 'assistir', 'online', 'completo', 'video', 'filme', 'serie'].includes(word) || /^\d+$/.test(word));
   };
 
   const found = new Map<string, FoundVideo>();
   let order = 0;
   const addMatching = (candidates: VideoCandidate[], page: PageResult) => {
-    const pageScore = Math.max(overlap(page.finalUrl), overlap(page.meta.title));
+    // Página da obra (não página de busca, cujo título repete a procura)
+    // identifica os candidatos genéricos dela, tipo "Episódio 3".
+    const isSearchPage = /[?&](s|q|search|busca|pesquisa)=|wp-json/i.test(page.finalUrl);
+    const pageMatches = !isSearchPage
+      && (strongMatch(page.finalUrl) || strongMatch(page.meta.title));
     for (const candidate of candidates) {
-      const score = Math.max(pageScore, overlap(candidate.title), overlap(candidate.context || ''), overlap(candidate.url));
-      if (score <= 0) continue;
+      const ownMatch = strongMatch(candidate.title)
+        || strongMatch(candidate.context || '')
+        || strongMatch(candidate.url);
+      if (!ownMatch && !(pageMatches && genericCandidate(candidate.title))) continue;
       const url = new URL(candidate.url);
       const key = canonicalUrlKey(url);
       if (found.has(key)) continue;
@@ -2102,7 +2133,7 @@ export async function findInWebSource(rawUrl: string, terms: string[], mediaToke
       try {
         const url = parsePublicUrl(raw);
         if (isVideoUrl(url)) {
-          if (overlap(url.toString()) > 0) {
+          if (strongMatch(url.toString())) {
             const key = canonicalUrlKey(url);
             collectWebCandidates(rawUrl, [{ url: url.toString(), title: '', posterUrl: '', pageUrl: rootUrl, kind: 'link' }]);
             if (!found.has(key)) found.set(key, { url: url.toString(), title: prettifyFileName(url), posterUrl: '', order: order++ });
@@ -2157,7 +2188,9 @@ export async function findInWebSource(rawUrl: string, terms: string[], mediaToke
   const { host: sourceHost, sourceId: webSourceId } = sourceIdentity(finalRootUrl);
   const channelName = rootPage?.meta.siteName || driveIndexState(finalRootUrl).rootTitle || sourceHost;
   const snapshotMatched = driveMaterializedSnapshot(finalRootUrl).items.filter((item) =>
-    Math.max(overlap(item.title), overlap(item.rawTitle || ''), overlap(item.seriesTitle || ''), overlap(item.description || ''), overlap(item.folderName || '')) > 0);
+    strongMatch(item.title) || strongMatch(item.rawTitle || '')
+    || strongMatch(item.seriesTitle || '') || strongMatch(item.description || '')
+    || strongMatch(item.folderName || ''));
   const webItems = [...new Map([
     ...snapshotMatched,
     ...[...found.values()].sort((a, b) => a.order - b.order)
@@ -2166,12 +2199,17 @@ export async function findInWebSource(rawUrl: string, terms: string[], mediaToke
   if (!mediaToken) return webItems;
   // Espera curta pelo índice de fundo só se ainda não casou nada.
   let index = driveIndexSnapshot(rawUrl).entries;
-  const entryScore = (e: DriveIndexEntry) => Math.max(overlap(e.title), overlap(e.context), overlap(e.pageUrl));
-  if (!index.some((e) => entryScore(e) > 0)) {
+  const entryScore = (e: DriveIndexEntry) => Math.max(overlap(e.title), overlap(e.context));
+  // Link do Drive só entra quando o título antes dele/contexto casa
+  // inteiro com a obra. Página que lista muita coisa não arrasta tudo.
+  const entryMatches = (e: DriveIndexEntry) => strongMatch(e.title)
+    || strongMatch(e.context)
+    || (genericCandidate(`${e.title} ${e.context}`) && strongMatch(e.pageUrl));
+  if (!index.some(entryMatches)) {
     index = await driveIndexWait(rawUrl, 8000);
   }
   const allEntries = [...new Map([...index, ...driveContexts].map((e) => [`${e.kind}:${e.id}`, e])).values()];
-  const matchedEntries = allEntries.filter((e) => entryScore(e) > 0)
+  const matchedEntries = allEntries.filter(entryMatches)
     .sort((a, b) => entryScore(b) - entryScore(a));
   if (!matchedEntries.length) return webItems;
   const host = new URL(finalRootUrl).hostname.toLowerCase().replace(/^www\./, '');
