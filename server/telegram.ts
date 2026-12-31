@@ -1285,9 +1285,9 @@ const CHUNK_TIMEOUT_MS = 30000;
 // Janela grande por requisicao: antes 1 MB forcava dezenas de idas e
 // voltas (cada uma reabria o download no Telegram) e o video travava
 // carregando mesmo sendo curto.
-const PART_BYTES = 512 * 1024; // maximo do upload.getFile
-const PARALLEL_PARTS = 8; // partes baixadas ao mesmo tempo, escritas em ordem
-const HEAD_CACHE_PARTS = 4; // inicio do video (2 MB) guardado em memoria
+const PART_BYTES = 256 * 1024; // primeiro trecho chega antes (maximo do upload.getFile e 512 KB)
+const PARALLEL_PARTS = 4; // partes baixadas ao mesmo tempo, escritas em ordem
+const HEAD_CACHE_PARTS = 8; // inicio do video (2 MB) guardado em memoria
 const HEAD_CACHE_MAX_VIDEOS = 24;
 const headPartCache = new Map<string, Map<number, Buffer>>();
 
@@ -1353,11 +1353,14 @@ export async function streamTelegramVideo(
           end = totalSize - 1;
         } else {
           start = match[1] ? Number.parseInt(match[1], 10) : 0;
-          // Range exato do player (Safari pede os trechos dele); sem
-          // teto de janela truncando o arquivo no meio.
           end = match[2]
             ? Math.min(Number.parseInt(match[2], 10), totalSize - 1)
             : totalSize - 1;
+          // Janela de 32 MB por resposta (como era quando reproduzia):
+          // range aberto ate o fim do filme virava uma resposta gigante
+          // pelo proxy e o Safari nao comecava. Ele pede a proxima
+          // janela sozinho pelo Content-Range.
+          end = Math.min(end, start + 32 * 1024 * 1024 - 1);
         }
         if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= totalSize) {
           res.status(416).setHeader('Content-Range', `bytes */${totalSize}`).end();
