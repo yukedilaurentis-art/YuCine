@@ -342,8 +342,8 @@ const manyYoutube = Array.from({ length: 70 }, (_, i) => ({
 }
 console.log('inicio-fontes-oficiais: ok');
 
-// Navegador interno: Pluto dentro com vídeo e sem Abrir site;
-// Mercado Play com bloqueio real mostra Abrir site sem iframe branco.
+// Navegador interno: Pluto direto dentro; Mercado Play bloqueado
+// abre pelo proxy (carregando, sem iframe branco nem tela de erro).
 {
   const pluto = OFFICIAL_FREE_SITE_SOURCES.find((source) => source.title === 'Pluto TV');
   const plutoHtml = renderToStaticMarkup(React.createElement(OfficialSiteScreen, {
@@ -351,7 +351,9 @@ console.log('inicio-fontes-oficiais: ok');
     mode: pluto.mode, onBack: () => {},
   }));
   assert.ok(plutoHtml.includes('<iframe'), 'Pluto no navegador interno');
-  assert.equal(plutoHtml.includes('Abrir site'), false, 'sem Abrir site quando abre dentro');
+  assert.ok(plutoHtml.includes('aria-label="Abrir site"'), 'Abrir site só botão no cabeçalho');
+  assert.ok(plutoHtml.includes('data-yc-browser-header-toggle'), 'botão lateral oculta/mostra');
+  assert.ok(plutoHtml.includes('var(--yc-safe-top)'), 'conteúdo abaixo da barra de notificação');
   assert.ok(plutoHtml.includes('encrypted-media'), 'vídeo/DRM liberado no iframe');
   assert.ok(plutoHtml.includes('storage-access'), 'sessão/cookies do site liberados');
   assert.ok(plutoHtml.includes('data-yc-browser-gesture="right"'), 'gesto lateral traz o cabeçalho');
@@ -363,8 +365,8 @@ console.log('inicio-fontes-oficiais: ok');
     title: mercado.title, url: mercado.url, subtitle: mercado.subtitle,
     mode: mercado.mode, onBack: () => {},
   }));
-  assert.equal(mercadoHtml.includes('<iframe'), false, 'Mercado Play sem iframe branco');
-  assert.ok(mercadoHtml.includes('Abrir site'), 'Abrir site só no bloqueio real');
+  assert.equal(mercadoHtml.includes('não deixa abrir'), false, 'Mercado Play sem mensagem de bloqueio');
+  assert.ok(mercadoHtml.includes('data-yc-browser-header-toggle'), 'botão lateral no Mercado Play');
   assert.equal(/Conectar conta|Site oficial|Abrir fora|login só/.test(mercadoHtml), false);
   assert.ok(mercadoHtml.includes('aria-label="Voltar"'));
 }

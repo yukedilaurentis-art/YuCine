@@ -238,7 +238,7 @@ const json = (data) => new Response(JSON.stringify(data), {
   const profile = readUi('ProfileScreen.tsx');
   const css = readFileSync(new URL('../src/index.css', import.meta.url), 'utf8');
 
-  for (const label of ['Favoritas', 'Adicionar fonte', 'Importar arquivo', 'Arquivo por link', 'Fonte interna', 'Fonte de fora', 'Seus canais', 'Fontes grátis', 'Ver todas', 'Abrir site']) {
+  for (const label of ['Favoritas', 'Adicionar fonte', 'Importar arquivo', 'Arquivo por link', 'Fonte interna', 'Fonte de fora', 'Seus canais', 'Fontes grátis', 'Ver todas']) {
     assert.ok(sources.includes(label), `Fontes sem "${label}"`);
   }
   assert.ok(sources.includes('grid grid-cols-4'), 'favoritas/adicionar em 4 por linha');
@@ -247,7 +247,10 @@ const json = (data) => new Response(JSON.stringify(data), {
   assert.equal(/Conectar conta|Site oficial|Abrir fora/i.test(official), false);
   assert.ok(official.includes('yc-internal-browser-open'), 'navegador esconde a nav do app');
   assert.ok(css.includes('body.yc-internal-browser-open .yc-bottom-nav'), 'CSS esconde a nav no navegador');
-  assert.ok(official.includes('Abrir site'), 'botão Abrir site no navegador');
+  assert.ok(official.includes('aria-label="Abrir site"'), 'Abrir site só botão no cabeçalho');
+  assert.equal(sources.includes('Abrir site'), false, 'lista de fontes sem Abrir site');
+  assert.equal(official.includes('não deixa abrir'), false, 'sem mensagem de bloqueio');
+  assert.ok(official.includes('data-yc-browser-header-toggle'), 'botão lateral do cabeçalho');
   assert.ok(official.includes('headerVisible'), 'cabeçalho mínimo que some e volta');
   assert.ok(official.includes('allow="autoplay; fullscreen; encrypted-media; picture-in-picture'), 'vídeo dentro do site');
   assert.equal(webSource.includes('onOpenSite({'), false, 'fonte interna sem saída para navegador');

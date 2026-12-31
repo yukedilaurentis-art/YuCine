@@ -65,8 +65,8 @@ console.log('cabecalho-logo: ok (Buscar = md, ícone 30px, nome 21px, todas as t
 }
 
 // Navegador interno: gesto para baixo volta, para cima esconde,
-// play/toque no site esconde, sessão não remonta e Abrir site só
-// com bloqueio real confirmado.
+// play/toque no site esconde, botão lateral oculta/mostra, site
+// bloqueado abre pelo proxy sem tela de erro e Abrir site é só botão.
 {
   const browser = readComponent('OfficialSourceScreen.tsx');
   for (const token of [
@@ -80,8 +80,10 @@ console.log('cabecalho-logo: ok (Buscar = md, ícone 30px, nome 21px, todas as t
     'encrypted-media',
     'knownIframeHosts',
     'fetchSiteFrameProbe',
-    'frameBlocked',
-    'key={url}',
+    'fetchBrowserProxyUrl',
+    'data-yc-browser-header-toggle',
+    'key={`${engine}:${url}`}',
+    'calc(var(--yc-safe-top) + 65px)',
     'calc(var(--yc-safe-top) + 10px)',
     'h-11 w-11',
   ]) assert.ok(browser.includes(token), `navegador interno sem ${token}`);
@@ -93,4 +95,4 @@ console.log('cabecalho-logo: ok (Buscar = md, ícone 30px, nome 21px, todas as t
   const server = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
   assert.ok(server.includes("app.post('/api/sources/probe-site'"), 'probe de bloqueio real no servidor');
 }
-console.log('navegador-interno: ok (gestos, vídeo, sessão, safe-area, Abrir site só com bloqueio)');
+console.log('navegador-interno: ok (gestos, botão lateral, vídeo, proxy, safe-area)');
