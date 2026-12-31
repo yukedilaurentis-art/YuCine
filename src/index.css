@@ -11,13 +11,13 @@
      nada muda. A classe vem do main.tsx (iOS antigo) e a media query
      cobre o resto. */
   html.yc-standalone {
-    --yc-safe-top: calc(env(safe-area-inset-top, 0px) + 12px);
-    --yc-player-top: calc(env(safe-area-inset-top, 0px) + 8px);
+    --yc-safe-top: calc(env(safe-area-inset-top, 0px) + 18px);
+    --yc-player-top: calc(env(safe-area-inset-top, 0px) + 14px);
   }
   @media (display-mode: standalone), (display-mode: fullscreen), (display-mode: minimal-ui) {
     :root {
-      --yc-safe-top: calc(env(safe-area-inset-top, 0px) + 12px);
-      --yc-player-top: calc(env(safe-area-inset-top, 0px) + 8px);
+      --yc-safe-top: calc(env(safe-area-inset-top, 0px) + 18px);
+      --yc-player-top: calc(env(safe-area-inset-top, 0px) + 14px);
     }
   }
   :root,

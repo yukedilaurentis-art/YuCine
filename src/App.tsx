@@ -450,9 +450,9 @@ function YuCineApp() {
   // botão para abrir de novo se o navegador segurar a nova aba.
   // Iframe permitido abre a tela do site oficial dentro do YuCine.
   const openOfficialSite = (target: OfficialSiteTarget) => {
-    // Fonte de fora sempre tenta primeiro o navegador interno; se o
-    // site bloquear frame, a própria tela oferece Abrir site.
-    setOfficialSite({ ...target, mode: 'iframe' });
+    // Preserva o modo testado: iframe abre no navegador interno;
+    // external é bloqueio real de frame e só aí aparece Abrir site.
+    setOfficialSite(target);
   };
   const playerFullscreenRef = useRef(false);
   const officialSourceRef = useRef<OfficialSourceId | null>(null);
