@@ -54,7 +54,8 @@ import {
   submitTelegramSignIn,
   withFreshMediaToken,
 } from './lib/api';
-import { MIN_VIDEO_DURATION_SEC, applyAutoArt, canonicalSeriesKey, canonicalSeriesTitle, enrichEpisodeItem, episodeOverrideId, getSeriesOverride, groupDuplicateVideos, groupSeriesVideos, isKnownTooShortDuration, longEnoughVideo, normalizeMediaKey, parseManualEpisodeTitle, seriesBaseKey, seriesBaseTitle, setSeriesOverrides, withoutTooShortVideos } from './lib/dedupe';
+import { MIN_VIDEO_DURATION_SEC, applyAutoArt, canonicalSeriesKey, canonicalSeriesTitle, enrichEpisodeItem, episodeOverrideId, getSeriesOverride, groupDuplicateVideos, groupSeriesVideos, isDisplayableSourceItem, isKnownTooShortDuration, longEnoughVideo, normalizeMediaKey, parseManualEpisodeTitle, seriesBaseKey, seriesBaseTitle, setSeriesOverrides, withoutTooShortVideos } from './lib/dedupe';
+import { isPlaybackActive, waitForPlaybackIdle } from './lib/playbackActivity';
 import {
   DEFAULT_PREFERENCES,
   addFavoriteToCloud,
@@ -257,6 +258,8 @@ const INITIAL_SNAPSHOT = typeof window !== 'undefined' ? readHomeSnapshot() : nu
 const INITIAL_HINT = typeof window !== 'undefined' ? readSessionHint() : null;
 const longEnough = longEnoughVideo;
 function stableMergeVideos(prev: VideoItem[], next: VideoItem[]): VideoItem[] {
+  prev = prev.filter(isDisplayableSourceItem);
+  next = next.filter(isDisplayableSourceItem);
   // Novo primeiro: cache/snapshot nunca enterra midia recem-chegada.
   if (!next.length) return prev;
   const prevByKey = new Map(prev.map((v) => [v.videoKey, v]));
@@ -306,8 +309,8 @@ function YuCineApp() {
   const [publicSources, setPublicSources] = useState<ChannelItem[]>(INITIAL_SNAPSHOT?.publicSources || []);
 
   // Catalog & Search
-  const [homePublicVideos, setHomePublicVideos] = useState<VideoItem[]>(INITIAL_SNAPSHOT?.homePublicVideos || []);
-  const [homeTgVideos, setHomeTgVideos] = useState<VideoItem[]>(INITIAL_SNAPSHOT?.homeTgVideos || []);
+  const [homePublicVideos, setHomePublicVideos] = useState<VideoItem[]>((INITIAL_SNAPSHOT?.homePublicVideos || []).filter(isDisplayableSourceItem));
+  const [homeTgVideos, setHomeTgVideos] = useState<VideoItem[]>((INITIAL_SNAPSHOT?.homeTgVideos || []).filter(isDisplayableSourceItem));
   const [catalogLoading] = useState(false);
   const [telegramLoading, setTelegramLoading] = useState(false);
   const [sourcesRefreshing, setSourcesRefreshing] = useState(false);
@@ -324,12 +327,13 @@ function YuCineApp() {
   const [searchQuery, setSearchQuery] = useState('');
   const searchSeqRef = useRef(0);
   const searchAbortRef = useRef<AbortController | null>(null);
+  const catalogFindAbortRef = useRef<AbortController | null>(null);
   const [searchResults, setSearchResults] = useState<VideoItem[]>([]);
   const [searchLoading, setSearchLoading] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
 
   // User library (cloud-synced in Firestore)
-  const [favorites, setFavorites] = useState<VideoItem[]>(INITIAL_SNAPSHOT?.favorites || []);
+  const [favorites, setFavorites] = useState<VideoItem[]>((INITIAL_SNAPSHOT?.favorites || []).filter(isDisplayableSourceItem));
   const [lists, setLists] = useState<UserWatchList[]>([]);
   const [ratings, setRatings] = useState<Record<string, UserRatingRecord>>({});
   const [history, setHistory] = useState<WatchProgress[]>(INITIAL_SNAPSHOT?.history || []);
@@ -408,7 +412,7 @@ function YuCineApp() {
   useEffect(() => {
     if (!tgChannels.length && !homeTgVideos.length) return;
     const t = window.setTimeout(() => {
-      try { localStorage.setItem(HOME_SNAPSHOT_KEY, JSON.stringify({ uid: user?.uid || INITIAL_HINT?.uid, name: profileDisplayName, username: profileUsername, photo: profilePhotoUrl, tgChannels, homeTgVideos: homeTgVideos.slice(0, 400).map((v) => ({ ...v, description: undefined, alternatives: undefined })), publicSources, homePublicVideos: homePublicVideos.slice(0, 40), favorites: favorites.slice(0, 40), history: history.slice(0, 40) })); } catch { /* quota */ }
+      try { localStorage.setItem(HOME_SNAPSHOT_KEY, JSON.stringify({ uid: user?.uid || INITIAL_HINT?.uid, name: profileDisplayName, username: profileUsername, photo: profilePhotoUrl, tgChannels, homeTgVideos: homeTgVideos.filter(isDisplayableSourceItem).slice(0, 400).map((v) => ({ ...v, description: undefined, alternatives: undefined })), publicSources, homePublicVideos: homePublicVideos.filter(isDisplayableSourceItem).slice(0, 40), favorites: favorites.filter(isDisplayableSourceItem).slice(0, 40), history: history.slice(0, 40) })); } catch { /* quota */ }
     }, 900);
     return () => window.clearTimeout(t);
   }, [user?.uid, tgChannels, homeTgVideos, publicSources, homePublicVideos, favorites, history, profileDisplayName, profileUsername, profilePhotoUrl]);
@@ -656,7 +660,7 @@ function YuCineApp() {
   [hiddenIds, telegramSources]);
 
   const webSourceItems = useMemo(
-    () => (prefs.webSources || []).flatMap((source) => source.items),
+    () => (prefs.webSources || []).flatMap((source) => source.items).filter(isDisplayableSourceItem),
     [prefs.webSources]
   );
   const selectedWebSource = useMemo(
@@ -882,7 +886,8 @@ function YuCineApp() {
             episodeNumber: h.episodeNumber,
           } satisfies VideoItem),
         };
-      });
+      })
+      .filter((entry) => isDisplayableSourceItem(entry.video));
   }, [history, hiddenIds, tgChannels, telegramSources, autoArtNonce]);
 
   // Resultado da busca é só catálogo, sem fonte dentro do card. A fonte
@@ -902,6 +907,7 @@ function YuCineApp() {
   const [driveIndexingIds, setDriveIndexingIds] = useState<Set<string>>(new Set());
 
   const refreshWebSources = useCallback(async (force = false): Promise<boolean> => {
+    await waitForPlaybackIdle();
     const sources = webSourcesRef.current;
     if (!sources.length) return true;
     if (!auth.currentUser) await loginAsGuest().catch(() => undefined);
@@ -920,12 +926,13 @@ function YuCineApp() {
         const driveIndex = [...new Map([...(source.driveIndex || []), ...(fresh.driveIndex || [])].map((e) => [`${e.kind}:${e.id}`, e])).values()];
         return { ...source, title: fresh.title || source.title, items, driveIndex, driveLinkCount: driveIndex.length, linkCount: Math.max(source.linkCount || 0, fresh.linkCount || 0, driveIndex.length + items.filter((item) => item.source === 'website').length), driveIndexComplete: Boolean(source.driveIndexComplete || fresh.driveIndexComplete), driveIndexUpdatedAt: Date.now(), updatedAt: Date.now() };
       });
-      webSourcesRef.current = next; saveWebSourcesLocal(next);
+      next = normalizeWebSources(next); webSourcesRef.current = next; saveWebSourcesLocal(next);
       setPrefs((prev) => ({ ...prev, webSources: next }));
       // Drive: indice progressivo em segundo plano, sem travar.
       let previousSignature = '';
       let firstIndexCall = true;
       for (;;) {
+        await waitForPlaybackIdle();
         const indexes = await indexWebSources(
           webSourcesRef.current.map((x) => ({ url: x.url, driveIndex: x.driveIndex || [] })),
           8000,
@@ -943,7 +950,7 @@ function YuCineApp() {
           const items = [...new Map([...source.items, ...(upd.items || [])].map((item: VideoItem) => [item.videoKey, item])).values()];
           return { ...source, items, driveIndex, driveLinkCount: driveIndex.length, linkCount: Math.max(source.linkCount || 0, upd.linkCount || 0, driveIndex.length + items.filter((item) => item.source === 'website').length), driveIndexComplete: Boolean(upd.complete && upd.materializedComplete), driveIndexUpdatedAt: Date.now(), updatedAt: Date.now() };
         });
-        webSourcesRef.current = next; saveWebSourcesLocal(next);
+        next = normalizeWebSources(next); webSourcesRef.current = next; saveWebSourcesLocal(next);
         setPrefs((prev) => ({ ...prev, webSources: next }));
         const signature = indexes.map((e) => `${e.entries?.length || 0}:${e.items?.length || 0}:${e.linkCount || 0}:${e.hasVideos}:${e.indexing}:${e.complete}:${e.materializedComplete}`).join('|');
         if (indexes.every((e) => e.complete && e.materializedComplete)) break;
@@ -964,6 +971,12 @@ function YuCineApp() {
 
   const refreshAllSources = useCallback((force = false): Promise<boolean> => {
     if (sourcesRefreshInFlightRef.current) return sourcesRefreshInFlightRef.current;
+    if (isPlaybackActive()) {
+      const deferred = waitForPlaybackIdle().then(() => refreshAllSources(force));
+      sourcesRefreshInFlightRef.current = deferred;
+      void deferred.finally(() => { if (sourcesRefreshInFlightRef.current === deferred) sourcesRefreshInFlightRef.current = null; });
+      return deferred;
+    }
     const now = Date.now();
     if (!force && now - lastSourcesRefreshRef.current < 60_000) return Promise.resolve(true);
     lastSourcesRefreshRef.current = now;
@@ -1223,16 +1236,22 @@ function YuCineApp() {
       applyFetched();
     };
     try {
+      // Primeiro o play: completar temporadas espera o detalhe assentar
+      // e pausa enquanto qualquer episódio/filme estiver tocando.
+      await new Promise((r) => setTimeout(r, 3500));
+      await waitForPlaybackIdle();
       const searchTitle = video.posterSearchTitle || video.title;
       await Promise.all(channelIds.map(async (channelId) => {
         // Pesquisa pelo nome e paginas do canal ao mesmo tempo.
-        const searching = searchTitle
-          ? searchTelegramApi(searchTitle, channelId).then(addFetched).catch(() => undefined)
-          : Promise.resolve();
+        const searching = (async () => {
+          await waitForPlaybackIdle();
+          if (searchTitle) await searchTelegramApi(searchTitle, channelId, undefined, false, true).then(addFetched).catch(() => undefined);
+        })();
         const paging = (async () => {
           let offsetId = 0;
           for (let page = 0; page < 12 && !complete; page++) {
-            const res = await fetchTelegramChannelVideos(channelId, offsetId, 200, true)
+            await waitForPlaybackIdle();
+            const res = await fetchTelegramChannelVideos(channelId, offsetId, 200, true, false, false, true)
               .catch(() => ({ items: [] as VideoItem[], nextOffsetId: 0 }));
             if (!res.items.length) break;
             addFetched(res.items);
@@ -1254,6 +1273,9 @@ function YuCineApp() {
       // Continuar assistindo/histórico passam posição: toca direto.
       const effectiveIntent = intent === 'open' && typeof startAt === 'number' ? 'watch' : intent;
       const playDirect = async (rawTarget: VideoItem, queueArg?: VideoItem[], startAtArg?: number, expandArg = true) => {
+        // Tocar cancela a procura de fonte do detalhe: stream primeiro.
+        catalogFindAbortRef.current?.abort();
+        catalogFindAbortRef.current = null;
         const sortedEpisodes = withoutTooShortVideos(rawTarget.episodes || [])
           .sort((a, b) => (a.seasonNumber || 1) - (b.seasonNumber || 1) || (a.episodeNumber || 0) - (b.episodeNumber || 0));
         const target = sortedEpisodes.length ? sortedEpisodes[0] : withoutTooShortVideos([rawTarget])[0];
@@ -1350,6 +1372,9 @@ function YuCineApp() {
         const webSources = webSourcesRef.current;
         const canTelegram = telegramStatus.connected && user && !user.isAnonymous;
         if (canTelegram || webSources.length) {
+          catalogFindAbortRef.current?.abort();
+          const findController = new AbortController();
+          catalogFindAbortRef.current = findController;
           setCatalogSearchingSource(true);
           try {
             const baseTerms = catalogSearchTerms(linked, overrides);
@@ -1363,15 +1388,15 @@ function YuCineApp() {
             const [searched, channelItems, webResult] = await Promise.all([
               canTelegram
                 ? Promise.all(terms.map((term) =>
-                  searchTelegramApi(term, undefined, telegramSourcesRef.current).catch(() => [] as VideoItem[])))
+                  searchTelegramApi(term, undefined, telegramSourcesRef.current, false, true).catch(() => [] as VideoItem[])))
                 : Promise.resolve([] as VideoItem[][]),
               canTelegram
                 ? Promise.all(overrideChannels.map(async (entry) => {
                   const [byName, page] = await Promise.all([
                     entry.title
-                      ? searchTelegramApi(entry.title, entry.channelId, telegramSourcesRef.current).catch(() => [] as VideoItem[])
+                      ? searchTelegramApi(entry.title, entry.channelId, telegramSourcesRef.current, false, true).catch(() => [] as VideoItem[])
                       : Promise.resolve([] as VideoItem[]),
-                    fetchTelegramChannelVideos(entry.channelId, 0, 200, true)
+                    fetchTelegramChannelVideos(entry.channelId, 0, 200, true, false, false, true)
                       .then((res) => res.items)
                       .catch(() => [] as VideoItem[]),
                   ]);
@@ -1382,7 +1407,7 @@ function YuCineApp() {
                 if (!webSources.length) return { items: [] as VideoItem[], driveIndexes: [] };
                 if (!auth.currentUser) await loginAsGuest().catch(() => undefined);
                 if (!auth.currentUser) return { items: [] as VideoItem[], driveIndexes: [] };
-                return findWebSourceItems(webSources.map((source) => ({ url: source.url, driveIndex: source.driveIndex || [] })), terms);
+                return findWebSourceItems(webSources.map((source) => ({ url: source.url, driveIndex: source.driveIndex || [] })), terms, findController.signal);
               })(),
             ]);
             const webFound = webResult.items;
@@ -1407,11 +1432,12 @@ function YuCineApp() {
                   driveIndexUpdatedAt: Date.now(), updatedAt: Date.now(),
                 };
               });
-              webSourcesRef.current = nextSources;
-              saveWebSourcesLocal(nextSources);
-              setPrefs((prev) => ({ ...prev, webSources: nextSources }));
+              const cleanNextSources = normalizeWebSources(nextSources);
+              webSourcesRef.current = cleanNextSources;
+              saveWebSourcesLocal(cleanNextSources);
+              setPrefs((prev) => ({ ...prev, webSources: cleanNextSources }));
               if (user && !user.isAnonymous) {
-                void saveUserPreferences(user.uid, { webSources: nextSources }).catch(() => undefined);
+                void saveUserPreferences(user.uid, { webSources: cleanNextSources }).catch(() => undefined);
               }
             }
             const found = groupDuplicateVideos(
