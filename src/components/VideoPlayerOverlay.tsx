@@ -96,6 +96,8 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   onEditEpisode,
 }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const youtubeFrameRef = useRef<HTMLIFrameElement>(null);
+  const [youtubeError, setYoutubeError] = useState(false);
   const playerBoxRef = useRef<HTMLDivElement>(null);
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -231,6 +233,23 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     return `${upgraded}${sep}start=${Math.floor(transcodeOffsetSec)}`;
   }, [rawBaseSrc, useTranscodeMode, transcodeOffsetSec]);
   const displayTitle = episodeDisplayTitle(video);
+  // YouTube: só o embed oficial dentro da mesma área do player.
+  // Nada de baixar/extrair stream; o YuCine não hospeda o vídeo.
+  const youtubeVideoId = video.youtubeVideoId
+    || resolvedSrc.match(/youtube-nocookie\.com\/embed\/([A-Za-z0-9_-]{11})/)?.[1]
+    || '';
+  const isYouTube = video.source === 'youtube' && /^[A-Za-z0-9_-]{11}$/.test(youtubeVideoId);
+  const youtubeEmbedSrc = isYouTube
+    ? `https://www.youtube-nocookie.com/embed/${youtubeVideoId}?autoplay=1&playsinline=1&rel=0&enablejsapi=1&controls=0&hl=pt-BR${startAt > 2 ? `&start=${Math.floor(startAt)}` : ''}${typeof window !== 'undefined' ? `&origin=${encodeURIComponent(window.location.origin)}` : ''}`
+    : '';
+  const youtubeCommand = (func: string, args: unknown[] = []) => {
+    try {
+      youtubeFrameRef.current?.contentWindow?.postMessage(
+        JSON.stringify({ event: 'command', func, args }),
+        'https://www.youtube-nocookie.com',
+      );
+    } catch { /* player oficial decide */ }
+  };
   const isHlsSrc = Boolean(
     video.mimeType?.includes('mpegurl') || activeSrc.startsWith('/api/trailer/') ||
     (() => { try { return decodeURIComponent(activeSrc).toLowerCase().includes('.m3u8'); } catch { return activeSrc.toLowerCase().includes('.m3u8'); } })()
@@ -287,6 +306,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
 
   useEffect(() => {
     appliedStartRef.current = false;
+    setYoutubeError(false);
     setLoadingMedia(true);
     setSelectedQualityUrl('');
     setSrcOverride('');
@@ -346,6 +366,18 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   // falha passageira nao podem cair direto na tela de erro. Renova o token,
   // espera o servidor voltar, tenta transcode e so depois fonte alternativa.
   const scheduleRecovery = (immediate = false) => {
+    if (isYouTube) {
+      const nextAlternative = otherSources.find((alt) => !triedAlternativeKeysRef.current.has(alt.videoKey));
+      if (nextAlternative) {
+        triedAlternativeKeysRef.current.add(nextAlternative.videoKey);
+        recoverySwitchRef.current = true;
+        onSwitchSource(nextAlternative, playbackPosition());
+      } else {
+        setLoadingMedia(false);
+        setYoutubeError(true);
+      }
+      return;
+    }
     if (recoveryInFlightRef.current || recoveryTimerRef.current) return;
     const attempt = recoveryAttemptsRef.current;
     const pos = playbackPosition();
@@ -426,7 +458,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   // automatica (token novo -> transcode -> direto), sem esperar e sem
   // mostrar erro de primeira. Pausa do usuario nao entra.
   useEffect(() => {
-    if (!activeSrc) return;
+    if (!activeSrc || isYouTube) return;
     stallRef.current = { at: Date.now(), pos: currentTime };
     const timer = window.setInterval(() => {
       const el = videoRef.current;
@@ -465,7 +497,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   // Garante o play ao montar/trocar a fonte (autoplay sozinho falha
   // no iPhone quando o gesto se perde na busca do token).
   useEffect(() => {
-    if (!activeSrc || needsHlsJs) return;
+    if (!activeSrc || needsHlsJs || isYouTube) return;
     cancelPrefetchVideoStart(activeSrc);
     const t = window.setTimeout(() => attemptPlay(), 60);
     return () => window.clearTimeout(t);
@@ -474,10 +506,10 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
 
   // Apply playback speed
   useEffect(() => {
-    if (videoRef.current) {
-      videoRef.current.playbackRate = speed;
-    }
-  }, [speed, activeSrc]);
+    if (isYouTube) youtubeCommand('setPlaybackRate', [speed]);
+    else if (videoRef.current) videoRef.current.playbackRate = speed;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [speed, activeSrc, isYouTube]);
 
   // Auto-hide controls while playing
   useEffect(() => {
@@ -498,8 +530,8 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
           ? [{ src: video.posterUrl, sizes: '512x512', type: 'image/jpeg' }]
           : [{ src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png' }],
       });
-      navigator.mediaSession.setActionHandler('play', () => void videoRef.current?.play());
-      navigator.mediaSession.setActionHandler('pause', () => videoRef.current?.pause());
+      navigator.mediaSession.setActionHandler('play', () => { if (isYouTube) youtubeCommand('playVideo'); else void videoRef.current?.play(); });
+      navigator.mediaSession.setActionHandler('pause', () => { if (isYouTube) youtubeCommand('pauseVideo'); else videoRef.current?.pause(); });
       navigator.mediaSession.setActionHandler('seekbackward', () => seekBy(-10));
       navigator.mediaSession.setActionHandler('seekforward', () => seekBy(10));
     } catch {
@@ -507,7 +539,84 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     }
   }, [displayTitle, video.channelName, video.posterUrl]);
 
+  useEffect(() => {
+    if (!isYouTube) return;
+    const onMessage = (event: MessageEvent) => {
+      if (!/^https:\/\/www\.youtube-nocookie\.com$/.test(event.origin)) return;
+      let data: Record<string, unknown> = {};
+      try { data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data; } catch { return; }
+      if (!data || typeof data !== 'object') return;
+      if (data.event === 'onReady') {
+        setLoadingMedia(false);
+        youtubeCommand('setPlaybackRate', [speed]);
+        if (!userPausedRef.current) youtubeCommand('playVideo');
+        return;
+      }
+      if (data.event === 'onError') {
+        scheduleRecovery(true);
+        return;
+      }
+      const info = (data.info && typeof data.info === 'object')
+        ? data.info as Record<string, unknown>
+        : {};
+      const state = Number(info.playerState ?? data.info);
+      const ct = Number(info.currentTime || 0);
+      const dur = Number(info.duration || 0) || duration || video.duration || 0;
+      if (ct > 0) {
+        setCurrentTime(ct);
+        recoveryPositionRef.current = ct;
+        const now = Date.now();
+        if (now - lastReportRef.current > 4000 && dur > 0) {
+          lastReportRef.current = now;
+          onProgress(ct, dur);
+        }
+      }
+      if (dur > 0) setDuration(dur);
+      if (state === 1) {
+        setPlaying(true);
+        setLoadingMedia(false);
+        onPlayStateChange(true, dur > 0 ? (ct / dur) * 100 : 0);
+      } else if (state === 2) {
+        setPlaying(false);
+        setLoadingMedia(false);
+        onPlayStateChange(false, dur > 0 ? (ct / dur) * 100 : 0);
+        if (ct > 2 && dur > 0) onProgress(ct, dur);
+      } else if (state === 3) {
+        setLoadingMedia(true);
+      } else if (state === 0) {
+        handleEnded();
+      }
+    };
+    window.addEventListener('message', onMessage);
+    const listen = window.setInterval(() => {
+      try {
+        youtubeFrameRef.current?.contentWindow?.postMessage(
+          JSON.stringify({ event: 'listening', id: youtubeVideoId, channel: 'widget' }),
+          'https://www.youtube-nocookie.com',
+        );
+      } catch { /* ignore */ }
+    }, 1000);
+    return () => {
+      window.removeEventListener('message', onMessage);
+      window.clearInterval(listen);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isYouTube, youtubeVideoId]);
+
   const togglePlay = () => {
+    if (isYouTube) {
+      if (playing) {
+        userPausedRef.current = true;
+        youtubeCommand('pauseVideo');
+        setPlaying(false);
+      } else {
+        userPausedRef.current = false;
+        youtubeCommand('playVideo');
+        setPlaying(true);
+      }
+      setControlsVisible(true);
+      return;
+    }
     const el = videoRef.current;
     if (!el) return;
     if (el.paused || mutedAutoplay) {
@@ -523,6 +632,14 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   };
 
   const seekBy = (delta: number) => {
+    if (isYouTube) {
+      const totalDur = duration || video.duration || 0;
+      const next = Math.max(0, totalDur > 0 ? Math.min(totalDur, currentTime + delta) : currentTime + delta);
+      youtubeCommand('seekTo', [next, true]);
+      setCurrentTime(next);
+      setControlsVisible(true);
+      return;
+    }
     const el = videoRef.current;
     if (!el) return;
     const totalDur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : duration || video.duration || 0;
@@ -539,6 +656,11 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   };
 
   const handleScrub = (val: number) => {
+    if (isYouTube) {
+      setCurrentTime(val);
+      youtubeCommand('seekTo', [val, true]);
+      return;
+    }
     const el = videoRef.current;
     if (!el) return;
     setCurrentTime(val);
@@ -558,13 +680,17 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   // Sem player antigo/nativo de forma alguma: o botão de PiP só
   // minimiza para o mini player do próprio YuCine, mesmo elemento.
   const handlePiP = () => {
-    const el = videoRef.current;
     userPausedRef.current = false;
-    attemptPlay(el);
+    if (isYouTube) youtubeCommand('playVideo');
+    else attemptPlay(videoRef.current);
     onMinimize();
   };
 
   const handleCast = () => {
+    if (isYouTube) {
+      window.open(video.youtubeUrl || `https://www.youtube.com/watch?v=${youtubeVideoId}`, '_blank', 'noopener,noreferrer');
+      return;
+    }
     const el = videoRef.current as (HTMLVideoElement & {
       webkitShowPlaybackTargetPicker?: () => void;
       remote?: { prompt?: () => Promise<void> };
@@ -581,7 +707,8 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     const box = playerBoxRef.current;
     try {
       userPausedRef.current = false;
-      attemptPlay(el);
+      if (isYouTube) youtubeCommand('playVideo');
+      else attemptPlay(el);
       if (document.fullscreenElement) {
         void document.exitFullscreen().catch(() => undefined);
       } else if (box?.requestFullscreen) {
@@ -622,7 +749,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
 
   // Adianta o comeco do proximo video da fila
   useEffect(() => {
-    if (related[0]) {
+    if (related[0] && related[0].source !== 'youtube') {
       const timer = window.setTimeout(() => prefetchVideoStart(related[0].streamUrl), 4000);
       return () => window.clearTimeout(timer);
     }
@@ -674,7 +801,26 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
           {loadingMedia && video.posterUrl && (
             <img src={video.posterUrl} alt="" referrerPolicy="no-referrer" className="absolute inset-0 h-full w-full object-cover" />
           )}
-          {activeSrc && (
+          {isYouTube ? (
+            <iframe
+              key={youtubeEmbedSrc}
+              ref={youtubeFrameRef}
+              src={youtubeEmbedSrc}
+              title="Reprodução pelo YouTube"
+              className="pointer-events-none relative h-full w-full bg-black"
+              allow="accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture; fullscreen"
+              allowFullScreen
+              referrerPolicy="strict-origin-when-cross-origin"
+              onLoad={() => {
+                try {
+                  youtubeFrameRef.current?.contentWindow?.postMessage(
+                    JSON.stringify({ event: 'listening', id: youtubeVideoId, channel: 'widget' }),
+                    'https://www.youtube-nocookie.com',
+                  );
+                } catch { /* ignore */ }
+              }}
+            />
+          ) : activeSrc && (
             <video
               key={activeSrc}
               ref={videoRef}
@@ -767,6 +913,20 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
             <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-black/35">
               <span className="h-10 w-10 animate-spin rounded-full border-[3px] border-white/25 border-t-white" />
               <span className="text-[13px] font-semibold text-white">Carregando…</span>
+            </div>
+          )}
+
+          {isYouTube && youtubeError && (
+            <div className="absolute inset-0 z-40 flex flex-col items-center justify-center gap-3 bg-black/80 px-6 text-center">
+              <p className="text-[14px] font-semibold text-white">Este vídeo não permite reprodução fora do YouTube</p>
+              <a
+                href={video.youtubeUrl || `https://www.youtube.com/watch?v=${youtubeVideoId}`}
+                target="_blank"
+                rel="noreferrer"
+                className="rounded-full bg-white px-4 py-2 text-[13px] font-semibold text-black"
+              >
+                Abrir no YouTube
+              </a>
             </div>
           )}
 

@@ -24,6 +24,7 @@ import {
   Trash2,
   User as UserIcon,
   X,
+  Youtube,
 } from 'lucide-react';
 import type {
   ChannelItem,
@@ -182,6 +183,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [usernameAvailable, setUsernameAvailable] = useState<boolean | null>(null);
   const [sourceUrl, setSourceUrl] = useState('');
   const [sourceBusy, setSourceBusy] = useState(false);
+  const [youtubeInput, setYoutubeInput] = useState('');
+  const [youtubeBusy, setYoutubeBusy] = useState(false);
+  const [youtubeMsg, setYoutubeMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [refreshingSourceId, setRefreshingSourceId] = useState('');
   const [sourceMsg, setSourceMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [pdfUrl, setPdfUrl] = useState('');
@@ -244,6 +248,27 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     } else {
       setSourceMsg({ ok: true, text: 'Fonte salva · procurando os vídeos sozinho' });
     }
+  };
+
+  const handleAddYouTube = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const input = youtubeInput.trim();
+    if (!input || !onAddWebSource || youtubeBusy) return;
+    // Link de vídeo/canal/playlist/busca vai direto; texto puro vira busca.
+    const url = /youtube\.com|youtu\.be/i.test(input)
+      ? input
+      : `https://www.youtube.com/results?search_query=${encodeURIComponent(input)}`;
+    setYoutubeBusy(true);
+    setYoutubeMsg(null);
+    const res = await onAddWebSource(url);
+    setYoutubeBusy(false);
+    setYoutubeInput('');
+    setYoutubeMsg({
+      ok: true,
+      text: res.ok
+        ? 'YouTube entrou como fonte · reprodução pelo YouTube, o YuCine não hospeda'
+        : 'Fonte salva · procurando os filmes completos sozinho',
+    });
   };
 
   const runPdfImport = async (input: { file?: File; url?: string }) => {
@@ -495,6 +520,42 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               </button>
             </form>
 
+            <form onSubmit={handleAddYouTube} className="rounded-[26px] yc-glass-panel p-4 space-y-3">
+              <div className="flex items-center gap-3">
+                <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl yc-icon-ring text-[var(--yc-text)]">
+                  <Youtube className="h-5 w-5" />
+                </span>
+                <div className="min-w-0">
+                  <p className="font-display text-[16px] font-semibold text-[var(--yc-text)]">YouTube</p>
+                  <p className="text-[12.5px] yc-muted">Só filmes e séries completos · reprodução pelo YouTube, o YuCine não hospeda</p>
+                </div>
+              </div>
+              <input
+                type="text"
+                inputMode="url"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                value={youtubeInput}
+                onChange={(e) => setYoutubeInput(e.target.value)}
+                placeholder="Link do vídeo, canal, playlist ou busca"
+                className="h-12 w-full rounded-2xl yc-surface px-4 text-[15px] text-[var(--yc-text)] placeholder:text-[var(--yc-text-muted)] focus:outline-none focus:border-violet-500"
+              />
+              {youtubeMsg && (
+                <p className={`text-[13.5px] ${youtubeMsg.ok ? 'text-emerald-400' : 'text-rose-400'}`} role="status">
+                  {youtubeMsg.text}
+                </p>
+              )}
+              <button
+                type="submit"
+                disabled={youtubeBusy || !youtubeInput.trim()}
+                className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-gradient-to-r from-blue-600 to-violet-600 text-[15px] font-semibold text-white disabled:opacity-60"
+              >
+                {youtubeBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Youtube className="h-4 w-4" />}
+                <span>{youtubeBusy ? 'Procurando filmes completos' : 'Adicionar YouTube'}</span>
+              </button>
+            </form>
+
             <div className="rounded-[26px] yc-glass-panel p-4 space-y-3">
               <div className="flex items-center gap-3">
                 <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl yc-icon-ring text-[var(--yc-text)]">
@@ -614,9 +675,11 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                         aria-label={`Abrir fonte ${source.title}`}
                       >
                         <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl yc-icon-ring text-[var(--yc-text)]">
-                          {source.sourceKind?.startsWith('pdf')
-                            ? <FileText className="h-5 w-5" />
-                            : <Globe className="h-5 w-5" />}
+                          {source.sourceKind === 'youtube'
+                            ? <Youtube className="h-5 w-5" />
+                            : source.sourceKind?.startsWith('pdf')
+                              ? <FileText className="h-5 w-5" />
+                              : <Globe className="h-5 w-5" />}
                         </span>
                         <span className="min-w-0 flex-1">
                           <span className="block truncate text-[15px] font-semibold text-[var(--yc-text)]">{source.title}</span>
@@ -627,7 +690,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                               <span className="font-semibold text-emerald-400">Procurando vídeos</span>
                             )}
                             {' · '}
-                            {linkCount} {linkCount === 1 ? 'link' : 'links'}
+                            {source.sourceKind === 'youtube'
+                              ? `${visibleItems.length} ${visibleItems.length === 1 ? 'vídeo' : 'vídeos'} · YouTube`
+                              : `${linkCount} ${linkCount === 1 ? 'link' : 'links'}`}
                             {indexing && hasVideos ? ' · procurando mais…' : ''}
                           </span>
                         </span>
