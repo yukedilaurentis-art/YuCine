@@ -10,7 +10,9 @@ import {
   extractInternalLinks,
   extractPlayerLinks,
   extractVideoCandidates,
+  isDocumentSourceUrl,
   isPrivateIp,
+  pdfPageResult,
   mergeDriveIndexEntries,
   parsePublicUrl,
   rewriteDashManifest,
@@ -19,6 +21,7 @@ import {
 } from '../server/webSource.ts';
 import { cleanPtOverview, franchiseSearchTerms, officialPtTitle, titleAliases } from '../shared/ptTitles.ts';
 import { parsePdf } from '../server/pdfSource.ts';
+import { extractDriveLinks } from '../server/drive.ts';
 import { isRealSourceWork, isWorkTitle } from '../shared/workFilter.ts';
 
 let passed = 0;
@@ -307,4 +310,28 @@ assert.equal(
   'Uma Noite de Crime', 'PDF: URL no texto com título na linha anterior');
 ok('fonte PDF: texto comprimido, anotações URI e título antes de cada link');
 
+// --- PDF/Drive de verdade: cada link do PDF, nada de crawl genérico ---
+assert.deepEqual(
+  extractDriveLinks('https://drive.google.com/open?id=OPENFILE123456789&usp=sharing'),
+  [{ kind: 'file', id: 'OPENFILE123456789' }], 'open?id entra');
+assert.deepEqual(
+  extractDriveLinks('https://drive.google.com/embeddedfolderview?id=FOLDER1234567890ABC#list'),
+  [{ kind: 'folder', id: 'FOLDER1234567890ABC' }], 'embeddedfolderview é pasta');
+assert.deepEqual(
+  extractDriveLinks('https://www.google.com/url?q=https%3A%2F%2Fdrive.google.com%2Ffile%2Fd%2FREDIRECT123456789%2Fview&sa=D'),
+  [{ kind: 'file', id: 'REDIRECT123456789' }], 'redirecionador do Google resolve o id');
+assert.equal(isDocumentSourceUrl('https://drive.google.com/file/d/ABCDEFGHIJKLMNOP/view'), true);
+assert.equal(isDocumentSourceUrl('https://exemplo.com/catalogo.pdf'), true);
+assert.equal(isDocumentSourceUrl('https://exemplo.com/filmes'), false);
+const pdfPage = pdfPageResult(makePdf(), 'https://drive.google.com/file/d/PDFCATALOGO1234567/view', 'Catalogo');
+assert.equal(pdfPage.document, true, 'PDF hospedado no Drive é documento');
+assert.equal(pdfPage.drive.length, 2, 'só os 2 links Drive do PDF, sem id aleatório da página do Drive');
+assert.equal(pdfPage.drive[0].title, 'Esqueceram de Mim');
+assert.equal(pdfPage.drive[1].title, 'Harry Potter e a Pedra Filosofal');
+assert.ok(pdfPage.candidates.some((c) => c.url.endsWith('/uma-noite-de-crime.mp4')), 'vídeo independente do PDF');
+assert.ok(!pdfPage.candidates.some((c) => c.url.endsWith('.jpg')), 'foto do PDF não vira vídeo');
+assert.deepEqual(pdfPage.scripts, [], 'documento não varre script do hospedeiro');
+ok('PDF no Drive: links titulados materializáveis, sem crawl genérico');
+
 console.log(`\n${passed} grupos de teste passaram.`);
+
