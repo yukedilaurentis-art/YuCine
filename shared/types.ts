@@ -109,8 +109,11 @@ export interface HiddenChannel {
 
 export interface SeriesOverride {
   id: string;
+  // Canal em que a edicao vale para todos; sem canal = edicao antiga da conta.
+  channelId?: string;
   title?: string;
   posterUrl?: string;
+  updatedAt?: number;
 }
 
 export interface UserPreferences {
