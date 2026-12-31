@@ -397,11 +397,13 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
                                 className="flex min-w-0 flex-1 items-center gap-3 text-left"
                               >
                                 <div className="h-16 w-12 shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
-                                  <VideoPoster src={item.posterUrl} title={item.title} aspect="video" className="h-full w-full" />
+                                  <VideoPoster src={item.posterUrl} title={item.title} year={item.year} customPoster={item.posterIsCustom} preferWebPoster={Boolean(!item.posterIsCustom && (item.episodes?.length || item.posterSearchTitle))} webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title} aspect="video" className="h-full w-full" />
                                 </div>
                                 <div className="min-w-0 flex-1">
                                   <p className="truncate text-[14.5px] font-semibold text-[var(--yc-text)]">{item.title}</p>
-                                  {item.duration > 0 && (
+                                  {item.episodes?.length ? (
+                                    <p className="mt-0.5 text-[12px] yc-muted font-mono-num">{item.episodes.length} {item.episodes.length === 1 ? 'episódio' : 'episódios'}</p>
+                                  ) : item.duration > 0 && (
                                     <p className="mt-0.5 text-[12px] yc-muted font-mono-num">{formatDuration(item.duration)}</p>
                                   )}
                                 </div>
@@ -438,12 +440,12 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
                       className="flex min-w-0 flex-1 items-center gap-3 text-left"
                     >
                       <div className="h-16 w-12 shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
-                        <VideoPoster src={item.posterUrl} title={item.title} aspect="video" className="h-full w-full" />
+                        <VideoPoster src={item.posterUrl} title={item.title} year={item.year} customPoster={item.posterIsCustom} preferWebPoster={Boolean(!item.posterIsCustom && (item.episodes?.length || item.posterSearchTitle))} webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title} aspect="video" className="h-full w-full" />
                       </div>
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-[14.5px] font-semibold text-[var(--yc-text)]">{item.title}</p>
                         <p className="mt-0.5 text-[12px] yc-muted font-mono-num">
-                          {[item.year, item.audioType, item.duration > 0 ? formatDuration(item.duration) : '']
+                          {[item.episodes?.length ? `${item.episodes.length} ${item.episodes.length === 1 ? 'episódio' : 'episódios'}` : '', item.year, item.audioType, !item.episodes?.length && item.duration > 0 ? formatDuration(item.duration) : '']
                             .filter(Boolean)
                             .join(' · ')}
                         </p>
