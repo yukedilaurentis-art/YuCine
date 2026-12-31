@@ -30,4 +30,10 @@ try{
   assert(out.length>10000 && out.includes(Buffer.from('moof')),'transcode fragmentado falhou');
   console.log('ok - transcode H.264/AAC fragmentado gera moof');
 }catch(e){ if(e.code!=='ENOENT') throw e; console.log('ffmpeg ausente: transcode nao testado'); }
+const controls=read('src/components/PlayerControls.tsx');
+assert(controls.includes('YuCineLogo'),'topo do player so com logo/nome YuCine');
+assert(!controls.includes('Lock')&&!overlay.includes('locked'),'botao de bloquear tem que sair');
+assert(!overlay.includes('title={displayTitle}')&&!overlay.includes('subtitle={video.channelName}'),'sem nome do filme/fonte no player');
+assert(overlay.includes('stuckMs > 15000'),'watchdog nao pode interromper o inicio do stream');
+assert(tg.includes('32 * 1024 * 1024'),'janela de range do stream Telegram');
 console.log('ok - player unico novo, sem nativo/SeriesScreen, PWA forca update, stream range/transcode');
