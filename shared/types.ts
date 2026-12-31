@@ -76,7 +76,15 @@ export interface TelegramStatus {
   needsPassword?: boolean;
 }
 
+export interface HiddenChannel {
+  id: string;
+  title: string;
+  photoUrl?: string;
+  source: VideoSource;
+}
+
 export interface UserPreferences {
+  hiddenChannels: HiddenChannel[];
   theme: ThemeMode;
   accentColor: AccentColor;
   autoNextEpisode: boolean;
