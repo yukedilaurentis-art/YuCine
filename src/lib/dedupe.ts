@@ -1,5 +1,21 @@
 import { cleanSeriesName, normalizeSeriesKey, parseCleanMediaTitle } from '../../shared/titleParser';
-import type { VideoItem, VideoSourceOption } from '../../shared/types';
+import type { SeriesOverride, VideoItem, VideoSourceOption } from '../../shared/types';
+
+// Nome/capa que a pessoa escolheu para a serie (conta + aparelho).
+// A identidade da serie nao muda ao renomear: o override e pelo id original.
+let seriesOverrides = new Map<string, SeriesOverride>();
+try {
+  const raw = JSON.parse(localStorage.getItem('yucine-series-overrides') || '[]');
+  if (Array.isArray(raw)) seriesOverrides = new Map(raw.filter((o) => o && o.id).map((o) => [String(o.id), o]));
+} catch { /* sem overrides locais */ }
+
+export function setSeriesOverrides(list: SeriesOverride[] | undefined): void {
+  seriesOverrides = new Map((list || []).filter((o) => o && o.id).map((o) => [o.id, o]));
+}
+
+export function getSeriesOverride(id: string): SeriesOverride | undefined {
+  return seriesOverrides.get(id);
+}
 
 function scoreOption(v: VideoItem): number {
   let score = 0;
@@ -21,10 +37,41 @@ export function normalizeMediaKey(title: string, year = ''): string {
     .replace(/^_+|_+$/g, '')}${y ? `_${y}` : ''}`.slice(0, 120) || 'video';
 }
 
+// Item antigo (snapshot/servidor anterior) com legenda so "13x1" ou
+// "Temporada 13 Ep 1": reconhece temporada/episodio aqui e vincula a
+// serie do canal, para nao sair como filme solto.
+function enrichEpisodeItem(item: VideoItem): VideoItem {
+  if (item.episodes?.length) return item;
+  const parsed = parseCleanMediaTitle(item.rawTitle || item.title, item.description || '');
+  const episodeNumber = item.episodeNumber || parsed.episodeNumber;
+  if (!episodeNumber) return item;
+  const seasonNumber = item.seasonNumber || parsed.seasonNumber || 1;
+  if (item.seriesTitle || parsed.seriesTitle) {
+    return {
+      ...item,
+      episodeNumber,
+      seasonNumber,
+      seriesTitle: item.seriesTitle || parsed.seriesTitle,
+      seriesKey: item.seriesKey || parsed.seriesKey,
+    };
+  }
+  if (item.source !== 'telegram' && item.source !== 'drive') {
+    return { ...item, episodeNumber, seasonNumber };
+  }
+  return {
+    ...item,
+    episodeNumber,
+    seasonNumber,
+    seriesTitle: item.channelName,
+    seriesKey: item.seriesKey || `canal_${item.channelId.replace(/[^a-zA-Z0-9_-]/g, '_')}`,
+  };
+}
+
 export function groupDuplicateVideos(items: VideoItem[]): VideoItem[] {
   const groups = new Map<string, VideoItem[]>();
 
-  for (const item of items) {
+  for (const rawItem of items) {
+    const item = enrichEpisodeItem(rawItem);
     // Drive: cada arquivo e um video; titulo generico igual nao pode
     // agrupar arquivos diferentes num card so. Episodios distintos tambem.
     const key = item.source === 'drive'
@@ -77,6 +124,11 @@ export function groupDuplicateVideos(items: VideoItem[]): VideoItem[] {
 }
 
 export function episodeLabel(v: VideoItem): string {
+  // Nome do episodio fica como esta na legenda ("13x1", "Temporada 13 Ep 1").
+  const raw = (v.rawTitle || '').trim();
+  if (raw && raw.length <= 40 && /^(?:temporada|season|temp|t|s)?\.?\s*\d{1,2}\s*x\s*\d{1,4}$|^(?:temporada|season|temp|t)\.?\s*\d{1,2}\b[\s._\-–—:|]*(?:ep(?:is[oó]dio)?|cap(?:[ií]tulo)?|e)\.?\s*[-:#]?\s*\d{1,4}$|^(?:ep(?:is[oó]dio)?|cap(?:[ií]tulo)?|parte?)\.?\s*[-:#]?\s*\d{1,4}(?:\s*(?:da|de)\s*(?:temporada|season|temp|t)\.?\s*\d{1,2})?$/i.test(raw)) {
+    return raw;
+  }
   if (v.episodeNumber) {
     return v.seasonNumber && v.seasonNumber > 1
       ? `T${v.seasonNumber} · Episódio ${v.episodeNumber}`
@@ -93,11 +145,15 @@ export function canonicalSeriesTitle(item: VideoItem): string {
 }
 
 export function canonicalSeriesKey(item: VideoItem): string {
+  // Serie vinculada ao canal (legenda so com episodio) mantem a identidade
+  // do canal mesmo depois de renomear; serie com nome agrupa pelo nome.
+  if (item.seriesKey?.startsWith('canal_')) return item.seriesKey;
   return normalizeSeriesKey(canonicalSeriesTitle(item));
 }
 
 function normalizeSeriesItem(item: VideoItem): VideoItem {
   if (!item.episodeNumber && !item.folderName && !item.seriesTitle) return item;
+  if (item.seriesKey?.startsWith('canal_')) return item;
   const clean = cleanSeriesName(item.folderName || item.seriesTitle || item.title || '');
   if (clean.title.length < 2) return item;
   return {
@@ -180,7 +236,7 @@ export function groupSeriesVideos(items: VideoItem[]): VideoItem[] {
   const addCandidate = (rawItem: VideoItem, index: number) => {
     const item = normalizeSeriesItem(rawItem);
     const title = canonicalSeriesTitle(item);
-    const key = normalizeSeriesKey(title);
+    const key = canonicalSeriesKey(item);
     if (!key || title.length < 2 || (!item.episodeNumber && !item.folderName)) {
       placed.push({ index, item });
       return;
@@ -224,12 +280,16 @@ export function groupSeriesVideos(items: VideoItem[]): VideoItem[] {
       return { ...ep, seasonNumber: season, episodeNumber: next };
     });
     const episodes = dedupeEpisodes(numbered);
-    if (episodes.length < 2) {
+    // Episodio com temporada (13x1, Temporada 13 Ep 1) e serie mesmo se so
+    // um episodio carregou nesta lista: nao sai como filme.
+    const explicitSeries = group.key.startsWith('canal_') || episodes.some((e) => (e.seasonNumber || 0) >= 1 && e.episodeNumber && /\d+\s*x\s*\d+|temporada|season/i.test(e.rawTitle || e.title || ''));
+    if (episodes.length < 2 && !explicitSeries) {
       episodes.forEach((item) => placed.push({ index: group.index, item }));
       continue;
     }
     const first = episodes[0];
-    const title = canonicalSeriesTitle(first);
+    const override = seriesOverrides.get(group.key);
+    const title = override?.title?.trim() || canonicalSeriesTitle(first);
     placed.push({
       index: group.index,
       item: {
@@ -241,7 +301,8 @@ export function groupSeriesVideos(items: VideoItem[]): VideoItem[] {
         folderName: episodes.some((e) => e.folderName) ? title : first.folderName,
         year: group.year || first.year,
         audioType: first.audioType || episodes.find((e) => e.audioType)?.audioType,
-        posterUrl: episodes.find((e) => e.posterUrl)?.posterUrl || first.posterUrl,
+        posterUrl: override?.posterUrl || episodes.find((e) => e.posterUrl)?.posterUrl || first.posterUrl,
+        posterIsCustom: Boolean(override?.posterUrl),
         duration: 0,
         episodeNumber: undefined,
         seasonNumber: undefined,

@@ -38,6 +38,7 @@ import type {
   TelegramSourcePrefs,
   ThemeMode,
   HiddenChannel,
+  SeriesOverride,
   UserPreferences,
   UserRatingRecord,
   UserWatchList,
@@ -288,6 +289,7 @@ export async function logoutUser(): Promise<void> {
 export const DEFAULT_PREFERENCES: UserPreferences = {
   hiddenChannels: [],
   telegramSources: { ...DEFAULT_TELEGRAM_SOURCES },
+  seriesOverrides: [],
   theme: 'oled-pro',
   accentColor: 'purple',
   autoNextEpisode: true,
@@ -311,6 +313,24 @@ function localTelegramSourcePrefs(): TelegramSourcePrefs | null {
   try {
     return normalizeTelegramSourcePrefs(JSON.parse(localStorage.getItem('yucine-telegram-sources') || 'null'));
   } catch { return null; }
+}
+
+export function normalizeSeriesOverrides(raw: unknown): SeriesOverride[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: SeriesOverride[] = [];
+  for (const entry of raw.slice(0, 60)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const e = entry as Record<string, unknown>;
+    const id = String(e.id || '').slice(0, 140);
+    if (!id || seen.has(id)) continue;
+    const title = typeof e.title === 'string' ? e.title.trim().slice(0, 90) : '';
+    const posterUrl = safeUrl(typeof e.posterUrl === 'string' ? e.posterUrl : '');
+    if (!title && !posterUrl) continue;
+    seen.add(id);
+    out.push({ id, ...(title ? { title } : {}), ...(posterUrl ? { posterUrl } : {}) });
+  }
+  return out;
 }
 
 export async function loadOrCreateProfile(user: User): Promise<UserPreferences> {
@@ -337,6 +357,7 @@ export async function loadOrCreateProfile(user: User): Promise<UserPreferences> 
           normalizeTelegramSourcePrefs(d.telegramSources) ||
           localTelegramSourcePrefs() ||
           { ...DEFAULT_TELEGRAM_SOURCES },
+        seriesOverrides: normalizeSeriesOverrides(d.seriesOverrides),
       };
     }
 
@@ -400,6 +421,9 @@ export async function saveUserPreferences(uid: string, patch: Partial<UserPrefer
     const tgSources = normalizeTelegramSourcePrefs(patch.telegramSources);
     if (tgSources) {
       updatePayload.telegramSources = tgSources;
+    }
+    if (Array.isArray(patch.seriesOverrides)) {
+      updatePayload.seriesOverrides = normalizeSeriesOverrides(patch.seriesOverrides);
     }
     await updateDoc(ref, updatePayload);
   } catch (error) {
