@@ -276,13 +276,14 @@ function YuCineApp() {
 
   // Combined and deduplicated home feed (identical movies across channels merged into 1 card)
   const homeCombined = useMemo(() => {
-    const interleaved: VideoItem[] = [];
-    const maxLen = Math.max(homeTgVideos.length, homePublicVideos.length);
-    for (let i = 0; i < maxLen; i++) {
-      if (homeTgVideos[i]) interleaved.push(homeTgVideos[i]);
-      if (homePublicVideos[i]) interleaved.push(homePublicVideos[i]);
-    }
-    return groupDuplicateVideos(interleaved);
+    // Telegram primeiro (com capa na frente), outras fontes depois.
+    // Nenhum video do Telegram e excluido, so muda a ordem da home.
+    const withPosterFirst = (items: VideoItem[]) =>
+      [...items].sort((a, b) => Number(Boolean(b.posterUrl)) - Number(Boolean(a.posterUrl)));
+    return groupDuplicateVideos([
+      ...withPosterFirst(homeTgVideos),
+      ...withPosterFirst(homePublicVideos),
+    ]);
   }, [homeTgVideos, homePublicVideos]);
 
   const completedKeys = useMemo(() => new Set(history.filter((h) => h.completed).map((h) => h.videoKey)), [history]);
@@ -312,8 +313,8 @@ function YuCineApp() {
       }));
   }, [history]);
 
-  const featuredVideo = homeCombined[0] || null;
-  const catalogItems = useMemo(() => groupDuplicateVideos(homePublicVideos), [homePublicVideos]);
+  const featuredVideo = homeCombined.find((v) => v.source === 'telegram' && v.posterUrl) || homeCombined.find((v) => v.posterUrl) || homeCombined[0] || null;
+  const catalogItems = useMemo(() => homeCombined, [homeCombined]);
 
   // Group multi-episode short dramas/series ("Novelinhas") from user's own followed Telegram channels
   const novelinhaGroups = useMemo<NovelinhaGroup[]>(() => {
@@ -327,8 +328,7 @@ function YuCineApp() {
 
     const groups: NovelinhaGroup[] = [];
     for (const [seriesKey, items] of bySeries) {
-      const hasHint = items.some((it) => it.isNovelinha);
-      if (!hasHint && items.length < 2) continue;
+      if (items.length < 1) continue;
 
       const sorted = [...items].sort((a, b) => {
         const sa = a.seasonNumber || 1;
@@ -342,7 +342,7 @@ function YuCineApp() {
       const audioType = sorted.find((it) => it.audioType)?.audioType;
       groups.push({ seriesKey, title, posterUrl, audioType, episodes: sorted });
     }
-    return groups;
+    return groups.sort((a, b) => Number(Boolean(b.posterUrl)) - Number(Boolean(a.posterUrl)) || b.episodes.length - a.episodes.length);
   }, [homeTgVideos]);
 
   // Search across Telegram channels & public domain sources, deduplicating duplicates
@@ -351,7 +351,7 @@ function YuCineApp() {
       setSearchLoading(true);
       setHasSearched(Boolean(q.trim()) || sourceId !== 'all');
       try {
-        const isPublicSource = ['archive', 'wikimedia', 'mec', 'nasa', 'pexels', 'pixabay'].includes(sourceId);
+        const isPublicSource = ['mec', 'nasa', 'pexels', 'pixabay'].includes(sourceId);
         const isTgChannel = !isPublicSource && sourceId !== 'all';
 
         const tasks: Array<Promise<VideoItem[]>> = [];
@@ -617,7 +617,7 @@ function YuCineApp() {
     setTgChannels([]);
     setHomeTgVideos([]);
     if (selectedChannel?.source === 'telegram') setSelectedChannel(null);
-    if (searchSource !== 'all' && !['archive', 'wikimedia', 'mec'].includes(searchSource)) {
+    if (searchSource !== 'all' && !['mec', 'nasa', 'pexels', 'pixabay'].includes(searchSource)) {
       setSearchSource('all');
     }
   };
@@ -861,6 +861,11 @@ function YuCineApp() {
           onSendTelegramCode={handleSendTelegramCode}
           onVerifyTelegramCode={handleVerifyTelegramCode}
           onDisconnectTelegram={handleDisconnectTelegram}
+          hasPasswordProvider={hasPassword}
+          onUpdatePassword={async (newPassword, currentPassword) => {
+            if (!user || user.isAnonymous) return { ok: false, error: 'Entre com sua conta para definir uma senha.' };
+            return setOrUpdateAccountPassword(user, newPassword, currentPassword);
+          }}
         />
       )}
 
