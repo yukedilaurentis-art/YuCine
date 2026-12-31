@@ -1350,7 +1350,7 @@ function normalizedWords(text: string): string[] {
 }
 
 export async function findInWebSource(rawUrl: string, terms: string[]): Promise<VideoItem[]> {
-  const deadline = Date.now() + 18000;
+  const deadline = Date.now() + 60000;
   const rootParsed = parsePublicUrl(rawUrl);
   const rootUrl = rootParsed.toString();
   const termWords = terms.map(normalizedWords).filter((words) => words.length);
@@ -1432,15 +1432,15 @@ export async function findInWebSource(rawUrl: string, terms: string[]): Promise<
   enqueue(rootPage.feeds, 1, 15);
   // Sitemap filtrado pelo titulo costuma achar a pagina da obra direto.
   try {
-    const mapLinks = await sitemapLinks(finalRootUrl, Math.min(deadline, Date.now() + 7000), true);
-    enqueue(mapLinks.filter((link) => overlap(link) >= 0.5), 1, 45);
+    const mapLinks = await sitemapLinks(finalRootUrl, Math.min(deadline, Date.now() + 15000), true);
+    enqueue(mapLinks.filter((link) => overlap(link) >= 0.34), 1, 45);
   } catch { /* sitemap e bonus */ }
 
   let pages = 0;
-  while (queue.length && pages < 140 && Date.now() < deadline - 800) {
+  while (queue.length && pages < 600 && Date.now() < deadline - 800) {
     queue.sort((a, b) => b.score - a.score);
     // Depois das sementes, link sem relacao com o titulo nao entra.
-    const batch = queue.splice(0, 10).filter((job) => job.depth <= 1 || job.score >= 25);
+    const batch = queue.splice(0, 12).filter((job) => job.depth <= 2 || job.score >= 12);
     if (!batch.length) break;
     pages += batch.length;
     const results = await Promise.all(batch.map(async (job) => {
@@ -1450,7 +1450,7 @@ export async function findInWebSource(rawUrl: string, terms: string[]): Promise<
     for (const { job, result } of results) {
       if (!result) continue;
       addMatching(result.candidates, result);
-      if (job.depth >= 4) continue;
+      if (job.depth >= 8) continue;
       enqueue(result.playerLinks, job.depth + 1, 30);
       enqueue(result.links, job.depth + 1, 8);
       enqueue(result.feeds, job.depth + 1, 12);
