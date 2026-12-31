@@ -34,6 +34,7 @@ import {
   transcodeTelegramVideo,
 } from './server/telegram.js';
 import { isDriveId, proxyDrivePoster, streamDriveVideo } from './server/drive.js';
+import { markPlaybackActive } from './server/playbackPriority.js';
 import { handleWebSourceFind, handleWebSourceIndex, handleWebSourceScan, streamDailymotionTrailer, streamTrailerSegment, streamWebSource, transcodeWebSource } from './server/webSource.js';
 
 const PORT = Number(process.env.PORT || 3000);
@@ -82,6 +83,11 @@ async function bootstrap() {
   // Anonimo (convidado) tambem recebe media token: e o que permite assistir
   // fonte de site sem conta. Telegram continua exigindo conta de verdade nas
   // rotas dele; o token sozinho nao abre sessao de ninguem.
+  app.post('/api/playback/active', requireFirebaseAuth, (req: AuthedRequest, res) => {
+    markPlaybackActive(req.user!.uid, Boolean((req.body as { active?: unknown })?.active));
+    res.json({ ok: true });
+  });
+
   app.post('/api/media-token', requireFirebaseAuth, (req: AuthedRequest, res) => {
     const token = issueMediaToken(req.user!.uid);
     res.json({ token });
@@ -155,7 +161,7 @@ async function bootstrap() {
     const offsetId = Math.max(0, Number.parseInt(String(req.query.offsetId || '0'), 10) || 0);
     const limit = Math.max(1, Number.parseInt(String(req.query.limit || '24'), 10) || 24);
     const mediaToken = issueMediaToken(uid);
-    const data = await getChannelVideos(uid, channelId, mediaToken, offsetId, limit, req.query.fast === '1', req.query.refresh === '1');
+    const data = await getChannelVideos(uid, channelId, mediaToken, offsetId, limit, req.query.fast === '1', req.query.refresh === '1', req.query.bg === '1');
     res.json(data);
   });
 
@@ -171,7 +177,7 @@ async function bootstrap() {
     const sources = normalizeTelegramSources(
       typeof req.query.sources === 'string' ? req.query.sources : undefined
     );
-    const items = await searchTelegramVideos(uid, q, mediaToken, channelId, Number.POSITIVE_INFINITY, sources, req.query.refresh === '1');
+    const items = await searchTelegramVideos(uid, q, mediaToken, channelId, Number.POSITIVE_INFINITY, sources, req.query.refresh === '1', req.query.bg === '1');
     res.json({ items });
   });
 
