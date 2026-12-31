@@ -238,6 +238,29 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           ))}
         </div>
 
+        {/* Seus canais do Telegram */}
+        {channels.length > 0 && (
+          <HorizontalRow title="Seus canais">
+            {channels.map((ch) => (
+              <button
+                key={`home_ch_${ch.id}`}
+                type="button"
+                onClick={() => onOpenChannel(ch)}
+                className="flex w-[84px] shrink-0 snap-start flex-col items-center gap-2 text-center"
+              >
+                <span className="flex h-16 w-16 items-center justify-center overflow-hidden rounded-full yc-surface">
+                  {ch.photoUrl ? (
+                    <img src={ch.photoUrl} alt={ch.title} loading="lazy" referrerPolicy="no-referrer" className="h-full w-full object-cover" />
+                  ) : (
+                    <span className="font-display text-[18px] font-semibold text-violet-300">{ch.title.slice(0, 1).toUpperCase()}</span>
+                  )}
+                </span>
+                <span className="line-clamp-2 text-[12px] font-medium leading-tight text-[var(--yc-text)]">{ch.title}</span>
+              </button>
+            ))}
+          </HorizontalRow>
+        )}
+
         {/* Featured Hero Card matching Reference Image 1 */}
         <div className="px-4 sm:px-7">
           {loading && !activeFeatured ? (
@@ -338,14 +361,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   key={entry.videoKey}
                   type="button"
                   onClick={() => onPlay(entry.video, recentItems, entry.positionSec)}
-                  className="w-[214px] sm:w-[244px] shrink-0 snap-start text-left group"
+                  className="w-[150px] sm:w-[164px] shrink-0 snap-start text-left group"
                 >
                   <div className="relative overflow-hidden rounded-2xl border border-[var(--yc-border)]">
                     <VideoPoster
                       src={entry.posterUrl}
                       title={entry.title}
                       year={entry.year}
-                      aspect="video"
+                      aspect="square"
                       className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
                     />
                     <span className="pointer-events-none absolute inset-0 flex items-center justify-center">
@@ -379,13 +402,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 key={`nov_${group.seriesKey}`}
                 type="button"
                 onClick={() => onPlay(group.episodes[0], group.episodes)}
-                className="w-[138px] sm:w-[164px] shrink-0 snap-start text-left group"
+                className="w-[150px] sm:w-[164px] shrink-0 snap-start text-left group"
               >
                 <div className="relative overflow-hidden rounded-2xl border border-[var(--yc-border)]">
                   <VideoPoster
                     src={group.posterUrl}
                     title={group.title}
-                    aspect="poster"
+                    aspect="square"
                     className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
                   />
                   <span className="absolute bottom-2 right-2 rounded-lg bg-black/70 backdrop-blur-md px-1.5 py-0.5 text-[10.5px] text-white font-mono-num">
@@ -405,8 +428,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         <HorizontalRow title="Novidades">
           {loading && filteredRecent.length === 0
             ? Array.from({ length: 5 }).map((_, i) => (
-                <div key={i} className="w-[138px] sm:w-[164px] shrink-0 space-y-2">
-                  <div className="yc-skeleton aspect-[2/3] w-full rounded-2xl" />
+                <div key={i} className="w-[150px] sm:w-[164px] shrink-0 space-y-2">
+                  <div className="yc-skeleton aspect-square w-full rounded-2xl" />
                   <div className="yc-skeleton h-4 w-3/4 rounded" />
                 </div>
               ))
@@ -415,14 +438,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   key={item.videoKey}
                   type="button"
                   onClick={() => onPlay(item, filteredRecent)}
-                  className="w-[138px] sm:w-[164px] shrink-0 snap-start text-left group"
+                  className="w-[150px] sm:w-[164px] shrink-0 snap-start text-left group"
                 >
                   <div className="relative overflow-hidden rounded-2xl border border-[var(--yc-border)]">
                     <VideoPoster
                       src={item.posterUrl}
                       title={item.title}
                       year={item.year}
-                      aspect="poster"
+                      aspect="square"
                       className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
                     />
                     {item.duration > 0 && (
@@ -449,14 +472,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 key={`fy_${item.videoKey}`}
                 type="button"
                 onClick={() => onPlay(item, filteredForYou)}
-                className="w-[138px] sm:w-[164px] shrink-0 snap-start text-left group"
+                className="w-[150px] sm:w-[164px] shrink-0 snap-start text-left group"
               >
                 <div className="relative overflow-hidden rounded-2xl border border-[var(--yc-border)]">
                   <VideoPoster
                     src={item.posterUrl}
                     title={item.title}
                     year={item.year}
-                    aspect="poster"
+                    aspect="square"
                     className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
                   />
                   {item.duration > 0 && (
@@ -484,14 +507,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 key={`cat_${item.videoKey}`}
                 type="button"
                 onClick={() => onPlay(item, filteredCatalog)}
-                className="w-[138px] sm:w-[164px] shrink-0 snap-start text-left group"
+                className="w-[150px] sm:w-[164px] shrink-0 snap-start text-left group"
               >
                 <div className="relative overflow-hidden rounded-2xl border border-[var(--yc-border)]">
                   <VideoPoster
                     src={item.posterUrl}
                     title={item.title}
                     year={item.year}
-                    aspect="poster"
+                    aspect="square"
                     className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
                   />
                   {item.duration > 0 && (

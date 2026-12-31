@@ -156,7 +156,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
             {Array.from({ length: 8 }).map((_, i) => (
               <div key={i} className="space-y-2">
-                <div className="yc-skeleton aspect-video w-full rounded-2xl" />
+                <div className="yc-skeleton aspect-square w-full rounded-2xl" />
                 <div className="yc-skeleton h-4 w-4/5 rounded" />
                 <div className="yc-skeleton h-3 w-1/2 rounded" />
               </div>
@@ -184,7 +184,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
                     title={item.title}
                     channelName={item.channelName}
                     year={item.year}
-                    aspect="video"
+                    aspect="square"
                     className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
                   />
                   {item.duration > 0 && (

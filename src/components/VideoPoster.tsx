@@ -7,7 +7,7 @@ interface VideoPosterProps {
   title: string;
   channelName?: string;
   year?: string;
-  aspect?: 'video' | 'poster' | 'hero';
+  aspect?: 'video' | 'poster' | 'hero' | 'square';
   className?: string;
   priority?: boolean;
 }
@@ -64,7 +64,8 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
 
   const effectiveSrc = src && isSafeMediaUrl(src) && !failed ? src : webPoster && !webFailed ? webPoster : '';
   const usable = Boolean(effectiveSrc);
-  const aspectClass = aspect === 'poster' ? 'aspect-[2/3]' : aspect === 'hero' ? 'aspect-[16/10]' : 'aspect-video';
+  // Todas as capas de fileiras/grades quadradas e do mesmo tamanho.
+  const aspectClass = aspect === 'hero' ? 'aspect-[16/10]' : 'aspect-square';
 
   return (
     <div
@@ -72,7 +73,7 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
       style={{ background: posterGradientFor(title || channelName || 'yucine') }}
     >
       {/* Always display crisp title backdrop while loading or when no external poster exists */}
-      {(!usable || !loaded) && (
+      {(!usable || !loaded) && aspect !== 'hero' && (
         <div className="absolute inset-0 flex flex-col justify-end p-3 select-none">
           <img
             src={cinemaBackdrop}
@@ -100,7 +101,29 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
           loading={priority ? 'eager' : 'lazy'}
           decoding="async"
           referrerPolicy="no-referrer"
-          onLoad={() => setLoaded(true)}
+          onLoad={(e) => {
+            // Miniatura preta do Telegram nao conta como capa: troca pelo fallback.
+            try {
+              const img = e.currentTarget;
+              const canvas = document.createElement('canvas');
+              canvas.width = 16; canvas.height = 16;
+              const ctx = canvas.getContext('2d');
+              if (ctx && img.naturalWidth > 0) {
+                ctx.drawImage(img, 0, 0, 16, 16);
+                const px = ctx.getImageData(0, 0, 16, 16).data;
+                let sum = 0; let max = 0;
+                for (let i = 0; i < px.length; i += 4) {
+                  const lum = 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2];
+                  sum += lum; if (lum > max) max = lum;
+                }
+                if (sum / (px.length / 4) < 14 && max < 42) {
+                  if (effectiveSrc === src) setFailed(true); else setWebFailed(true);
+                  return;
+                }
+              }
+            } catch { /* imagem externa sem leitura: mantem */ }
+            setLoaded(true);
+          }}
           onError={() => { if (effectiveSrc === src) setFailed(true); else setWebFailed(true); }}
           className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-300 ${
             loaded ? 'opacity-100' : 'opacity-0'

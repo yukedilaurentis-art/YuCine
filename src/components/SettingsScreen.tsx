@@ -11,6 +11,8 @@ import {
   Play,
   Send,
   Smartphone,
+  Sparkles,
+  Sun,
   Star,
   Trash2,
   User as UserIcon,
@@ -19,11 +21,13 @@ import {
 import type {
   TelegramStatus,
   ThemeMode,
+  AccentColor,
   UserPreferences,
   UserRatingRecord,
   UserWatchList,
 } from '../../shared/types';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { ACCENT_COLORS } from '../../shared/types';
 
 export type SettingsPage =
   | 'root'
@@ -101,6 +105,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [confirmPassword, setConfirmPassword] = useState('');
   const [pwdBusy, setPwdBusy] = useState(false);
   const [pwdMsg, setPwdMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [pwdOpen, setPwdOpen] = useState(false);
 
   const handleSavePassword = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -210,11 +215,12 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     { id: 'about', label: 'Sobre e Legal', subtitle: 'Versão, termos e privacidade', icon: Info },
   ];
 
-  const themeOptions: Array<{ id: ThemeMode; label: string; swatch: string }> = [
-    { id: 'oled-blue', label: 'OLED Pro azul', swatch: '#050c24' },
-    { id: 'black', label: 'Preto', swatch: '#000000' },
-    { id: 'light', label: 'Claro', swatch: '#f4f5f9' },
+  const themeOptions: Array<{ id: ThemeMode; label: string }> = [
+    { id: 'oled-pro', label: 'OLED Pro' },
+    { id: 'light', label: 'Branco' },
   ];
+
+  const accentOptions: AccentColor[] = ['purple', 'pink', 'blue', 'orange', 'green', 'red'];
 
   const ratingEntries = Object.values(ratings);
 
@@ -348,9 +354,23 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               )}
             </div>
 
-            {!isGuest && onUpdatePassword && (
+            {!isGuest && onUpdatePassword && !pwdOpen && (
+              <button
+                type="button"
+                onClick={() => setPwdOpen(true)}
+                className="flex h-12 w-full items-center justify-between rounded-[22px] yc-glass-panel px-5 text-[15px] font-medium text-[var(--yc-text)]"
+              >
+                <span>{hasPasswordProvider ? 'Alterar senha' : 'Definir senha'}</span>
+                <ChevronRight className="h-4.5 w-4.5 yc-muted" />
+              </button>
+            )}
+
+            {!isGuest && onUpdatePassword && pwdOpen && (
               <form onSubmit={handleSavePassword} className="rounded-[26px] yc-glass-panel p-5 space-y-4">
-                <p className="font-display text-[16px] font-semibold text-[var(--yc-text)]">{hasPasswordProvider ? 'Alterar senha' : 'Definir senha'}</p>
+                <button type="button" onClick={() => setPwdOpen(false)} className="flex w-full items-center justify-between text-left">
+                  <span className="font-display text-[16px] font-semibold text-[var(--yc-text)]">{hasPasswordProvider ? 'Alterar senha' : 'Definir senha'}</span>
+                  <X className="h-4.5 w-4.5 yc-muted" />
+                </button>
                 {hasPasswordProvider && (
                   <input type="password" value={curPassword} onChange={(e) => setCurPassword(e.target.value)} placeholder="Senha atual" className="h-12 w-full rounded-2xl yc-surface px-4 text-[15px] text-[var(--yc-text)] focus:outline-none focus:border-violet-500" />
                 )}
@@ -471,24 +491,53 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         )}
 
         {page === 'appearance' && (
-          <div className="overflow-hidden rounded-[26px] yc-glass-panel yc-divide-y">
-            {themeOptions.map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => onUpdatePrefs({ theme: opt.id })}
-                className="flex w-full items-center justify-between px-4 py-4 text-left hover:bg-white/[0.04] transition"
-              >
-                <div className="flex items-center gap-3">
-                  <span
-                    className="h-7 w-7 rounded-full border border-white/15 shadow-inner"
-                    style={{ backgroundColor: opt.swatch }}
-                  />
-                  <span className="text-[15px] font-medium text-[var(--yc-text)]">{opt.label}</span>
-                </div>
-                {prefs.theme === opt.id && <Check className="h-5 w-5 text-violet-400" />}
-              </button>
-            ))}
+          <div className="overflow-hidden rounded-[26px] yc-glass-panel p-4 space-y-4">
+            <div className="grid grid-cols-2 gap-2.5">
+              {themeOptions.map((opt) => {
+                const active = prefs.theme === opt.id;
+                const Icon = opt.id === 'light' ? Sun : Sparkles;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onUpdatePrefs({ theme: opt.id })}
+                    className={`relative flex h-[76px] flex-col items-start justify-between rounded-[20px] p-3.5 text-left transition active:scale-[0.98] ${
+                      active
+                        ? 'text-white shadow-lg'
+                        : 'yc-surface text-[var(--yc-text)]'
+                    }`}
+                    style={active ? { background: 'rgb(var(--yc-accent-rgb) / 0.55)', boxShadow: '0 10px 28px rgb(var(--yc-accent-rgb) / 0.35), inset 0 1px 0 rgba(255,255,255,0.25)' } : undefined}
+                  >
+                    <span className="flex w-full items-start justify-between">
+                      <Icon className="h-5 w-5" />
+                      {active && <Check className="h-5 w-5" />}
+                    </span>
+                    <span className="text-[15px] font-semibold">{opt.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="grid grid-cols-6 gap-2.5">
+              {accentOptions.map((id) => {
+                const active = prefs.accentColor === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-label="Cor de destaque"
+                    aria-pressed={active}
+                    onClick={() => onUpdatePrefs({ accentColor: id })}
+                    className={`flex aspect-square items-center justify-center rounded-[18px] transition active:scale-95 ${
+                      active ? 'ring-2 ring-white ring-offset-2 ring-offset-black/40' : ''
+                    }`}
+                    style={{ backgroundColor: ACCENT_COLORS[id].hex }}
+                  >
+                    {active && <Check className="h-5 w-5 text-white" strokeWidth={3} />}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         )}
 

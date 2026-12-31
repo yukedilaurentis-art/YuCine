@@ -107,7 +107,7 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
           {loading ? (
             <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
               {Array.from({ length: 8 }).map((_, i) => (
-                <div key={i} className="yc-skeleton aspect-video rounded-2xl" />
+                <div key={i} className="yc-skeleton aspect-square rounded-2xl" />
               ))}
             </div>
           ) : videos.length === 0 ? (
@@ -130,7 +130,7 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
                         src={item.posterUrl}
                         title={item.title}
                         year={item.year}
-                        aspect="video"
+                        aspect="square"
                         className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
                       />
                       {item.duration > 0 && (

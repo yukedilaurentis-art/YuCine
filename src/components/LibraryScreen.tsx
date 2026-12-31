@@ -129,7 +129,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                     onClick={() => onPlay(item, favorites)}
                     className="flex min-w-0 flex-1 items-center gap-3 text-left"
                   >
-                    <div className="h-[64px] w-[106px] shrink-0 overflow-hidden rounded-xl">
+                    <div className="h-[72px] w-[72px] shrink-0 overflow-hidden rounded-xl">
                       <VideoPoster src={item.posterUrl} title={item.title} aspect="video" className="h-full w-full" />
                     </div>
                     <div className="min-w-0 flex-1">
@@ -193,7 +193,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                         onClick={() => onPlay(item, activeList.items)}
                         className="flex min-w-0 flex-1 items-center gap-3 text-left"
                       >
-                        <div className="h-[64px] w-[106px] shrink-0 overflow-hidden rounded-xl">
+                        <div className="h-[72px] w-[72px] shrink-0 overflow-hidden rounded-xl">
                           <VideoPoster src={item.posterUrl} title={item.title} aspect="video" className="h-full w-full" />
                         </div>
                         <div className="min-w-0 flex-1">
@@ -289,7 +289,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                         onClick={() => onPlay(progressToVideo(h), undefined, h.completed ? 0 : h.positionSec)}
                         className="flex min-w-0 flex-1 items-center gap-3 text-left"
                       >
-                        <div className="relative h-[64px] w-[106px] shrink-0 overflow-hidden rounded-xl">
+                        <div className="relative h-[72px] w-[72px] shrink-0 overflow-hidden rounded-xl">
                           <VideoPoster src={h.posterUrl} title={h.title} aspect="video" className="h-full w-full" />
                           <div className="absolute inset-x-0 bottom-0 h-1 bg-white/25">
                             <div

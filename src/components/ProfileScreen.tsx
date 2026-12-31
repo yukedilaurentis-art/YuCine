@@ -363,7 +363,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
                                 onClick={() => onPlay(item, list.items)}
                                 className="flex min-w-0 flex-1 items-center gap-3 text-left"
                               >
-                                <div className="h-14 w-24 shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
+                                <div className="h-16 w-16 shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
                                   <VideoPoster src={item.posterUrl} title={item.title} aspect="video" className="h-full w-full" />
                                 </div>
                                 <div className="min-w-0 flex-1">
@@ -404,7 +404,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
                       onClick={() => onPlay(item, favorites)}
                       className="flex min-w-0 flex-1 items-center gap-3 text-left"
                     >
-                      <div className="h-14 w-24 shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
+                      <div className="h-16 w-16 shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
                         <VideoPoster src={item.posterUrl} title={item.title} aspect="video" className="h-full w-full" />
                       </div>
                       <div className="min-w-0 flex-1">
@@ -498,7 +498,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
                         onClick={() => onPlay(video, undefined, entry.positionSec)}
                         className="flex min-w-0 flex-1 items-center gap-3 text-left"
                       >
-                        <div className="relative h-14 w-24 shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
+                        <div className="relative h-16 w-16 shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
                           <VideoPoster src={entry.posterUrl} title={entry.title} aspect="video" className="h-full w-full" />
                           <span className="absolute inset-0 flex items-center justify-center">
                             <span className="flex h-7 w-7 items-center justify-center rounded-full bg-black/55 text-white">
@@ -698,9 +698,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
           style={{
             background: isLight
               ? 'linear-gradient(180deg, rgba(244,245,249,0.22) 0%, rgba(244,245,249,0.72) 72%, var(--yc-bg) 100%)'
-              : theme === 'black'
-                ? 'linear-gradient(180deg, rgba(0,0,0,0.34) 0%, rgba(0,0,0,0.12) 44%, rgba(0,0,0,0.82) 84%, #000000 100%)'
-                : 'linear-gradient(180deg, rgba(2,5,16,0.38) 0%, rgba(2,5,16,0.14) 44%, rgba(2,5,16,0.84) 84%, #020510 100%)',
+              : 'linear-gradient(180deg, rgba(0,0,0,0.34) 0%, rgba(0,0,0,0.12) 44%, rgba(0,0,0,0.82) 84%, #000000 100%)',
           }}
         />
 
