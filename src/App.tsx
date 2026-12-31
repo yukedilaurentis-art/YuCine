@@ -1322,9 +1322,12 @@ function YuCineApp() {
           ? linkCatalogCard(rawVideo, [rawVideo.linkedSource], overrides)
           : linkCatalogItems([rawVideo], homeCombinedRef.current, overrides)[0];
         setOpenCatalog(linked);
+        const cachedSource = catalogSourceByKeyRef.current.get(rawVideo.videoKey)
+          || (rawVideo.catalogKey ? catalogSourceByKeyRef.current.get(rawVideo.catalogKey) : undefined);
         const local = linked.linkedSource
-          || catalogSourceByKeyRef.current.get(rawVideo.videoKey)
-          || (rawVideo.catalogKey ? catalogSourceByKeyRef.current.get(rawVideo.catalogKey) : undefined)
+          // Fonte guardada de busca antiga só vale se ainda casar de
+          // verdade com a obra; senão era associação errada presa no cache.
+          || (cachedSource && sameWork(linked, cachedSource, overrides) ? cachedSource : undefined)
           || findSourceForCatalog(linked, homeCombinedRef.current, overrides);
         setCatalogSource(local || null);
         const isSeries = (linked.catalogKind || linked.kindOverride) === 'series';
@@ -1419,7 +1422,10 @@ function YuCineApp() {
                   || sourceKindEnabled(kindOfItem(v), telegramSourcesRef.current)),
               true
             );
-            const source = findSourceForCatalog(linked, found, overrides) || found.find((item) => item.source === 'website' || item.source === 'drive') || local;
+            // Só entra fonte que realmente casa com a obra. Nada de pegar
+            // o primeiro item de site/Drive: era isso que trazia um monte
+            // de coisa aleatória para dentro do card.
+            const source = findSourceForCatalog(linked, found, overrides) || local;
             setCatalogSource(source);
             if (source) {
               catalogSourceByKeyRef.current.set(linked.videoKey, source);
