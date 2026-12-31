@@ -304,7 +304,7 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
         ) : (
           <>
             {item.backdropUrl ? (
-              <img src={item.backdropUrl} alt="" className="absolute inset-0 h-full w-full object-cover object-center" />
+              <img src={item.backdropUrl} alt="" className="absolute inset-0 h-full w-full object-cover object-[center_68%]" />
             ) : (
               <VideoPoster src={item.posterUrl} title={item.title} year={item.year} customPoster={item.posterIsCustom} officialPosterOnly directPosterIsOfficial={item.source === 'catalog'} aspect="hero" priority className="absolute inset-0 h-full w-full" />
             )}
