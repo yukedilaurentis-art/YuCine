@@ -12,6 +12,7 @@ import type { ChannelItem, TelegramStatus, VideoItem } from '../shared/types.js'
 import { issueInternalStreamToken } from './auth.js';
 import { decryptSession, encryptSession, isEncryptionConfigured, maskPhoneNumber } from './crypto.js';
 import { deleteStoredTelegram, getStoredTelegram, saveStoredTelegram } from './sessionStore.js';
+import { driveItemsFromLinks, extractDriveLinks, type DriveLink } from './drive.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -533,6 +534,48 @@ function extractVideoMeta(
   };
 }
 
+// Links do Drive na mensagem: texto, link escondido no texto e preview.
+function driveLinksInMessage(msg: Api.Message): DriveLink[] {
+  const parts: string[] = [msg.message || ''];
+  for (const e of msg.entities || []) {
+    if (e instanceof Api.MessageEntityTextUrl) parts.push(e.url);
+  }
+  if (msg.media instanceof Api.MessageMediaWebPage) {
+    const page = msg.media.webpage as { url?: string; displayUrl?: string };
+    if (page?.url) parts.push(page.url);
+    if (page?.displayUrl) parts.push(page.displayUrl);
+  }
+  const reply = (msg as { replyMarkup?: { rows?: Array<{ buttons?: Array<{ url?: string }> }> } }).replyMarkup;
+  for (const row of reply?.rows || []) for (const b of row.buttons || []) if (b.url) parts.push(b.url);
+  return extractDriveLinks(parts.join('\n'));
+}
+
+async function driveItemsInMessages(
+  messages: Api.Message[], channelId: string, channelName: string, mediaToken: string,
+  query?: string, maxItems = 40
+): Promise<VideoItem[]> {
+  const withLinks = messages
+    .map((msg) => ({ msg, links: driveLinksInMessage(msg) }))
+    .filter((x) => x.links.length)
+    .slice(0, 12);
+  if (!withLinks.length) return [];
+  const groups = await Promise.all(withLinks.map(({ msg, links }) =>
+    driveItemsFromLinks({
+      links, caption: msg.message || '', channelId, channelName, mediaToken,
+      date: msg.date || 0, messageId: msg.id, query, maxItems,
+    }).catch(() => [] as VideoItem[])
+  ));
+  const seen = new Set<string>();
+  const out: VideoItem[] = [];
+  for (const g of groups) for (const item of g) {
+    if (seen.has(item.videoKey)) continue;
+    seen.add(item.videoKey);
+    out.push(item);
+    if (out.length >= maxItems) return out;
+  }
+  return out;
+}
+
 export async function listFollowedChannels(uid: string, mediaToken: string): Promise<ChannelItem[]> {
   const entry = await getActiveClient(uid);
   if (!entry) return [];
@@ -694,8 +737,14 @@ export async function getChannelVideos(
       lastId = msg.id;
       const item = extractVideoMeta(msg, channelId, channelName, mediaToken, photoMap.get(msg.id));
       if (item) items.push(item);
-      if (items.length >= limit) break;
     }
+    // Links do Drive postados no canal entram junto, na ordem da data.
+    const driveItems = await driveItemsInMessages(msgList, channelId, channelName, mediaToken, undefined, limit);
+    const merged = [...items, ...driveItems]
+      .sort((a, b) => (b.date || 0) - (a.date || 0))
+      .slice(0, Math.max(limit, driveItems.length));
+    items.length = 0;
+    items.push(...merged);
 
     warmVideoPosters(uid, items);
     return {
@@ -740,10 +789,10 @@ export async function searchTelegramVideos(
       slice.map(async (ch) => {
         try {
           const entity = await resolveChannelEntity(entry.client, ch.id);
+          // Sem filtro de video: mensagem com link do Drive tambem entra.
           const messages = await entry.client.getMessages(entity, {
             search: queryText || undefined,
-            filter: queryText ? undefined : new Api.InputMessagesFilterVideo(),
-            limit: Math.min(Math.max(limitPerChannel * 2, 16), 40),
+            limit: Math.min(Math.max(limitPerChannel * 3, 24), 60),
           });
           const msgList = messages.filter((m): m is Api.Message => m instanceof Api.Message);
           const photoMap = findAdjacentPhotoMap(msgList);
@@ -751,9 +800,13 @@ export async function searchTelegramVideos(
           for (const msg of msgList) {
             const item = extractVideoMeta(msg, ch.id, ch.title, mediaToken, photoMap.get(msg.id));
             if (item) local.push(item);
-            if (local.length >= limitPerChannel) break;
           }
-          return local;
+          const driveItems = await driveItemsInMessages(
+            msgList, ch.id, ch.title, mediaToken, queryText || undefined, limitPerChannel
+          );
+          return [...local, ...driveItems]
+            .sort((a, b) => (b.date || 0) - (a.date || 0))
+            .slice(0, Math.max(limitPerChannel, driveItems.length));
         } catch {
           return [];
         }
