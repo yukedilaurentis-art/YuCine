@@ -645,7 +645,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
         <header className="relative z-10 flex items-center justify-between px-4 sm:px-7 pt-safe">
           <h1 className="pt-5 drop-shadow" aria-label="YuCine">
-            <YuCineLogo size="sm" wordmarkTone="light" />
+            <YuCineLogo size="md" wordmarkTone="light" />
           </h1>
           <div className="flex items-center gap-2.5 pt-5">
             <button type="button" onClick={onOpenSearch} aria-label="Pesquisar" className="flex h-10 w-10 items-center justify-center rounded-full border border-white/20 bg-black/35 text-white backdrop-blur-xl transition shrink-0">

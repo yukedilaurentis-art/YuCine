@@ -62,7 +62,7 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
       {isFullscreen ? <Minimize className="h-4.5 w-4.5" /> : <Maximize className="h-4.5 w-4.5" />}
     </button>
   );
-  const topPadding = isFullscreen ? 'calc(env(safe-area-inset-top, 0px) + 12px)' : 12;
+  const topPadding = isFullscreen ? 'calc(var(--yc-player-top) + 6px)' : 12;
 
   if (officialEmbed) {
     return (
@@ -72,7 +72,7 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
             <ChevronDown className="h-5 w-5" />
           </button>
           <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)]" style={{ top: topPadding }}>
-            <YuCineLogo size="sm" wordmarkTone="light" />
+            <YuCineLogo size="md" wordmarkTone="light" />
           </div>
           <span className="flex items-center gap-1">{extraRight}{fullscreenButton}</span>
         </div>
@@ -103,7 +103,7 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
           <ChevronDown className="h-5 w-5" />
         </button>
         <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)]" style={{ top: topPadding }}>
-          <YuCineLogo size="sm" wordmarkTone="light" />
+          <YuCineLogo size="md" wordmarkTone="light" />
         </div>
         <button type="button" aria-label="Transmitir para TV" onClick={onCast} className={`${glass} h-11 w-11`}>
           <Cast className="h-5 w-5" />

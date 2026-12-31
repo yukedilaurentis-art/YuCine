@@ -328,7 +328,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         >
           <ChevronLeft className="h-5 w-5" />
         </button>
-        <YuCineLogo size="sm" />
+        <YuCineLogo size="md" />
         <h1 className="font-display text-[18px] font-bold tracking-tight text-[var(--yc-text)]">
           {pageTitle[page]}
         </h1>

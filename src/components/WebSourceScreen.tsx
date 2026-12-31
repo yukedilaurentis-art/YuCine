@@ -93,7 +93,7 @@ export const WebSourceScreen: React.FC<WebSourceScreenProps> = ({
           >
             <ChevronLeft className="h-5 w-5" />
           </button>
-          <YuCineLogo size="sm" />
+          <YuCineLogo size="md" />
           <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl yc-icon-ring text-[var(--yc-text)]">
             {source.sourceKind?.startsWith('pdf') ? <FileText className="h-4.5 w-4.5" /> : <Globe className="h-4.5 w-4.5" />}
           </span>

@@ -53,28 +53,28 @@ export interface ExternalSourceShortcut {
 // OFFICIAL_SOURCES e nunca viram navegador.
 export const OFFICIAL_FREE_SITE_SOURCES: OfficialFreeSiteSource[] = [
   { id: 'pluto-tv', title: 'Pluto TV', url: 'https://pluto.tv/br/', host: 'pluto.tv', aliases: ['pluto', 'pluto tv', 'pluto.tv'], mode: 'iframe', note: '', subtitle: '' },
-  { id: 'mercado-play', title: 'Mercado Play', url: 'https://play.mercadolivre.com.br/', host: 'play.mercadolivre.com.br', aliases: ['mercado livre play', 'mercadolivre', 'play.mercadolivre.com.br'], mode: 'iframe', note: '', subtitle: '' },
+  { id: 'mercado-play', title: 'Mercado Play', url: 'https://play.mercadolivre.com.br/', host: 'play.mercadolivre.com.br', aliases: ['mercado livre play', 'mercadolivre', 'play.mercadolivre.com.br'], mode: 'external', note: '', subtitle: '' },
   { id: 'rakuten-viki', title: 'Rakuten Viki', url: 'https://www.viki.com/', host: 'viki.com', aliases: ['viki', 'rakuten viki', 'viki.com'], mode: 'iframe', note: '', subtitle: '' },
   { id: 'iqiyi', title: 'iQIYI', url: 'https://www.iq.com/', host: 'iq.com', aliases: ['iqiyi', 'i qiyi', 'aiqiyi', 'iq.com'], mode: 'iframe', note: '', subtitle: '' },
   { id: 'kocowa', title: 'KOCOWA+', url: 'https://www.kocowa.com/', host: 'kocowa.com', aliases: ['kocowa', 'kocowa plus', 'kocowa.com'], mode: 'iframe', note: '', subtitle: '' },
-  { id: 'wetv', title: 'WeTV', url: 'https://wetv.vip/', host: 'wetv.vip', aliases: ['we tv', 'wetv', 'wetv.vip'], mode: 'iframe', note: '', subtitle: '' },
-  { id: 'asiancrush', title: 'AsianCrush', url: 'https://www.asiancrush.com/', host: 'asiancrush.com', aliases: ['asian crush', 'asiancrush', 'asiancrush.com'], mode: 'iframe', note: '', subtitle: '' },
-  { id: 'plex', title: 'Plex', url: 'https://watch.plex.tv/', host: 'watch.plex.tv', aliases: ['plex tv', 'watch plex', 'plex.tv', 'watch.plex.tv'], mode: 'iframe', note: '', subtitle: '' },
-  { id: 'filmzie', title: 'Filmzie', url: 'https://filmzie.com/', host: 'filmzie.com', aliases: ['filmzie', 'filmzie.com'], mode: 'iframe', note: '', subtitle: '' },
-  { id: 'rakuten-tv', title: 'Rakuten TV', url: 'https://www.rakuten.tv/br', host: 'rakuten.tv', aliases: ['rakuten tv', 'rakuten.tv'], mode: 'iframe', note: '', subtitle: '' },
-  { id: 'filmrise', title: 'FilmRise', url: 'https://filmrise.com/', host: 'filmrise.com', aliases: ['film rise', 'filmrise', 'filmrise.com'], mode: 'iframe', note: '', subtitle: '' },
-  { id: 'tubi', title: 'Tubi', url: 'https://tubitv.com/', host: 'tubitv.com', aliases: ['tubi tv', 'tubi', 'tubitv.com'], mode: 'iframe', note: '', subtitle: '' },
-  { id: 'roku-channel', title: 'Roku Channel', url: 'https://therokuchannel.roku.com/', host: 'therokuchannel.roku.com', aliases: ['roku', 'roku channel', 'the roku channel', 'therokuchannel.roku.com'], mode: 'iframe', note: '', subtitle: '' },
+  { id: 'wetv', title: 'WeTV', url: 'https://wetv.vip/', host: 'wetv.vip', aliases: ['we tv', 'wetv', 'wetv.vip'], mode: 'external', note: '', subtitle: '' },
+  { id: 'asiancrush', title: 'AsianCrush', url: 'https://www.asiancrush.com/', host: 'asiancrush.com', aliases: ['asian crush', 'asiancrush', 'asiancrush.com'], mode: 'external', note: '', subtitle: '' },
+  { id: 'plex', title: 'Plex', url: 'https://watch.plex.tv/', host: 'watch.plex.tv', aliases: ['plex tv', 'watch plex', 'plex.tv', 'watch.plex.tv'], mode: 'external', note: '', subtitle: '' },
+  { id: 'filmzie', title: 'Filmzie', url: 'https://filmzie.com/', host: 'filmzie.com', aliases: ['filmzie', 'filmzie.com'], mode: 'external', note: '', subtitle: '' },
+  { id: 'rakuten-tv', title: 'Rakuten TV', url: 'https://www.rakuten.tv/br', host: 'rakuten.tv', aliases: ['rakuten tv', 'rakuten.tv'], mode: 'external', note: '', subtitle: '' },
+  { id: 'filmrise', title: 'FilmRise', url: 'https://filmrise.com/', host: 'filmrise.com', aliases: ['film rise', 'filmrise', 'filmrise.com'], mode: 'external', note: '', subtitle: '' },
+  { id: 'tubi', title: 'Tubi', url: 'https://tubitv.com/', host: 'tubitv.com', aliases: ['tubi tv', 'tubi', 'tubitv.com'], mode: 'external', note: '', subtitle: '' },
+  { id: 'roku-channel', title: 'Roku Channel', url: 'https://therokuchannel.roku.com/', host: 'therokuchannel.roku.com', aliases: ['roku', 'roku channel', 'the roku channel', 'therokuchannel.roku.com'], mode: 'external', note: '', subtitle: '' },
   { id: 'libreflix', title: 'Libreflix', url: 'https://libreflix.org/', host: 'libreflix.org', aliases: ['libreflix', 'libreflix.org'], mode: 'iframe', note: '', subtitle: '' },
   { id: 'bandplay', title: 'BandPlay', url: 'https://www.bandplay.com.br/', host: 'bandplay.com.br', aliases: ['bandplay', 'band play', 'bandplay.com.br'], mode: 'iframe', note: '', subtitle: '' },
   { id: 'sesc-digital', title: 'Sesc Digital', url: 'https://sesc.digital/', host: 'sesc.digital', aliases: ['sesc', 'sesc digital', 'sesc.digital'], mode: 'iframe', note: '', subtitle: '' },
   { id: 'cultura-play', title: 'Cultura Play', url: 'https://culturaplay.com.br/', host: 'culturaplay.com.br', aliases: ['cultura play', 'tv cultura', 'culturaplay.com.br'], mode: 'iframe', note: '', subtitle: '' },
-  { id: 'spcine-play', title: 'SPCine Play', url: 'https://www.spcineplay.com.br/', host: 'spcineplay.com.br', aliases: ['spcine', 'spcine play', 'spcineplay.com.br'], mode: 'iframe', note: '', subtitle: '' },
-  { id: 'vix', title: 'ViX', url: 'https://vix.com/', host: 'vix.com', aliases: ['vix', 'vix.com'], mode: 'iframe', note: '', subtitle: '' },
-  { id: 'canela-tv', title: 'Canela.TV', url: 'https://www.canela.tv/', host: 'canela.tv', aliases: ['canela', 'canela tv', 'canela.tv'], mode: 'iframe', note: '', subtitle: '' },
-  { id: 'xumo-play', title: 'Xumo Play', url: 'https://www.xumo.tv/', host: 'xumo.tv', aliases: ['xumo', 'xumo play', 'xumo.tv'], mode: 'iframe', note: '', subtitle: '' },
-  { id: 'fawesome', title: 'Fawesome', url: 'https://fawesome.tv/', host: 'fawesome.tv', aliases: ['fawesome', 'fawesome.tv'], mode: 'iframe', note: '', subtitle: '' },
-  { id: 'retrocrush', title: 'RetroCrush', url: 'https://www.retrocrush.tv/', host: 'retrocrush.tv', aliases: ['retrocrush', 'retro crush', 'retrocrush.tv'], mode: 'iframe', note: '', subtitle: '' },
+  { id: 'spcine-play', title: 'SPCine Play', url: 'https://www.spcineplay.com.br/', host: 'spcineplay.com.br', aliases: ['spcine', 'spcine play', 'spcineplay.com.br'], mode: 'external', note: '', subtitle: '' },
+  { id: 'vix', title: 'ViX', url: 'https://vix.com/', host: 'vix.com', aliases: ['vix', 'vix.com'], mode: 'external', note: '', subtitle: '' },
+  { id: 'canela-tv', title: 'Canela.TV', url: 'https://www.canela.tv/', host: 'canela.tv', aliases: ['canela', 'canela tv', 'canela.tv'], mode: 'external', note: '', subtitle: '' },
+  { id: 'xumo-play', title: 'Xumo Play', url: 'https://www.xumo.tv/', host: 'xumo.tv', aliases: ['xumo', 'xumo play', 'xumo.tv'], mode: 'external', note: '', subtitle: '' },
+  { id: 'fawesome', title: 'Fawesome', url: 'https://fawesome.tv/', host: 'fawesome.tv', aliases: ['fawesome', 'fawesome.tv'], mode: 'external', note: '', subtitle: '' },
+  { id: 'retrocrush', title: 'RetroCrush', url: 'https://www.retrocrush.tv/', host: 'retrocrush.tv', aliases: ['retrocrush', 'retro crush', 'retrocrush.tv'], mode: 'external', note: '', subtitle: '' },
 ];
 
 export const PLUTO_TV_TARGET: OfficialSiteTarget = OFFICIAL_FREE_SITE_SOURCES[0];
@@ -346,8 +346,8 @@ export const SourcesScreen: React.FC<SourcesScreenProps> = ({
     });
   };
 
-  const openExternal = (title: string, url: string) => {
-    onOpenOfficialSite({ title, url, subtitle: '', mode: 'iframe' });
+  const openExternal = (title: string, url: string, mode: OfficialSiteMode = 'iframe') => {
+    onOpenOfficialSite({ title, url, subtitle: '', mode });
   };
 
   const entries = useMemo<SourceEntry[]>(() => [
@@ -429,7 +429,7 @@ export const SourcesScreen: React.FC<SourcesScreenProps> = ({
       kind: 'external' as const,
       categories: ['external' as const],
       actionLabel: 'Abrir site' as const,
-      open: () => openExternal(official.title, official.url),
+      open: () => openExternal(official.title, official.url, official.mode),
     })),
     // openExternal só monta o alvo a partir das props atuais.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -988,7 +988,7 @@ export const SourcesScreen: React.FC<SourcesScreenProps> = ({
     <div className="min-h-screen pb-32">
       <header className="mx-auto flex max-w-2xl items-center justify-between gap-3 px-4 pt-safe sm:px-7">
         <div className="pt-3">
-          <YuCineLogo size="sm" />
+          <YuCineLogo size="md" />
           <h1 className="sr-only">Fontes</h1>
         </div>
         {(sourcesRefreshing || sourcesRefreshError || sourcesUpdatedAt > 0) && (

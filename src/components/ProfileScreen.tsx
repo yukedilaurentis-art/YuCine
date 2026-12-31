@@ -318,7 +318,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
           >
             <ChevronLeft className="h-5 w-5" />
           </button>
-          <YuCineLogo size="sm" />
+          <YuCineLogo size="md" />
           <h1 className="font-display text-[18px] font-bold tracking-tight text-[var(--yc-text)]">
             {subpageTitles[subpage]}
           </h1>
@@ -753,7 +753,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
           className="absolute inset-x-0 top-0 z-10 flex items-center justify-between px-4 sm:px-7"
           style={{ paddingTop: 'calc(var(--yc-safe-top) + 14px)' }}
         >
-          <YuCineLogo size="sm" wordmarkTone={isLight ? 'auto' : 'light'} />
+          <YuCineLogo size="md" wordmarkTone={isLight ? 'auto' : 'light'} />
           <button
             type="button"
             aria-label="Compartilhar"

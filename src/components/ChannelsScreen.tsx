@@ -200,7 +200,7 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
           >
             <ChevronLeft className="h-5 w-5" />
           </button>
-          <YuCineLogo size="sm" />
+          <YuCineLogo size="md" />
           <div className="flex min-w-0 items-center gap-2.5 flex-1">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[var(--yc-accent-soft)]">
               {selectedChannel.photoUrl ? (
@@ -307,7 +307,7 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
   return (
     <div className="min-h-screen pb-32 pt-safe">
       <header className="flex items-center justify-between px-4 sm:px-7 pt-3 pb-1">
-        <YuCineLogo size="sm" />
+        <YuCineLogo size="md" />
       </header>
 
       <div className="mx-auto max-w-6xl space-y-5 px-4 sm:px-7 pt-3">
