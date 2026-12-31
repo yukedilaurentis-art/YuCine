@@ -94,11 +94,20 @@ export default defineConfig(() => {
             {
               // Capa real da serie (TVmaze/iTunes): guardada no aparelho,
               // reabrir o app nao baixa de novo.
-              urlPattern: /^https:\/\/(static\.tvmaze\.com|is\d+-ssl\.mzstatic\.com|upload\.wikimedia\.org|commons\.wikimedia\.org|thumb\.wikimedia\.org)\/.*/i,
+              urlPattern: /^https:\/\/(image\.tmdb\.org|static\.tvmaze\.com|is\d+-ssl\.mzstatic\.com|upload\.wikimedia\.org|commons\.wikimedia\.org|thumb\.wikimedia\.org)\/.*/i,
               handler: 'CacheFirst',
               options: {
                 cacheName: 'yucine-web-posters-cache',
-                expiration: { maxEntries: 600, maxAgeSeconds: 60 * 60 * 24 * 30 },
+                expiration: { maxEntries: 1500, maxAgeSeconds: 60 * 60 * 24 * 60 },
+                cacheableResponse: { statuses: [0, 200] },
+              },
+            },
+            {
+              urlPattern: /^https:\/\/raw\.githubusercontent\.com\/thesubtleties\/sbtlTV-tmdb-cache\/.*/i,
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'yucine-catalogo-cache',
+                expiration: { maxEntries: 4, maxAgeSeconds: 60 * 60 * 24 * 7 },
                 cacheableResponse: { statuses: [0, 200] },
               },
             },
