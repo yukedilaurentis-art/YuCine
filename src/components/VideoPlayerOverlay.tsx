@@ -146,6 +146,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     );
   };
   const currentMiniPos = miniPos ? clampMiniPos(miniPos.x, miniPos.y) : miniDefaultPos();
+  useEffect(() => { if (!isExpanded) setMiniPos(null); }, [isExpanded]);
 
   const handleMiniPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (isExpanded) return;
@@ -576,7 +577,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
       className={
         isExpanded
           ? 'fixed inset-0 z-50 yc-bg-fixed flex flex-col overflow-hidden'
-          : 'fixed inset-0 z-[70] pointer-events-none'
+          : 'fixed inset-0 z-[100] pointer-events-none'
       }
     >
       {/* Player: o mesmo elemento <video> vira o quadradinho ao minimizar,
