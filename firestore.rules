@@ -31,7 +31,7 @@ service cloud.firestore {
     }
 
     function isValidSource(source) {
-      return source is string && source in ['telegram', 'drive', 'archive', 'wikimedia', 'mec', 'nasa', 'pexels', 'pixabay', 'catalog'];
+      return source is string && source in ['telegram', 'drive', 'archive', 'wikimedia', 'mec', 'nasa', 'pexels', 'pixabay', 'catalog', 'website'];
     }
 
     function isValidSafeUrl(url) {
@@ -115,6 +115,7 @@ service cloud.firestore {
         (!('username' in data) || (data.username is string && data.username.matches('^[a-z0-9][a-z0-9._]{1,22}[a-z0-9]$'))) &&
         (!('accentColor' in data) || data.accentColor in ['purple', 'pink', 'blue', 'orange', 'green', 'red']) &&
         (!('hiddenChannels' in data) || data.hiddenChannels is list) &&
+        (!('webSources' in data) || (data.webSources is list && data.webSources.size() <= 20)) &&
         (!('seriesOverrides' in data) || (data.seriesOverrides is list && data.seriesOverrides.size() <= 300)) &&
         (!('telegramSources' in data) || (data.telegramSources is map &&
           data.telegramSources.keys().hasOnly(['channels', 'groups', 'saved']) &&
@@ -209,6 +210,9 @@ service cloud.firestore {
         data.completed is bool &&
         data.year is string &&
         data.year.size() <= 12 &&
+        (!('seriesTitle' in data) || (data.seriesTitle is string && data.seriesTitle.size() <= 200)) &&
+        (!('seasonNumber' in data) || (data.seasonNumber is number && data.seasonNumber >= 0 && data.seasonNumber <= 1000)) &&
+        (!('episodeNumber' in data) || (data.episodeNumber is number && data.episodeNumber >= 0 && data.episodeNumber <= 100000)) &&
         data.updatedAt is timestamp;
     }
 
@@ -280,7 +284,7 @@ service cloud.firestore {
         isOwner(userId) &&
         isValidUserProfile(incoming()) &&
         incoming().keys().hasAll(['ownerId', 'displayName', 'theme', 'autoNextEpisode', 'defaultSpeed', 'defaultQuality', 'wifiOnlyDownloads', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['ownerId', 'displayName', 'photoUrl', 'username', 'hiddenChannels', 'telegramSources', 'seriesOverrides', 'theme', 'accentColor', 'autoNextEpisode', 'defaultSpeed', 'defaultQuality', 'wifiOnlyDownloads', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['ownerId', 'displayName', 'photoUrl', 'username', 'hiddenChannels', 'webSources', 'telegramSources', 'seriesOverrides', 'theme', 'accentColor', 'autoNextEpisode', 'defaultSpeed', 'defaultQuality', 'wifiOnlyDownloads', 'createdAt', 'updatedAt']) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isSignedIn() &&
@@ -290,7 +294,7 @@ service cloud.firestore {
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'username', 'hiddenChannels', 'telegramSources', 'seriesOverrides', 'theme', 'accentColor', 'autoNextEpisode', 'defaultSpeed', 'defaultQuality', 'wifiOnlyDownloads', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'username', 'hiddenChannels', 'webSources', 'telegramSources', 'seriesOverrides', 'theme', 'accentColor', 'autoNextEpisode', 'defaultSpeed', 'defaultQuality', 'wifiOnlyDownloads', 'updatedAt']);
       allow delete: if isSignedIn() && isValidId(userId) && isOwner(userId);
 
       // Private encrypted Telegram connection (strictly non-anonymous owners only)
@@ -358,7 +362,7 @@ service cloud.firestore {
           isValidWatchProgressItem(incoming()) &&
           incoming().videoKey == videoKey &&
           incoming().keys().hasAll(['ownerId', 'videoKey', 'source', 'title', 'channelId', 'channelName', 'posterUrl', 'streamUrl', 'positionSec', 'durationSec', 'completed', 'year', 'updatedAt']) &&
-          incoming().keys().hasOnly(['ownerId', 'videoKey', 'source', 'title', 'channelId', 'channelName', 'posterUrl', 'streamUrl', 'positionSec', 'durationSec', 'completed', 'year', 'updatedAt']) &&
+          incoming().keys().hasOnly(['ownerId', 'videoKey', 'source', 'title', 'channelId', 'channelName', 'posterUrl', 'streamUrl', 'positionSec', 'durationSec', 'completed', 'year', 'seriesTitle', 'seasonNumber', 'episodeNumber', 'updatedAt']) &&
           incoming().updatedAt == request.time;
         allow update: if isSignedIn() &&
           isValidId(userId) &&
@@ -368,7 +372,7 @@ service cloud.firestore {
           incoming().ownerId == existing().ownerId &&
           incoming().videoKey == existing().videoKey &&
           incoming().updatedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'channelId', 'channelName', 'posterUrl', 'streamUrl', 'positionSec', 'durationSec', 'completed', 'year', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'seriesTitle', 'seasonNumber', 'episodeNumber', 'channelId', 'channelName', 'posterUrl', 'streamUrl', 'positionSec', 'durationSec', 'completed', 'year', 'updatedAt']);
         allow delete: if isSignedIn() && isValidId(userId) && isValidId(videoKey) && isOwner(userId);
       }
 

@@ -60,7 +60,7 @@ export default defineConfig(() => {
           // Imagens pesadas nao usadas na abertura e copias duplicadas nao
           // entram no precache: instalar/atualizar fica bem mais leve e elas
           // baixam sob demanda se algum dia forem pedidas.
-          globIgnores: ['assets/aistudio/**', 'src/assets/**'],
+          globIgnores: ['assets/aistudio/**', 'src/assets/**', 'assets/hls-*.js'], // hls.js só baixa se tocar HLS fora do Safari
           navigateFallbackDenylist: [/^\/api\//],
           runtimeCaching: [
             {

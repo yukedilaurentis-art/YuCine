@@ -34,6 +34,7 @@ import {
   transcodeTelegramVideo,
 } from './server/telegram.js';
 import { isDriveId, proxyDrivePoster, streamDriveVideo } from './server/drive.js';
+import { handleWebSourceScan, streamWebSource } from './server/webSource.js';
 
 const PORT = Number(process.env.PORT || 3000);
 // Canal numerico, grupo basico (chat_123) ou Mensagens salvas (saved).
@@ -78,7 +79,10 @@ async function bootstrap() {
     res.json({ ok: true });
   });
 
-  app.post('/api/media-token', requireFirebaseAuth, requireNonAnonymous, (req: AuthedRequest, res) => {
+  // Anonimo (convidado) tambem recebe media token: e o que permite assistir
+  // fonte de site sem conta. Telegram continua exigindo conta de verdade nas
+  // rotas dele; o token sozinho nao abre sessao de ninguem.
+  app.post('/api/media-token', requireFirebaseAuth, (req: AuthedRequest, res) => {
     const token = issueMediaToken(req.user!.uid);
     res.json({ token });
   });
@@ -253,6 +257,22 @@ async function bootstrap() {
     const fileId = String(req.params.fileId || '');
     if (!uid || !isDriveId(fileId)) { res.status(401).json({ error: 'Sessão necessária.' }); return; }
     await streamDriveVideo(req, res, fileId);
+  });
+
+  // Fonte generica por URL: convidado anonimo pode adicionar; convidado
+  // local sem nenhuma conta nao (seria proxy publico). Stream so com token.
+  app.post('/api/web-source/scan', requireFirebaseAuth, async (req: AuthedRequest, res) => {
+    await handleWebSourceScan(req, res, req.user!.uid);
+  });
+
+  app.get('/api/web-source/stream', async (req, res) => {
+    const mt = String(req.query.mt || '');
+    const uid = verifyMediaToken(mt);
+    if (!uid) {
+      res.status(401).json({ error: 'Sessão necessária.' });
+      return;
+    }
+    await streamWebSource(req, res, String(req.query.url || ''), mt, uid);
   });
 
   app.get('/api/public/sources', (_req, res) => {
