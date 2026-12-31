@@ -6,6 +6,7 @@ import type { CatalogGenreRow } from '../lib/catalog';
 import { VideoPoster } from './VideoPoster';
 import { EpisodeEditButton } from './EpisodeEdit';
 import { YuCineLogo } from './YuCineLogo';
+import { useIncremental } from '../lib/useIncremental';
 
 interface SearchScreenProps {
   results: VideoItem[];
@@ -40,6 +41,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
     [genreRows, selectedGenre]
   );
   const showSuggestions = !hasSearched && !query.trim() && Boolean(suggestions);
+  const incremental = useIncremental(results, query, 60);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -47,12 +49,12 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
   };
 
   const renderCard = (item: VideoItem, queue: VideoItem[], widthClass = 'w-full') => (
-    <div key={item.videoKey} className={`relative ${widthClass}`}>
+    <div key={item.videoKey} className={`relative yc-virtual-card ${widthClass}`}>
       <button type="button" onClick={() => onPlay(item, queue)} className="yc-card group w-full">
         <div className="relative overflow-hidden rounded-2xl border border-[var(--yc-border)]">
           <VideoPoster
             src={item.posterUrl}
-            title={item.title}
+            title={workDisplayTitle(item)}
             year={item.year}
             customPoster={item.posterIsCustom}
             preferWebPoster={!item.posterIsCustom}
@@ -192,9 +194,12 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
               </p>
             </div>
           ) : (
-            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 items-start">
-              {results.map((item) => renderCard(item, results))}
-            </div>
+            <>
+              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 items-start">
+                {incremental.visible.map((item) => renderCard(item, results))}
+              </div>
+              {incremental.hasMore && <div ref={incremental.sentinelRef} className="h-10" aria-hidden="true" />}
+            </>
           )
         )}
       </div>

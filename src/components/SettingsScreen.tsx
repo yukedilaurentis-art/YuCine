@@ -41,6 +41,7 @@ import { DEFAULT_TELEGRAM_SOURCES } from '../../shared/types';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { ACCENT_COLORS } from '../../shared/types';
 import { isRealSourceWork } from '../../shared/workFilter';
+import { workDisplayTitle } from '../../shared/displayTitle';
 import { isVerifiedAccount } from '../lib/verified';
 import { isKnownTooShortDuration } from '../lib/dedupe';
 
@@ -68,6 +69,8 @@ interface SettingsScreenProps {
   lists: UserWatchList[];
   ratings: Record<string, UserRatingRecord>;
   initialPage?: SettingsPage;
+  page?: SettingsPage;
+  onPageChange?: (page: SettingsPage) => void;
   onBackToProfile: () => void;
   onOpenLibraryLists: () => void;
   onRemoveRating: (ratingKey: string) => Promise<void>;
@@ -120,6 +123,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   lists,
   ratings,
   initialPage = 'root',
+  page: controlledPage,
+  onPageChange,
   onBackToProfile,
   onOpenLibraryLists,
   onRemoveRating,
@@ -146,7 +151,12 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onOpenChannel,
   onOpenWebSource,
 }) => {
-  const [page, setPage] = useState<SettingsPage>(initialPage);
+  const [internalPage, setInternalPage] = useState<SettingsPage>(initialPage);
+  const page = controlledPage ?? internalPage;
+  const setPage = (next: SettingsPage) => {
+    setInternalPage(next);
+    onPageChange?.(next);
+  };
   const [openedTgFromAccount, setOpenedTgFromAccount] = useState(false);
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
@@ -384,14 +394,14 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
   const accentOptions: AccentColor[] = ['purple', 'pink', 'blue', 'orange', 'green', 'red'];
 
-  const ratingEntries = Object.values(ratings);
+  const ratingEntries = Object.values(ratings).filter((entry) => Boolean(workDisplayTitle(entry)));
 
   return (
     <div className="fixed inset-0 z-30 overflow-y-auto yc-bg-fixed pb-36">
       {/* Clean Header WITHOUT Banner Image matching image_de0a7ed7.webp */}
       <header
         className="sticky top-0 z-20 flex items-center gap-3.5 px-4 sm:px-7 pb-4 bg-[var(--yc-bg-fixed)]/85 backdrop-blur-xl"
-        style={{ paddingTop: 'calc(env(safe-area-inset-top, 0px) + 16px)' }}
+        style={{ paddingTop: 'calc(var(--yc-safe-top) + 16px)' }}
       >
         <button
           type="button"
@@ -594,11 +604,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                       : !isKnownTooShortDuration(item.duration));
                   const hasVideos = visibleItems.length > 0;
                   const indexing = driveIndexingIds.has(source.id) || sourcesRefreshing;
-                  const linkCount = Math.max(
-                    source.linkCount || 0,
-                    (source.driveIndex?.length || 0)
-                      + (source.items || []).filter((item) => item.source === 'website' && isRealSourceWork(item)).length,
-                  );
+                  const linkCount = Math.max(source.driveIndex?.length || 0, source.driveLinkCount || 0);
                   return (
                     <div key={source.id} className="flex items-center gap-2 px-2 py-2">
                       <button
@@ -1086,7 +1092,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               ratingEntries.map((r) => (
                 <div key={r.ratingKey} className="flex items-center justify-between gap-3 px-4 py-3.5">
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-[15px] font-medium text-[var(--yc-text)]">{r.title}</p>
+                    <p className="truncate text-[15px] font-medium text-[var(--yc-text)]">{workDisplayTitle(r)}</p>
                     {r.comment && <p className="mt-1 text-[13px] leading-snug yc-muted">{r.comment}</p>}
                     <div className="mt-1 flex items-center gap-1 text-amber-400">
                       {Array.from({ length: r.stars }).map((_, i) => (

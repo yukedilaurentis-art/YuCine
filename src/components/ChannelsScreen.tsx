@@ -10,6 +10,7 @@ import { formatDuration } from '../lib/format';
 import { VideoPoster } from './VideoPoster';
 import { EpisodeEditButton } from './EpisodeEdit';
 import { YuCineLogo } from './YuCineLogo';
+import { useIncremental } from '../lib/useIncremental';
 
 interface ChannelsScreenProps {
   channels: ChannelItem[];
@@ -149,6 +150,8 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
     [linkedVideos, videos, selectedChannel?.title]
   );
 
+  const incremental = useIncremental(displayVideos, selectedChannel?.id || '', 60);
+
   // Canal de serie com muita temporada: a primeira pagina pode comecar na
   // temporada 6. Carrega as paginas anteriores sozinho, em segundo plano,
   // ate a serie comecar da temporada 1 (ou acabar o canal).
@@ -187,8 +190,8 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
   // Dedicated Channel Detail View
   if (selectedChannel) {
     return (
-      <div className="min-h-screen pb-36 pt-safe yc-slide-in">
-        <header className="sticky top-0 z-20 flex items-center gap-3 px-5 sm:px-7 py-3 bg-[var(--yc-bg)]/90 backdrop-blur-xl border-b yc-divider">
+      <div className="min-h-screen pb-36 yc-slide-in">
+        <header className="sticky top-0 z-20 flex items-center gap-3 px-5 sm:px-7 pb-3 yc-safe-header bg-[var(--yc-bg)]/90 backdrop-blur-xl border-b yc-divider">
           <button
             type="button"
             aria-label="Voltar"
@@ -245,8 +248,8 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
           ) : (
             <>
               <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 items-start">
-                {displayVideos.map((item) => (
-                  <div key={item.videoKey} className="relative w-full">
+                {incremental.visible.map((item) => (
+                  <div key={item.videoKey} className="relative w-full yc-virtual-card">
                   <button
                     type="button"
                     onClick={() => onPlay(item, displayVideos)}
@@ -255,7 +258,7 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
                     <div className="relative overflow-hidden rounded-2xl border border-[var(--yc-border)]">
                       <VideoPoster
                         src={item.posterUrl}
-                        title={item.title}
+                        title={workDisplayTitle(item)}
                         year={item.year}
                         customPoster={item.posterIsCustom}
                         preferWebPoster={Boolean(!item.posterIsCustom && item.source === 'catalog' && !(item.videoKey || '').includes('_fonte_'))}
@@ -278,6 +281,7 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
                   </div>
                 ))}
               </div>
+              {incremental.hasMore && <div ref={incremental.sentinelRef} className="h-10" aria-hidden="true" />}
 
               {nextOffsetId > 0 && (
                 <div className="flex justify-center pt-2">

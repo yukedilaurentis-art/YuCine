@@ -70,27 +70,36 @@ function loadPosterBlob(url: string, key: string): Promise<string> {
   return promise;
 }
 
+const nearBlackCache = new Map<string, boolean>();
 function isNearBlack(img: HTMLImageElement): boolean {
+  const key = img.currentSrc || img.src;
+  const cached = nearBlackCache.get(key);
+  if (cached !== undefined) return cached;
+  let result = false;
   try {
-    if (!img.naturalWidth) return true;
-    const canvas = document.createElement('canvas');
-    canvas.width = 16; canvas.height = 16;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return false;
-    ctx.drawImage(img, 0, 0, 16, 16);
-    const px = ctx.getImageData(0, 0, 16, 16).data;
-    let sum = 0; let max = 0;
-    for (let i = 0; i < px.length; i += 4) {
-      const lum = 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2];
-      sum += lum; if (lum > max) max = lum;
+    if (!img.naturalWidth) result = true;
+    else {
+      const canvas = document.createElement('canvas');
+      canvas.width = 16; canvas.height = 16;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.drawImage(img, 0, 0, 16, 16);
+        const px = ctx.getImageData(0, 0, 16, 16).data;
+        let sum = 0; let max = 0;
+        for (let i = 0; i < px.length; i += 4) {
+          const lum = 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2];
+          sum += lum; if (lum > max) max = lum;
+        }
+        result = sum / (px.length / 4) < 7 && max < 24;
+      }
     }
-    return sum / (px.length / 4) < 7 && max < 24;
-  } catch {
-    return false;
-  }
+  } catch { result = false; }
+  if (nearBlackCache.size > 800) nearBlackCache.clear();
+  nearBlackCache.set(key, result);
+  return result;
 }
 
-export const VideoPoster: React.FC<VideoPosterProps> = ({
+export const VideoPoster: React.FC<VideoPosterProps> = React.memo(({
   src,
   title,
   channelName,
@@ -121,6 +130,8 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
   const [webLoaded, setWebLoaded] = useState<boolean>(false);
   const [webResolved, setWebResolved] = useState<boolean>(Boolean(cachedWeb));
   const [webWanted, setWebWanted] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const [nearViewport, setNearViewport] = useState(priority);
   const [exhausted, setExhausted] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const attemptsRef = useRef(0);
@@ -129,6 +140,20 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
   const lastKeyRef = useRef(srcKey);
   const webTitleKey = `${preferWebPoster ? 'series' : 'movie'}:${searchTitle}:${year || ''}:${officialPosterOnly ? 'oficial' : 'normal'}:${directPosterIsOfficial ? 'catalogo' : ''}`;
   const lastWebTitleRef = useRef(webTitleKey);
+
+  useEffect(() => {
+    if (priority || nearViewport) return;
+    const el = rootRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') { setNearViewport(true); return; }
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        setNearViewport(true);
+        observer.disconnect();
+      }
+    }, { rootMargin: '700px 400px' });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [priority, nearViewport]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -199,20 +224,21 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
   // Capa da internet: serie busca ja na abertura; filme so sem capa da
   // fonte ou depois de falha dela.
   useEffect(() => {
+    if (!nearViewport) return;
     if (disableWebPoster || hasDirectCover) { setWebPoster(''); setWebSrc(''); setWebLoaded(false); setWebResolved(true); return; }
     if (webPoster) { setWebResolved(true); return; }
     if (directSrc || customPoster) { setWebResolved(true); return; }
     const cleanTitle = cleanPosterSearchTitle(searchTitle || '');
     if (cleanTitle.length < 2) { setWebResolved(true); return; }
     let active = true;
-    void fetchWebPoster(cleanTitle, year, preferWebPoster).then((art) => {
+    void fetchWebPoster(cleanTitle, year, preferWebPoster, priority ? 10 : 0).then((art) => {
       if (!active) return;
       if (art) setWebPoster(art);
       setWebResolved(true);
     });
     return () => { active = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [webWanted, webPoster, tgLoaded, preferWebPoster, webTitleKey]);
+  }, [nearViewport, webWanted, webPoster, tgLoaded, preferWebPoster, webTitleKey]);
 
   // Baixa a capa da internet uma vez e guarda o blob: voltar a tela nao
   // baixa de novo. Externa sem CORS cai para a URL direta (img exibe igual).
@@ -237,7 +263,7 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
 
   const tgWanted = webResolved && !webPoster || tgDelayPassed;
   useEffect(() => {
-    if (!src || directSrc || hasDirectCover || !isSafeMediaUrl(src) || exhausted || !tgWanted) return;
+    if (!nearViewport || !src || directSrc || hasDirectCover || !isSafeMediaUrl(src) || exhausted || !tgWanted) return;
     if (officialPosterOnly && !directPosterIsOfficial && !customPoster) return;
     const cached = blobCache.get(srcKey);
     if (cached) { setTgSrc(cached); setTgLoaded(true); return; }
@@ -253,7 +279,7 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
       });
     return () => { active = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [srcKey, attempt, exhausted, tgWanted]);
+  }, [nearViewport, srcKey, attempt, exhausted, tgWanted]);
 
   const aspectClass = aspect === 'hero'
     ? 'aspect-[16/10]'
@@ -269,6 +295,7 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
 
   return (
     <div
+      ref={rootRef}
       className={`relative overflow-hidden ${aspectClass} ${className}`}
       style={{ background: posterGradientFor(fallbackTitle) }}
     >
@@ -350,4 +377,4 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
       )}
     </div>
   );
-};
+});

@@ -131,7 +131,7 @@ const HorizontalRow: React.FC<{
   };
 
   return (
-    <section className="space-y-3">
+    <section className="space-y-3 yc-virtual-row">
       <div className="flex items-center justify-between px-4 sm:px-7">
         <h2 className="font-display text-[20px] font-semibold tracking-tight text-[var(--yc-text)]">
           {title}
@@ -186,7 +186,7 @@ const VideoCard: React.FC<{
 }> = ({ item, queue, priority = false, onPlay, onEditEpisode, compact = false }) => {
   const label = item.audioType || item.genre;
   return (
-    <div className={`relative shrink-0 snap-start ${compact ? "w-[104px] sm:w-[120px]" : "w-[132px] sm:w-[156px]"}`}>
+    <div className={`relative shrink-0 snap-start yc-virtual-card ${compact ? "w-[104px] sm:w-[120px]" : "w-[132px] sm:w-[156px]"}`}>
       <button
         type="button"
         onClick={() => onPlay(item, queue)}
@@ -195,7 +195,7 @@ const VideoCard: React.FC<{
         <div className="relative aspect-[3/4] overflow-hidden rounded-[18px] border border-[var(--yc-border)] bg-black/20">
           <VideoPoster
             src={item.posterUrl}
-            title={item.title}
+            title={workDisplayTitle(item)}
             year={item.year}
             customPoster={item.posterIsCustom}
             preferWebPoster={!item.posterIsCustom}
@@ -412,7 +412,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             ) : (
               <VideoPoster
                 src={heroItem.posterUrl}
-                title={heroItem.title}
+                title={workDisplayTitle(heroItem)}
                 year={heroItem.year}
                 customPoster={heroItem.posterIsCustom}
                 preferWebPoster={!heroItem.posterIsCustom}

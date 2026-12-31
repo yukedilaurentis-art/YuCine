@@ -233,7 +233,7 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
   };
 
   const recommendationItems = recommendations
-    .filter((candidate) => candidate.videoKey !== item.videoKey)
+    .filter((candidate) => candidate.videoKey !== item.videoKey && Boolean(workDisplayTitle(candidate)))
     .slice(0, 12);
   const selectedEpisodeData = visibleEpisodes.find((episode) => episode.episode === selectedEpisode) || visibleEpisodes[0];
   const selectedEpisodeSource = selectedEpisodeData
@@ -241,16 +241,16 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
     : undefined;
 
   return (
-    <div className="fixed inset-0 z-[45] overflow-y-auto yc-bg-fixed pb-36">
+    <div className="fixed inset-0 z-[45] overflow-y-auto yc-bg-fixed pb-36 yc-catalog-top">
       <section className="relative w-full overflow-hidden bg-black aspect-[16/10] max-h-[460px] sm:aspect-[21/9]">
         <>
             {item.backdropUrl ? (
               <img src={item.backdropUrl} alt="" className="absolute inset-0 h-full w-full object-cover object-[center_68%]" />
             ) : (
-              <VideoPoster src={item.posterUrl} title={item.title} year={item.year} customPoster={item.posterIsCustom} officialPosterOnly directPosterIsOfficial={item.source === 'catalog'} aspect="hero" priority className="absolute inset-0 h-full w-full" />
+              <VideoPoster src={item.posterUrl} title={workDisplayTitle(item)} year={item.year} customPoster={item.posterIsCustom} officialPosterOnly directPosterIsOfficial={item.source === 'catalog'} aspect="hero" priority className="absolute inset-0 h-full w-full" />
             )}
             <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black via-black/20 to-black/35" />
-            <div className="absolute inset-x-0 top-0 z-10 flex items-center justify-between px-5 sm:px-7 pt-safe">
+            <div className="absolute inset-x-0 top-0 z-10 flex items-center justify-between px-5 sm:px-7">
               <button type="button" aria-label="Voltar" onClick={onBack} className="mt-3 flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/20 bg-black/35 text-white backdrop-blur-xl">
                 <ChevronLeft className="h-5 w-5" />
               </button>
@@ -423,7 +423,7 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
                     className="flex w-full items-center gap-3.5 rounded-3xl yc-surface p-3 text-left transition hover:opacity-90"
                   >
                     <span className="relative aspect-video w-[132px] shrink-0 overflow-hidden rounded-2xl border border-[var(--yc-border)]">
-                      <VideoPoster src={item.backdropUrl || item.posterUrl} title={item.title} year={item.year} customPoster={item.posterIsCustom} officialPosterOnly directPosterIsOfficial={item.source === 'catalog'} aspect="video" className="h-full w-full" />
+                      <VideoPoster src={item.backdropUrl || item.posterUrl} title={workDisplayTitle(item)} year={item.year} customPoster={item.posterIsCustom} officialPosterOnly directPosterIsOfficial={item.source === 'catalog'} aspect="video" className="h-full w-full" />
                       <span className="absolute inset-0 flex items-center justify-center bg-black/25 text-white"><Play className="h-6 w-6 fill-current" /></span>
                     </span>
                     <span className="min-w-0 flex-1">
@@ -446,7 +446,7 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
               {recommendationItems.map((candidate) => (
                 <button key={candidate.videoKey} type="button" onClick={() => onOpenWork ? onOpenWork(candidate, recommendationItems) : onWatch(candidate, recommendationItems)} className="min-w-0 text-left">
                   <span className="block aspect-[3/4] overflow-hidden rounded-[16px] border border-[var(--yc-border)] bg-black/20">
-                    <VideoPoster src={candidate.posterUrl} title={candidate.title} year={candidate.year} officialPosterOnly directPosterIsOfficial={candidate.source === 'catalog'} webPosterTitle={candidate.posterSearchTitle || candidate.title} aspect="poster" className="h-full w-full" />
+                    <VideoPoster src={candidate.posterUrl} title={workDisplayTitle(candidate)} year={candidate.year} officialPosterOnly directPosterIsOfficial={candidate.source === 'catalog'} webPosterTitle={candidate.posterSearchTitle || candidate.title} aspect="poster" className="h-full w-full" />
                   </span>
                   <span className="yc-card-title text-[12.5px] font-semibold text-[var(--yc-text)]">{workDisplayTitle(candidate)}</span>
                   <span className="mt-0.5 block text-[11px] yc-muted">{candidate.year}</span>

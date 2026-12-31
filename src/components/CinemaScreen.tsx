@@ -45,7 +45,7 @@ function dedupe(items: VideoItem[]): VideoItem[] {
 }
 
 const Row: React.FC<{ title: string; children: React.ReactNode }> = ({ title, children }) => (
-  <section className="space-y-3">
+  <section className="space-y-3 yc-virtual-row">
     <div className="flex items-center justify-between px-4 sm:px-7">
       <h2 className="font-display text-[20px] font-semibold tracking-tight text-[var(--yc-text)]">{title}</h2>
       <ChevronRight className="h-5 w-5 text-[var(--yc-text-muted)]" />
@@ -76,7 +76,7 @@ const Card: React.FC<{
       <div className="relative aspect-[3/4] min-w-0 flex-1 overflow-hidden rounded-[18px] border border-[var(--yc-border)] bg-black/20">
         <VideoPoster
           src={item.posterUrl}
-          title={item.title}
+          title={workDisplayTitle(item)}
           year={item.year}
           officialPosterOnly
           directPosterIsOfficial={item.source === 'catalog'}
@@ -189,7 +189,7 @@ export const CinemaScreen: React.FC<CinemaScreenProps> = ({
             {hero.backdropUrl ? (
               <img src={hero.backdropUrl} alt="" className="absolute inset-0 h-full w-full object-cover object-center" />
             ) : (
-              <VideoPoster src={hero.posterUrl} title={hero.title} year={hero.year} officialPosterOnly directPosterIsOfficial aspect="hero" priority className="absolute inset-0 h-full w-full" />
+              <VideoPoster src={hero.posterUrl} title={workDisplayTitle(hero)} year={hero.year} officialPosterOnly directPosterIsOfficial aspect="hero" priority className="absolute inset-0 h-full w-full" />
             )}
             <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black via-black/30 to-black/25" />
             <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-black/55 via-transparent to-transparent" />
@@ -255,7 +255,7 @@ export const CinemaScreen: React.FC<CinemaScreenProps> = ({
         )}
 
         {(tab === 'discover' || tab === 'soon') && monthGroups.length > 0 && (
-          <section className="space-y-3">
+          <section className="space-y-3 yc-virtual-row">
             <div className="flex items-center justify-between px-4 sm:px-7">
               <h2 className="font-display text-[20px] font-semibold tracking-tight text-[var(--yc-text)]">Lançamentos</h2>
               <ChevronRight className="h-5 w-5 text-[var(--yc-text-muted)]" />
@@ -273,7 +273,7 @@ export const CinemaScreen: React.FC<CinemaScreenProps> = ({
           </section>
         )}
 
-        <section className="space-y-3">
+        <section className="space-y-3 yc-virtual-row">
           <div className="flex items-center justify-between px-4 sm:px-7">
             <h2 className="font-display text-[20px] font-semibold tracking-tight text-[var(--yc-text)]">Mais populares</h2>
             <ChevronRight className="h-5 w-5 text-[var(--yc-text-muted)]" />

@@ -61,7 +61,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
     videoKey: h.videoKey,
     source: h.source,
     title: progressDisplayTitle(h),
-    seriesTitle: h.seriesTitle,
+    seriesTitle: workDisplayTitle(h) || undefined,
     seasonNumber: h.seasonNumber,
     episodeNumber: h.episodeNumber,
     channelId: h.channelId,
@@ -141,7 +141,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                     className="flex min-w-0 flex-1 items-center gap-3 text-left"
                   >
                     <div className="h-[72px] w-[54px] shrink-0 overflow-hidden rounded-xl">
-                      <VideoPoster src={item.posterUrl} title={item.title} year={item.year} customPoster={item.posterIsCustom} officialPosterOnly directPosterIsOfficial={item.source === 'catalog'} preferWebPoster={Boolean(item.episodes?.length || item.posterSearchTitle)} webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title} aspect="video" className="h-full w-full" />
+                      <VideoPoster src={item.posterUrl} title={workDisplayTitle(item)} year={item.year} customPoster={item.posterIsCustom} officialPosterOnly directPosterIsOfficial={item.source === 'catalog'} preferWebPoster={Boolean(item.episodes?.length || item.posterSearchTitle)} webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title} aspect="video" className="h-full w-full" />
                     </div>
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-[14px] font-semibold text-[var(--yc-text)]">{workDisplayTitle(item)}</p>
@@ -206,7 +206,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                         className="flex min-w-0 flex-1 items-center gap-3 text-left"
                       >
                         <div className="h-[72px] w-[54px] shrink-0 overflow-hidden rounded-xl">
-                          <VideoPoster src={item.posterUrl} title={item.title} year={item.year} customPoster={item.posterIsCustom} officialPosterOnly directPosterIsOfficial={item.source === 'catalog'} preferWebPoster={Boolean(item.episodes?.length || item.posterSearchTitle)} webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title} aspect="video" className="h-full w-full" />
+                          <VideoPoster src={item.posterUrl} title={workDisplayTitle(item)} year={item.year} customPoster={item.posterIsCustom} officialPosterOnly directPosterIsOfficial={item.source === 'catalog'} preferWebPoster={Boolean(item.episodes?.length || item.posterSearchTitle)} webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title} aspect="video" className="h-full w-full" />
                         </div>
                         <div className="min-w-0 flex-1">
                           <p className="truncate text-[14px] font-semibold text-[var(--yc-text)]">{workDisplayTitle(item)}</p>
@@ -303,7 +303,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                         className="flex min-w-0 flex-1 items-center gap-3 text-left"
                       >
                         <div className="relative h-[72px] w-[54px] shrink-0 overflow-hidden rounded-xl">
-                          <VideoPoster src={h.posterUrl} title={h.seriesTitle || progressDisplayTitle(h)} year={h.year} officialPosterOnly webPosterTitle={h.seriesTitle || progressDisplayTitle(h)} aspect="video" className="h-full w-full" />
+                          <VideoPoster src={h.posterUrl} title={workDisplayTitle(h) || progressDisplayTitle(h)} year={h.year} officialPosterOnly webPosterTitle={workDisplayTitle(h) || progressDisplayTitle(h)} aspect="video" className="h-full w-full" />
                           <div className="absolute inset-x-0 bottom-0 h-1 bg-white/25">
                             <div
                               className="h-full bg-gradient-to-r from-blue-400 to-violet-500"

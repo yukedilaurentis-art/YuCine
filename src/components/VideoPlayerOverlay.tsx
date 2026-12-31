@@ -633,7 +633,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     <div
       className={
         isExpanded
-          ? 'fixed inset-x-0 top-0 z-[90] aspect-[16/10] max-h-[460px] w-full overflow-hidden bg-black shadow-2xl shadow-black/60 sm:aspect-[21/9]'
+          ? 'fixed inset-x-0 yc-player-top z-[90] aspect-[16/10] max-h-[460px] w-full overflow-hidden bg-black shadow-2xl shadow-black/60 sm:aspect-[21/9]'
           : 'fixed inset-0 z-[100] pointer-events-none'
       }
     >

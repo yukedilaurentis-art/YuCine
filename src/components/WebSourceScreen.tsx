@@ -7,6 +7,7 @@ import { groupDuplicateVideos, withoutTooShortVideos } from '../lib/dedupe';
 import { linkSourceItems } from '../lib/catalogLink';
 import { formatDuration } from '../lib/format';
 import { VideoPoster } from './VideoPoster';
+import { useIncremental } from '../lib/useIncremental';
 
 interface WebSourceScreenProps {
   source: WebSource;
@@ -61,11 +62,9 @@ export const WebSourceScreen: React.FC<WebSourceScreenProps> = ({
     });
   }, [displayItems, query]);
 
-  const linkCount = Math.max(
-    source.linkCount || 0,
-    (source.driveIndex?.length || 0)
-      + (source.items || []).filter((item) => item.source === 'website' && isRealSourceWork(item)).length,
-  );
+  // "N links" é só Drive; vídeo de servidor externo não entra na conta.
+  const incremental = useIncremental(visibleItems, `${source.id}:${query}`, 60);
+  const linkCount = Math.max(source.driveIndex?.length || 0, source.driveLinkCount || 0);
   const hasVideos = displayItems.length > 0;
 
   const openItem = (item: VideoItem) => {
@@ -80,7 +79,7 @@ export const WebSourceScreen: React.FC<WebSourceScreenProps> = ({
 
   return (
     <div className="fixed inset-0 z-40 overflow-y-auto yc-bg-fixed pb-36 yc-slide-in">
-      <header className="sticky top-0 z-20 border-b yc-divider bg-[var(--yc-bg)]/90 px-5 py-3 backdrop-blur-xl sm:px-7">
+      <header className="sticky top-0 z-20 border-b yc-divider bg-[var(--yc-bg)]/90 px-5 pb-3 yc-safe-header backdrop-blur-xl sm:px-7">
         <div className="mx-auto flex max-w-5xl items-center gap-3">
           <button
             type="button"
@@ -124,8 +123,9 @@ export const WebSourceScreen: React.FC<WebSourceScreenProps> = ({
         </label>
 
         {visibleItems.length > 0 ? (
+          <>
           <div className="mt-6 grid grid-cols-3 gap-x-3 gap-y-6 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6">
-            {visibleItems.map((item) => {
+            {incremental.visible.map((item) => {
               const episodeCount = item.episodes?.length || 0;
               const detail = episodeCount
                 ? `${episodeCount} ${episodeCount === 1 ? 'episódio' : 'episódios'}`
@@ -137,16 +137,16 @@ export const WebSourceScreen: React.FC<WebSourceScreenProps> = ({
                   key={item.videoKey}
                   type="button"
                   onClick={() => openItem(item)}
-                  className="group min-w-0 text-left"
+                  className="group min-w-0 text-left yc-virtual-card"
                 >
                   <span className="relative block overflow-hidden rounded-[18px] yc-surface">
                     <VideoPoster
                       src={item.posterUrl}
-                      title={item.title}
+                      title={workDisplayTitle(item)}
                       year={item.year}
                       aspect="poster"
                       preferWebPoster={episodeCount > 0}
-                      webPosterTitle={item.posterSearchTitle || item.rawTitle || item.title}
+                      webPosterTitle={workDisplayTitle(item)}
                       customPoster={item.posterIsCustom}
                       directPosterIsOfficial={item.source === 'catalog' || Boolean(item.linkedSource)}
                     />
@@ -164,6 +164,8 @@ export const WebSourceScreen: React.FC<WebSourceScreenProps> = ({
               );
             })}
           </div>
+          {incremental.hasMore && <div ref={incremental.sentinelRef} className="h-10" aria-hidden="true" />}
+          </>
         ) : (
           <div className="mt-10 rounded-[26px] yc-glass-panel px-5 py-10 text-center">
             {indexing ? (

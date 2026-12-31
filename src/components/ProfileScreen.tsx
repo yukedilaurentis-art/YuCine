@@ -75,6 +75,8 @@ interface ProfileScreenProps {
   ) => Promise<{ ok: boolean; error?: string; mode?: 'linked' | 'updated' }>;
   onOpenSettings: () => void;
   onLogout: () => void;
+  subpage?: ProfileSubpage;
+  onSubpageChange?: (subpage: ProfileSubpage) => void;
 }
 
 const YUAPPS_CATALOG = [
@@ -145,8 +147,15 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
   onUpdatePassword,
   onOpenSettings,
   onLogout,
+  subpage: controlledSubpage,
+  onSubpageChange,
 }) => {
-  const [subpage, setSubpage] = useState<ProfileSubpage>('root');
+  const [internalSubpage, setInternalSubpage] = useState<ProfileSubpage>('root');
+  const subpage = controlledSubpage ?? internalSubpage;
+  const setSubpage = (next: ProfileSubpage) => {
+    setInternalSubpage(next);
+    onSubpageChange?.(next);
+  };
   const [sharedCopied, setSharedCopied] = useState(false);
 
   // Edit profile form
@@ -173,7 +182,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
   }, [userName, userPhoto]);
 
   const isLight = theme === 'light';
-  const ratingEntries = Object.values(ratings);
+  const ratingEntries = Object.values(ratings).filter((entry) => Boolean(workDisplayTitle(entry)));
   const continueEntries = history.filter((h) => !h.completed && h.positionSec > 5);
   const handleHandle = username ? `@${username}` : '@convidado';
 
@@ -299,8 +308,8 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
   // Dedicated Perfil Subpages (Back ALWAYS returns strictly to Perfil root)
   if (subpage !== 'root') {
     return (
-      <div className="min-h-screen yc-bg pb-36 pt-safe">
-        <header className="sticky top-0 z-20 flex items-center gap-3 px-4 sm:px-7 pt-4 pb-3 bg-[var(--yc-bg)]/85 backdrop-blur-xl">
+      <div className="min-h-screen yc-bg pb-36">
+        <header className="sticky top-0 z-20 flex items-center gap-3 px-4 sm:px-7 pb-3 yc-safe-header bg-[var(--yc-bg)]/85 backdrop-blur-xl">
           <button
             type="button"
             aria-label="Voltar para o Perfil"
@@ -398,7 +407,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
                                 className="flex min-w-0 flex-1 items-center gap-3 text-left"
                               >
                                 <div className="h-16 w-12 shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
-                                  <VideoPoster src={item.posterUrl} title={item.title} year={item.year} customPoster={item.posterIsCustom} officialPosterOnly directPosterIsOfficial={item.source === 'catalog'} preferWebPoster={Boolean(item.episodes?.length || item.posterSearchTitle)} webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title} aspect="video" className="h-full w-full" />
+                                  <VideoPoster src={item.posterUrl} title={workDisplayTitle(item)} year={item.year} customPoster={item.posterIsCustom} officialPosterOnly directPosterIsOfficial={item.source === 'catalog'} preferWebPoster={Boolean(item.episodes?.length || item.posterSearchTitle)} webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title} aspect="video" className="h-full w-full" />
                                 </div>
                                 <div className="min-w-0 flex-1">
                                   <p className="truncate text-[14.5px] font-semibold text-[var(--yc-text)]">{workDisplayTitle(item)}</p>
@@ -441,7 +450,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
                       className="flex min-w-0 flex-1 items-center gap-3 text-left"
                     >
                       <div className="h-16 w-12 shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
-                        <VideoPoster src={item.posterUrl} title={item.title} year={item.year} customPoster={item.posterIsCustom} officialPosterOnly directPosterIsOfficial={item.source === 'catalog'} preferWebPoster={Boolean(item.episodes?.length || item.posterSearchTitle)} webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title} aspect="video" className="h-full w-full" />
+                        <VideoPoster src={item.posterUrl} title={workDisplayTitle(item)} year={item.year} customPoster={item.posterIsCustom} officialPosterOnly directPosterIsOfficial={item.source === 'catalog'} preferWebPoster={Boolean(item.episodes?.length || item.posterSearchTitle)} webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title} aspect="video" className="h-full w-full" />
                       </div>
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-[14.5px] font-semibold text-[var(--yc-text)]">{workDisplayTitle(item)}</p>
@@ -474,7 +483,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
                 ratingEntries.map((record) => (
                   <div key={record.ratingKey} className="flex items-center justify-between gap-3 px-4 py-3.5">
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-[15px] font-medium text-[var(--yc-text)]">{record.title}</p>
+                      <p className="truncate text-[15px] font-medium text-[var(--yc-text)]">{workDisplayTitle(record)}</p>
                       {record.comment && (
                         <p className="mt-1 text-[13px] leading-snug yc-muted">{record.comment}</p>
                       )}
@@ -522,7 +531,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
                     videoKey: entry.videoKey,
                     source: entry.source,
                     title: progressDisplayTitle(entry),
-                    seriesTitle: entry.seriesTitle,
+                    seriesTitle: workDisplayTitle(entry) || undefined,
                     seasonNumber: entry.seasonNumber,
                     episodeNumber: entry.episodeNumber,
                     channelId: entry.channelId,
@@ -541,7 +550,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
                         className="flex min-w-0 flex-1 items-center gap-3 text-left"
                       >
                         <div className="relative h-16 w-12 shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
-                          <VideoPoster src={entry.posterUrl} title={entry.seriesTitle || progressDisplayTitle(entry)} year={entry.year} officialPosterOnly webPosterTitle={entry.seriesTitle || progressDisplayTitle(entry)} aspect="video" className="h-full w-full" />
+                          <VideoPoster src={entry.posterUrl} title={workDisplayTitle(entry) || progressDisplayTitle(entry)} year={entry.year} officialPosterOnly webPosterTitle={workDisplayTitle(entry) || progressDisplayTitle(entry)} aspect="video" className="h-full w-full" />
                         </div>
                         <div className="min-w-0 flex-1">
                           <p className="truncate text-[14.5px] font-semibold text-[var(--yc-text)]">{progressDisplayTitle(entry)}</p>
@@ -741,7 +750,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
         {/* Top Bar over Banner */}
         <div
           className="absolute inset-x-0 top-0 z-10 flex items-center justify-between px-4 sm:px-7"
-          style={{ paddingTop: 'calc(env(safe-area-inset-top, 0px) + 14px)' }}
+          style={{ paddingTop: 'calc(var(--yc-safe-top) + 14px)' }}
         >
           <YuCineLogo size="md" wordmarkTone={isLight ? 'auto' : 'light'} />
           <button
