@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, EyeOff, Loader2, Tv } from 'lucide-react';
 import type { ChannelItem, SeriesOverride, VideoItem } from '../../shared/types';
 import { fetchPublicCatalog, fetchTelegramChannelVideos } from '../lib/api';
-import { groupDuplicateVideos } from '../lib/dedupe';
+import { groupDuplicateVideos, withoutTooShortVideos } from '../lib/dedupe';
 import { linkSourceItems } from '../lib/catalogLink';
 import { channelDisplayVideos } from '../lib/channelDisplay';
 import { formatDuration } from '../lib/format';
@@ -141,7 +141,10 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
   );
 
   const displayVideos = useMemo(
-    () => channelDisplayVideos(linkedVideos, videos, selectedChannel?.title),
+    () => withoutTooShortVideos(
+      channelDisplayVideos(linkedVideos, videos, selectedChannel?.title),
+      { requireVisibleSource: true, hideShortCatalog: true }
+    ),
     [linkedVideos, videos, selectedChannel?.title]
   );
 
@@ -157,12 +160,12 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
         (a.seasonNumber || 1) - (b.seasonNumber || 1) || (a.episodeNumber || 0) - (b.episodeNumber || 0))[0];
       return (earliest.seasonNumber || 1) > 1 || (earliest.episodeNumber || 1) > 1;
     });
-    const allFilteredOut = groupedVideos.length === 0 && videos.length > 0;
+    const allFilteredOut = displayVideos.length === 0 && videos.length > 0;
     if (!missingStart && !allFilteredOut) return;
     autoPagesRef.current += 1;
     void handleLoadMore();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [groupedVideos, videos.length, nextOffsetId, loading, loadingMore, selectedChannel]);
+  }, [groupedVideos, displayVideos.length, videos.length, nextOffsetId, loading, loadingMore, selectedChannel]);
 
   const handleLoadMore = async () => {
     if (!selectedChannel || selectedChannel.source !== 'telegram' || !nextOffsetId || loadingMore) return;
