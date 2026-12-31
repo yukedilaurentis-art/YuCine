@@ -118,6 +118,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   const [transcodeOffsetSec, setTranscodeOffsetSec] = useState(0);
   const [mediaError, setMediaError] = useState(false);
   const [loadingMedia, setLoadingMedia] = useState(true);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const [srcOverride, setSrcOverride] = useState('');
   const recoveryAttemptsRef = useRef(0);
   const hlsRef = useRef<{ destroy: () => void } | null>(null);
@@ -414,6 +415,25 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeSrc, mediaError, useTranscodeMode, transcodeOffsetSec]);
 
+  useEffect(() => {
+    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFs);
+    return () => document.removeEventListener('fullscreenchange', onFs);
+  }, []);
+
+  // Ao abrir/trocar de video os controles aparecem sempre; nada de
+  // tela preta sem interface.
+  useEffect(() => { if (isExpanded) setControlsVisible(true); }, [isExpanded, video.videoKey]);
+
+  // Garante o play ao montar/trocar a fonte (autoplay sozinho falha
+  // no iPhone quando o gesto se perde na busca do token).
+  useEffect(() => {
+    if (!activeSrc || needsHlsJs) return;
+    const t = window.setTimeout(() => attemptPlay(), 60);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSrc]);
+
   // Apply playback speed
   useEffect(() => {
     if (videoRef.current) {
@@ -423,10 +443,10 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
 
   // Auto-hide controls while playing
   useEffect(() => {
-    if (!playing || !controlsVisible || locked || showOptions || showListsModal || showRatingModal || showChannelModal) return;
+    if (!playing || loadingMedia || mediaError || currentTime < 1 || !controlsVisible || locked || showOptions || showListsModal || showRatingModal || showChannelModal) return;
     const t = setTimeout(() => setControlsVisible(false), 3200);
     return () => clearTimeout(t);
-  }, [playing, controlsVisible, locked, showOptions, showListsModal, showRatingModal, showChannelModal]);
+  }, [playing, loadingMedia, mediaError, currentTime, controlsVisible, locked, showOptions, showListsModal, showRatingModal, showChannelModal]);
 
   // Media Session API for background playback & lock-screen controls
   useEffect(() => {
@@ -589,7 +609,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     <div
       className={
         isExpanded
-          ? 'fixed inset-0 z-[90] flex flex-col overflow-hidden bg-black'
+          ? 'fixed inset-x-0 top-0 z-[90] aspect-[16/10] max-h-[460px] w-full overflow-hidden bg-black shadow-2xl shadow-black/60 sm:aspect-[21/9]'
           : 'fixed inset-0 z-[100] pointer-events-none'
       }
     >
@@ -599,7 +619,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
         ref={playerBoxRef}
         className={
           isExpanded
-            ? 'relative z-20 h-full w-full flex-1 bg-black'
+            ? 'relative z-20 h-full w-full bg-black'
             : 'pointer-events-auto absolute select-none'
         }
         style={
@@ -627,6 +647,9 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
               : 'relative h-full w-full overflow-hidden rounded-2xl border border-white/20 bg-black shadow-2xl shadow-black/60'
           }
         >
+          {loadingMedia && video.posterUrl && (
+            <img src={video.posterUrl} alt="" referrerPolicy="no-referrer" className="absolute inset-0 h-full w-full object-cover" />
+          )}
           {activeSrc && (
             <video
               key={activeSrc}
@@ -640,7 +663,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
               autoPlay
               muted={mutedAutoplay}
               preload="auto"
-              className={`h-full w-full bg-black ${isExpanded ? 'object-contain' : 'object-cover'}`}
+              className={`relative h-full w-full bg-transparent ${isFullscreen ? 'object-contain' : 'object-cover'}`}
               onLoadedMetadata={(e) => {
                 const el = e.currentTarget;
                 const metaDur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
@@ -815,7 +838,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
               title={displayTitle}
               subtitle={video.channelName}
               extraRight={(
-                <>
+                <span className="no-scrollbar flex max-w-[52vw] items-center overflow-x-auto">
                   {video.subtitleUrl && (
                     <button type="button" aria-label="Legendas" onClick={() => setSubtitlesOn((v) => !v)} className={`flex h-10 w-10 items-center justify-center drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)] ${subtitlesOn ? 'text-violet-300' : 'text-white'}`}>
                       <Subtitles className="h-4.5 w-4.5" />
@@ -843,7 +866,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
                   <button type="button" aria-label="Opções de reprodução" onClick={() => setShowOptions(true)} className="flex h-10 w-10 items-center justify-center text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)]">
                     <SlidersHorizontal className="h-4.5 w-4.5" />
                   </button>
-                </>
+                </span>
               )}
             />
           )}

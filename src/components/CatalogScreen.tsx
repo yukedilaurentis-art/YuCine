@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { workDisplayTitle } from '../../shared/displayTitle';
+import { looksPortuguese } from '../../shared/ptTitles';
 import { Bookmark, Check, ChevronLeft, Heart, Play, Star } from 'lucide-react';
 import type { UserWatchList, VideoItem, WatchProgress } from '../../shared/types';
 import { enrichCatalogItem, fetchCatalogEpisodes, type CatalogEpisode } from '../lib/catalog';
@@ -297,9 +298,11 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
             ? <p className="text-[12px] yc-muted">{effectiveSource.channelName}</p>
             : null}
 
-        {item.overview && (
+        {item.overview && looksPortuguese(item.overview) ? (
           <p className="text-[14px] leading-relaxed text-[var(--yc-text)]">{item.overview}</p>
-        )}
+        ) : enriching ? (
+          <p className="text-[14px] leading-relaxed yc-muted">Carregando sinopse…</p>
+        ) : null}
 
         {onRate && rateOpen && (
           <section className="yc-surface rounded-3xl p-4 space-y-3">
