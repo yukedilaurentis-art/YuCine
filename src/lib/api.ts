@@ -11,10 +11,10 @@ export function telegramSourcesParam(sources?: TelegramSourcePrefs): string {
   return parts.join(',');
 }
 
-async function authHeaders(): Promise<Record<string, string>> {
+async function authHeaders(forceRefresh = false): Promise<Record<string, string>> {
   const user = auth.currentUser;
   if (!user) return { 'Content-Type': 'application/json' };
-  const token = await user.getIdToken();
+  const token = await user.getIdToken(forceRefresh);
   return {
     'Content-Type': 'application/json',
     Authorization: `Bearer ${token}`,
@@ -73,9 +73,9 @@ function captureTokenFromUrl(url?: string) {
 let mediaTokenInFlight: Promise<string | null> | null = null;
 let lastForcedTokenAt = 0;
 
-export async function refreshMediaToken(force = false): Promise<string | null> {
+export async function refreshMediaToken(force = false, bypassThrottle = false): Promise<string | null> {
   // Dezenas de capas falhando juntas nao podem virar dezenas de renovacoes.
-  if (force && Date.now() - lastForcedTokenAt < 60_000) {
+  if (force && !bypassThrottle && Date.now() - lastForcedTokenAt < 60_000) {
     const cached = getCachedMediaToken();
     if (cached) return cached;
   }
@@ -91,7 +91,7 @@ export async function refreshMediaToken(force = false): Promise<string | null> {
   try {
     const res = await fetch('/api/media-token', {
       method: 'POST',
-      headers: await authHeaders(),
+      headers: await authHeaders(force),
     });
     if (!res.ok) return null;
     const data = (await res.json()) as { token?: string };
@@ -109,8 +109,10 @@ export async function refreshMediaToken(force = false): Promise<string | null> {
 
 export function withFreshMediaToken(url: string, token: string | null): string {
   if (!url || !token || !(url.startsWith('/api/telegram/') || url.startsWith('/api/drive/'))) return url;
-  const base = url.split('?')[0];
-  return `${base}?mt=${encodeURIComponent(token)}`;
+  const [base, query = ''] = url.split('?', 2);
+  const params = new URLSearchParams(query);
+  params.set('mt', token);
+  return `${base}?${params.toString()}`;
 }
 
 export async function fetchTelegramStatus(envelope?: {
