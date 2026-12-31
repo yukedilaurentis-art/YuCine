@@ -180,7 +180,6 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
     setPendingCenterPlay(false);
     setCenterPlaySawSearch(false);
     if (playTarget) onWatch(playTarget, isSeries ? sourceQueue : undefined, playStartAt);
-    else if (item.trailerUrl) openTrailer();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingCenterPlay, searchingSource, playTarget, centerPlaySawSearch]);
 
