@@ -39,6 +39,8 @@ function cleanForSearch(title: string): string {
     .replace(/\b(dublado|legendado|dual|audio|dub|leg|nacional|pt-?br|hd|fullhd|1080p|720p|480p|4k|web-?dl|bluray|remux|x264|x265|hevc|completo|completa)\b/gi, ' ')
     .replace(/\b(temporada|temp|season|episodio|episódio|ep|capitulo|capítulo|cap|parte|part)\s*\d+\b/gi, ' ')
     .replace(/\bS\d{1,2}E\d{1,3}\b/gi, ' ')
+    .replace(/\b\d{1,2}\s*x\s*\d{1,4}\b/gi, ' ')
+    .replace(/\b(?:t|s)\d{1,2}\s*(?:ep|e)\d{1,4}\b/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -89,7 +91,7 @@ async function searchTvMaze(term: string, year?: string): Promise<string> {
     if (year && show.premiered?.startsWith(year)) score += 15;
     if (score > bestScore) { bestScore = score; best = image; }
   }
-  return bestScore >= 60 ? best : '';
+  return bestScore >= 50 ? best : '';
 }
 
 async function searchItunes(term: string, year: string | undefined, series: boolean): Promise<string> {
@@ -116,13 +118,13 @@ async function searchItunes(term: string, year: string | undefined, series: bool
   }
   // Serie: so aceita capa com nome batendo, para nao trocar a capa por
   // outra serie parecida. Filme mantem o comportamento anterior.
-  if (series && bestScore < 60) return '';
+  if (series && bestScore < 50) return '';
   return best || results[0]?.artworkUrl100?.replace('100x100', '600x600') || '';
 }
 
 function fetchWebPoster(cleanTitle: string, year?: string, series = false): Promise<string> {
   const cacheKey = series
-    ? `yucine-series-poster:v2:${cleanTitle.toLowerCase()}|${year || ''}`
+    ? `yucine-series-poster:v3:${cleanTitle.toLowerCase()}|${year || ''}`
     : `yucine-poster:${cleanTitle.toLowerCase()}|${year || ''}`;
   const existing = webPosterCache.get(cacheKey);
   if (existing) return existing;
@@ -240,6 +242,14 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
   }, [srcKey]);
 
   const tgLoaded = Boolean(displaySrc) && loadedSrc === displaySrc;
+  const webTitleKey = `${preferWebPoster ? 'series' : 'movie'}:${webPosterTitle || title}:${year || ''}`;
+  const lastWebTitleRef = useRef(webTitleKey);
+  useEffect(() => {
+    if (lastWebTitleRef.current === webTitleKey) return;
+    lastWebTitleRef.current = webTitleKey;
+    setWebPoster('');
+    setWebLoaded(false);
+  }, [webTitleKey]);
 
   // Capa da internet: entra quando nao ha capa da fonte, ou depois de
   // 2 falhas dela (sem esperar esgotar todas as tentativas).

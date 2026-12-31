@@ -121,6 +121,7 @@ export const SeriesScreen: React.FC<SeriesScreenProps> = ({ series, history, onB
                 .filter(Boolean)
                 .join(' · ')}
             </p>
+            <div className="flex flex-wrap gap-2">
             {nextToWatch && (
               <button
                 type="button"
@@ -131,6 +132,13 @@ export const SeriesScreen: React.FC<SeriesScreenProps> = ({ series, history, onB
                 <span>Assistir</span>
               </button>
             )}
+            {onSaveOverride && (
+              <button type="button" onClick={openEdit} className="inline-flex h-10 items-center gap-2 rounded-full yc-surface px-4 text-[13.5px] font-semibold text-[var(--yc-text)] transition active:scale-95">
+                <Pencil className="h-4 w-4" />
+                <span>Editar nome e capa</span>
+              </button>
+            )}
+            </div>
           </div>
         </div>
 
