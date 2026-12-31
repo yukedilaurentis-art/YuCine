@@ -11,6 +11,7 @@ import { titleAliases } from '../shared/ptTitles.js';
 import type { DriveIndexEntry, VideoItem } from '../shared/types.js';
 import { driveItemsFromLinks, extractDriveLinks, type DriveLink } from './drive.js';
 import { hasNonVideoExtension, isNonVideoMime, isRealSourceWork, isWorkTitle, VIDEO_EXT_PATTERN } from '../shared/workFilter.js';
+import { waitForPlaybackIdleServer } from './playbackPriority.js';
 import { isPdfBuffer, parsePdf } from './pdfSource.js';
 
 // Fonte generica por URL: a pessoa cola o endereco de um site e o servidor
@@ -1352,8 +1353,8 @@ function foundFromCandidate(candidate: VideoCandidate, pageTitle = '', order = 0
   return {
     url: candidate.url,
     title: (isWorkTitle(candidate.title) ? candidate.title : '')
+      || (isWorkTitle(prettifyFileName(url)) ? prettifyFileName(url) : '')
       || (isWorkTitle(pageTitle) ? usableTitle(pageTitle) : '')
-      || (isWorkTitle(contextTitle) ? contextTitle : '')
       || candidate.title || usableTitle(pageTitle) || prettifyFileName(url),
     posterUrl: candidate.posterUrl,
     order,
@@ -1376,6 +1377,10 @@ export function collectWebCandidates(
     if (hasNonVideoExtension(new URL(candidate.url).pathname)) continue;
     const item = itemFromFoundVideo(foundFromCandidate(candidate, pageTitle), sourceId, channelName);
     if (!isRealSourceWork(item)) continue;
+    // Título da página/site repetido em vídeo solto é contexto aleatório,
+    // não identidade da obra (episódio numerado continua valendo).
+    if (!item.episodeNumber && (item.title === channelName || item.title === host
+      || item.rawTitle === channelName || item.rawTitle === host)) continue;
     const old = state.webItems.get(item.videoKey);
     if (!old) {
       state.webItems.set(item.videoKey, item);
@@ -1487,6 +1492,7 @@ export function startDriveIndex(rawUrl: string, seedPage?: PageResult | null, fo
   const run = (async () => {
     try { enqueue(await sitemapLinks(rootUrl, deadline, true), 44); } catch { /* bonus */ }
     while (queue.length) {
+      await waitForPlaybackIdleServer();
       queue.sort((a, b) => b.score - a.score);
       const batch = queue.splice(0, 16);
       const results = await Promise.all(batch.map(async (job) => {
@@ -1529,7 +1535,7 @@ async function driveIndexWait(rawUrl: string, waitMs: number): Promise<DriveInde
 }
 
 function titledDriveItem(item: VideoItem, entry: DriveIndexEntry, host: string): VideoItem {
-  const contextTitle = usableTitle(entry.title);
+  const contextTitle = isWorkTitle(entry.title) ? usableTitle(entry.title) : '';
   if (!contextTitle) return { ...item, description: item.description || entry.context };
   const parsed = parseCleanMediaTitle(contextTitle);
   const generic = !item.title || item.title === host || item.seriesTitle === host
@@ -1562,6 +1568,7 @@ export function startDriveMaterialize(rawUrl: string, mediaToken: string, force 
   const { host, sourceId } = sourceIdentity(rawUrl);
   const run = (async () => {
     for (;;) {
+      await waitForPlaybackIdleServer();
       const pending = [...state.entries.values()].filter((e) => !state.resolved.has(`${e.kind}:${e.id}`));
       if (!pending.length) {
         if (state.promise) {
@@ -1633,7 +1640,10 @@ export async function scanWebSource(rawUrl: string, quick = false, mediaToken = 
       if (found.size >= WEB_SOURCE_LIMITS.maxItems) return;
       const url = new URL(candidate.url);
       const key = canonicalUrlKey(url);
-      const title = candidate.title || (candidates.length === 1 ? usableTitle(pageMeta.title) : '') || prettifyFileName(url);
+      const title = (isWorkTitle(candidate.title) ? candidate.title : '')
+        || (isWorkTitle(prettifyFileName(url)) ? prettifyFileName(url) : '')
+        || (candidates.length === 1 && isWorkTitle(pageMeta.title) ? usableTitle(pageMeta.title) : '');
+      if (!title || title === pageMeta.siteName) continue;
       const existing = found.get(key);
       if (existing) {
         if ((existing.title === prettifyFileName(url) || existing.title === 'Vídeo') && title !== existing.title) existing.title = title;

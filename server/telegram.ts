@@ -13,6 +13,8 @@ import { issueInternalStreamToken } from './auth.js';
 import { decryptSession, encryptSession, isEncryptionConfigured, maskPhoneNumber } from './crypto.js';
 import { deleteStoredTelegram, getStoredTelegram, saveStoredTelegram } from './sessionStore.js';
 import { driveItemsFromLinks, extractDriveLinks, type DriveLink } from './drive.js';
+import { hasNonVideoExtension, isNonVideoMime, isWorkTitle } from '../shared/workFilter.js';
+import { waitForPlaybackIdleServer } from './playbackPriority.js';
 
 
 interface PendingAuth {
@@ -587,18 +589,28 @@ function extractVideoMeta(
   const videoAttr = doc.attributes.find((a) => a instanceof Api.DocumentAttributeVideo) as Api.DocumentAttributeVideo | undefined;
   const fileAttr = doc.attributes.find((a) => a instanceof Api.DocumentAttributeFilename) as Api.DocumentAttributeFilename | undefined;
   const fileName = fileAttr?.fileName || '';
+  const audioAttr = doc.attributes.find((a) => a instanceof Api.DocumentAttributeAudio);
+  const stickerAttr = doc.attributes.find((a) => a instanceof Api.DocumentAttributeSticker);
   const isVideoMime =
-    mime.startsWith('video/') || mime.includes('matroska') || mime.includes('msvideo') || /\.(mp4|mkv|webm|mov|m4v|avi|flv|wmv|ts|m2ts|mts|m2v|mpg|mpeg|ogv|3gp|3gpp|asf|divx|vob|rm|rmvb|f4v|ismv|mxf|nut|swf|264|h264|265|h265|hevc|av1|vp8|vp9|qt|amr|gifv|m4p|mp4v|3g2|ogx|mjpg|mjpeg|iso|img|bin)$/i.test(fileName);
+    mime.startsWith('video/') || mime.includes('matroska') || mime.includes('msvideo') || /\.(mp4|mkv|webm|mov|m4v|avi|flv|wmv|ts|m2ts|mts|m2v|mpg|mpeg|ogv|3gp|3gpp|3g2|asf|divx|vob|rm|rmvb|f4v|qt|mp4v|ogv)$/i.test(fileName);
+  // Só vídeo real: áudio/sticker/imagem/PDF/zip/iso/bin/swf/amr e afins
+  // nunca viram filme/série, mesmo com legenda bonita.
+  if (audioAttr || stickerAttr || isNonVideoMime(mime) || hasNonVideoExtension(fileName)) return null;
   if (!videoAttr && !isVideoMime) return null;
 
   const rawCaption = (msg.message || '').trim();
   const firstLine = rawCaption.split(/\r?\n/)[0]?.trim() || '';
-  const rawBase = firstLine.length >= 2 ? firstLine : fileName || `Vídeo ${msg.id}`;
+  const rawBase = firstLine.length >= 2 ? firstLine : fileName;
   const parsed = parseCleanMediaTitle(rawBase, `${rawCaption} ${fileName}`);
 
   const lines = rawCaption.split(/\r?\n/);
   const description = lines.length > 1 ? lines.slice(1).join('\n').trim().slice(0, 600) : '';
   const duration = videoAttr?.duration ? Math.round(videoAttr.duration) : 0;
+  // Nome ilegível só continua se for vídeo longo: o cliente decide com a
+  // edição/fusão manual dele; sem edição, a purga do cliente esconde.
+  if (!parsed.episodeNumber && !isWorkTitle(parsed.displayTitle) && !isWorkTitle(parsed.seriesTitle)
+    && !isWorkTitle(fileName)
+    && !(duration >= 1200 && !/\b(trailer|teaser|preview|sample|clip|anuncio|anúncio|promocao|promoção)\b/i.test(rawBase))) return null;
   const sizeBytes = doc.size ? Number(doc.size.toString()) : 0;
   const safeKey = `tg_${channelId.replace(/[^a-zA-Z0-9_-]/g, '')}_${msg.id}`;
   const encodedToken = encodeURIComponent(mediaToken);
@@ -1060,8 +1072,10 @@ export async function getChannelVideos(
   offsetId = 0,
   limit = 24,
   fast = false,
-  force = false
+  force = false,
+  background = false
 ): Promise<{ items: VideoItem[]; nextOffsetId: number; channel?: ChannelItem; error?: boolean }> {
+  if (background) await waitForPlaybackIdleServer(uid);
   const entry = await getActiveClient(uid);
   if (!entry) return { items: [], nextOffsetId: 0, error: true };
 
@@ -1160,8 +1174,10 @@ export async function searchTelegramVideos(
   channelId?: string,
   limitPerChannel = Number.POSITIVE_INFINITY,
   rawSources?: Partial<TelegramSourcePrefs> | string | null,
-  force = false
+  force = false,
+  background = false
 ): Promise<VideoItem[]> {
+  if (background) await waitForPlaybackIdleServer(uid);
   const entry = await getActiveClient(uid);
   if (!entry) return [];
 

@@ -229,7 +229,7 @@ export async function driveItemsFromLinks(args: {
         const { entry, depth, season, seriesName } = queue.shift()!;
         const entryIsVideo = hasVideoExtension(entry.name)
           || (!hasNonVideoExtension(entry.name) && !/\.[a-z0-9]{2,8}$/i.test(entry.name)
-            && Boolean(seriesName) && (isWorkTitle(entry.name) || /^\d{1,4}$/.test(entry.name.trim())
+            && isWorkTitle(seriesName) && (/^\d{1,4}$/.test(entry.name.trim())
               || /(?:episodio|episódio|episode|capitulo|capítulo)\s*\d+/i.test(entry.name)));
         if (entryIsVideo) {
           if (accept(entry.name) || (seriesName && accept(seriesName))) {
