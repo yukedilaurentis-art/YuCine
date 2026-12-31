@@ -634,16 +634,16 @@ export function groupSeriesVideos(items: VideoItem[], preserveTooShort = false):
         duration: 0,
         episodeNumber: undefined,
         seasonNumber: undefined,
+        // Episodio nao tem capa automatica propria: todos mostram a
+        // mesma capa normal da serie (manual, do catalogo ou a primeira
+        // capa normal da fonte), nunca uma capa diferente por episodio.
         episodes: episodes.map((e) => ({
           ...e,
           seriesKey: key,
           seriesTitle: title,
           posterSearchTitle: title,
-          ...(customPoster
-            ? { posterUrl: customPoster, posterIsCustom: true }
-            : webPoster && !e.posterIsCustom
-              ? { posterUrl: webPoster }
-              : {}),
+          posterUrl: customPoster || webPoster || episodes.find((ep) => ep.posterUrl)?.posterUrl || first.posterUrl || e.posterUrl,
+          posterIsCustom: Boolean(customPoster),
         })),
       },
     });
@@ -678,12 +678,14 @@ export function applyAutoArt(item: VideoItem): VideoItem {
     ...(isSeries ? { seriesTitle: pretty.title } : {}),
     posterSearchTitle: searchTitle,
     posterUrl: cached || item.posterUrl,
-    // Mesmo nome bonito e mesmo link de capa em todos os episodios.
+    // Mesmo nome bonito e a mesma capa normal da serie em todos os
+    // episodios: nada de capa automatica diferente por episodio.
     episodes: item.episodes?.length
       ? item.episodes.map((e) => ({
           ...e,
           ...(item.titleIsCustom ? {} : { seriesTitle: pretty.title }),
-          ...(cached && !e.posterIsCustom ? { posterUrl: cached } : {}),
+          posterUrl: cached || item.posterUrl || e.posterUrl,
+          posterIsCustom: Boolean(item.posterIsCustom),
           posterSearchTitle: searchTitle,
         }))
       : item.episodes,

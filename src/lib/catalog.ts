@@ -1,7 +1,9 @@
 // Catálogo público do YuCine: filmes e séries do mundo com capa, nome,
 // ano, gênero e sinopse, tipo Letterboxd/Stremio. Fontes grátis e sem
-// chave: Apple/iTunes (lançamentos, busca, trailer) e TVmaze (séries,
-// temporadas e episódio por episódio). Sem fonte da pessoa, o item só
+// chave: Wikidata/Wikipedia (lançamentos do mundo e busca de qualquer
+// filme ou série, já com capa), Apple/iTunes (populares e trailer) e
+// TVmaze (séries no ar, temporadas e episódio por episódio). Sem fonte
+// da pessoa, o item só
 // mostra trailer e informações: não assiste. Com fonte (Telegram/Drive
 // que a pessoa segue), o mesmo item assiste normal, sem restrição.
 import type { MediaKind, SeriesOverride, VideoItem } from '../../shared/types';
@@ -17,8 +19,8 @@ export interface CatalogEpisode {
   summary?: string;
 }
 
-const HOME_CACHE_KEY = 'yucine-catalogo-home-v1';
-const HOME_CACHE_MS = 6 * 60 * 60 * 1000;
+const HOME_CACHE_KEY = 'yucine-catalogo-home-v3';
+const HOME_CACHE_MS = 3 * 60 * 60 * 1000;
 
 async function fetchJson(url: string, timeoutMs = 6000): Promise<unknown> {
   const ctrl = new AbortController();
@@ -115,7 +117,7 @@ async function fetchAppleChart(kind: MediaKind): Promise<VideoItem[]> {
       posterUrl: artwork(r.artworkUrl100),
       year: yearOf(r.releaseDate),
       date: r.releaseDate ? Math.floor(Date.parse(r.releaseDate) / 1000) : undefined,
-      genre: r.genres?.[0]?.name,
+      genre: (r.genres || []).map((g) => g.name).filter(Boolean).join(' · ') || undefined,
     }));
 }
 
@@ -140,7 +142,7 @@ function tvMazeItem(show: TvMazeShow): VideoItem | null {
     posterUrl: show.image?.original || show.image?.medium || '',
     year: yearOf(show.premiered),
     date: show.premiered ? Math.floor(Date.parse(show.premiered) / 1000) : undefined,
-    genre: show.genres?.[0],
+    genre: (show.genres || []).join(' · ') || undefined,
     overview: stripHtml(show.summary).slice(0, 600),
     duration: (show.averageRuntime || show.runtime || 0) * 60,
   });
@@ -158,23 +160,240 @@ async function fetchTvMazeShows(): Promise<VideoItem[]> {
     .slice(0, 40);
 }
 
+export interface CatalogGenreRow {
+  id: string;
+  title: string;
+  items: VideoItem[];
+}
+
 export interface CatalogHome {
   releases: VideoItem[];
   movies: VideoItem[];
   series: VideoItem[];
+  genres: CatalogGenreRow[];
+}
+
+// Fileiras de genero da Home, rolando para baixo: terror, suspense,
+// romance, LGBT e bastante coisa. qids = genero no Wikidata (P136);
+// terms = como o genero aparece nas outras fontes (Apple/TVmaze/fonte).
+export const CATALOG_GENRE_DEFS: Array<{
+  id: string; title: string; qids: string[]; terms: string[];
+}> = [
+  { id: 'terror', title: 'Terror', qids: ['Q200092'], terms: ['terror', 'horror'] },
+  { id: 'suspense', title: 'Suspense', qids: ['Q2484376', 'Q11304653'], terms: ['suspense', 'thriller'] },
+  { id: 'romance', title: 'Romance', qids: ['Q1054574'], terms: ['romance'] },
+  { id: 'lgbt', title: 'LGBT', qids: ['Q20442589'], terms: ['lgbt', 'lgbtq', 'queer'] },
+  { id: 'acao', title: 'Ação', qids: ['Q188473'], terms: ['acao', 'action'] },
+  { id: 'aventura', title: 'Aventura', qids: ['Q319221'], terms: ['aventura', 'adventure'] },
+  { id: 'comedia', title: 'Comédia', qids: ['Q157443'], terms: ['comedia', 'comedy'] },
+  { id: 'drama', title: 'Drama', qids: ['Q130232'], terms: ['drama'] },
+  { id: 'ficcao', title: 'Ficção científica', qids: ['Q471839'], terms: ['ficcao cientifica', 'science fiction', 'sci-fi'] },
+  { id: 'fantasia', title: 'Fantasia', qids: ['Q157394'], terms: ['fantasia', 'fantasy'] },
+  { id: 'crime', title: 'Crime', qids: ['Q959790'], terms: ['crime'] },
+  { id: 'misterio', title: 'Mistério', qids: ['Q1200678'], terms: ['misterio', 'mystery'] },
+  { id: 'animacao', title: 'Animação', qids: ['Q202866'], terms: ['animacao', 'animation', 'animated', 'anime'] },
+  { id: 'anime', title: 'Anime', qids: ['Q20650540', 'Q1107'], terms: ['anime'] },
+  { id: 'documentario', title: 'Documentário', qids: ['Q93204'], terms: ['documentario', 'documentary'] },
+  { id: 'musical', title: 'Musical', qids: ['Q842256'], terms: ['musical', 'music'] },
+  { id: 'familia', title: 'Família', qids: ['Q1361932'], terms: ['familia', 'family'] },
+  { id: 'guerra', title: 'Guerra', qids: ['Q369747'], terms: ['guerra', 'war'] },
+  { id: 'faroeste', title: 'Faroeste', qids: ['Q172980'], terms: ['faroeste', 'western'] },
+];
+
+export function genreMatches(item: VideoItem, genreId: string): boolean {
+  const def = CATALOG_GENRE_DEFS.find((g) => g.id === genreId);
+  if (!def) return false;
+  const genre = (item.genre || '')
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  return def.terms.some((term) => genre.includes(term));
 }
 
 function dedupeCatalog(items: VideoItem[]): VideoItem[] {
   const seen = new Set<string>();
-  return items.filter((item) => {
+  const seenTitleKind = new Set<string>();
+  const out: VideoItem[] = [];
+  // Com ano e capa primeiro: a copia sem ano do mesmo titulo nao entra.
+  const ordered = [...items].sort((a, b) =>
+    Number(Boolean(b.year)) - Number(Boolean(a.year))
+    || Number(Boolean(b.posterUrl)) - Number(Boolean(a.posterUrl)));
+  for (const item of ordered) {
+    const titleKind = `${item.catalogKind}:${normalizeMediaKey(item.title, '')}`;
     const key = `${item.catalogKind}:${normalizeMediaKey(item.title, item.year)}`;
-    if (seen.has(key)) return false;
+    if (seen.has(item.videoKey) || seen.has(key)) continue;
+    if (!item.year && seenTitleKind.has(titleKind)) continue;
+    seen.add(item.videoKey);
     seen.add(key);
-    return true;
-  });
+    seenTitleKind.add(titleKind);
+    out.push(item);
+  }
+  // Volta para a ordem em que vieram (relevancia de quem chamou).
+  const rank = new Map(items.map((item, index) => [item.videoKey, index]));
+  return out.sort((a, b) => (rank.get(a.videoKey) || 0) - (rank.get(b.videoKey) || 0));
 }
 
-// Catálogo da Home: guardado no aparelho por 6 horas, abre na hora.
+function commonsImage(url?: string): string {
+  if (!url) return '';
+  const https = url.replace(/^http:/, 'https:');
+  return https.includes('Special:FilePath') && !https.includes('width=')
+    ? `${https}${https.includes('?') ? '&' : '?'}width=400`
+    : https;
+}
+
+interface WikidataRelease {
+  item: VideoItem;
+  sitelinks: number;
+}
+
+// Lancamentos do mundo pelo Wikidata: filme e serie com data recente ou
+// estreia perto, capa e pagina em portugues. E daqui que vem, por
+// exemplo, Duna: Parte Tres logo depois da estreia, sem esperar a loja.
+async function fetchWikidataReleases(): Promise<WikidataRelease[]> {
+  const now = Date.now();
+  const from = new Date(now - 540 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const to = new Date(now + 180 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const query = `
+    SELECT DISTINCT ?item ?itemLabel ?kind ?date ?image ?sitelinks WHERE {
+      VALUES (?type ?kind) { (wd:Q11424 "movie") (wd:Q5398426 "series") (wd:Q202866 "movie") (wd:Q21191270 "series") }
+      ?item wdt:P31 ?type ;
+            wdt:P577 ?date ;
+            wdt:P18 ?image ;
+            wikibase:sitelinks ?sitelinks .
+      FILTER(?date >= "${from}T00:00:00Z"^^xsd:dateTime && ?date <= "${to}T00:00:00Z"^^xsd:dateTime)
+      FILTER(?sitelinks >= 8)
+      ?article schema:about ?item ;
+               schema:isPartOf <https://pt.wikipedia.org/> .
+      SERVICE wikibase:label { bd:serviceParam wikibase:language "pt,en". }
+    }
+    ORDER BY DESC(?date)
+    LIMIT 160`;
+  const data = await fetchJson(
+    `https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(query)}`,
+    15000
+  ) as { results?: { bindings?: Array<Record<string, { value?: string }>> } } | null;
+  const out: WikidataRelease[] = [];
+  for (const row of data?.results?.bindings || []) {
+    const title = row.itemLabel?.value || '';
+    const qid = (row.item?.value || '').match(/(Q\d+)$/)?.[1];
+    const dateText = row.date?.value || '';
+    const kind: MediaKind = row.kind?.value === 'series' ? 'series' : 'movie';
+    if (!title || !qid || /^Q\d+$/.test(title)) continue;
+    out.push({
+      sitelinks: Number(row.sitelinks?.value || 0),
+      item: catalogItem({
+        videoKey: `catalog_${kind}_wikidata_${qid}`,
+        title,
+        catalogKind: kind,
+        posterUrl: commonsImage(row.image?.value),
+        year: yearOf(dateText),
+        date: dateText ? Math.floor(Date.parse(dateText) / 1000) : undefined,
+      }),
+    });
+  }
+  return out;
+}
+
+// Series no ar agora (TVmaze schedule BR/US): estreia recente entra na
+// fileira mesmo antes de aparecer em lista de populares.
+async function fetchTvMazeOnAir(): Promise<VideoItem[]> {
+  const dates = [0, -7, -30].map((offset) => {
+    const d = new Date(Date.now() + offset * 24 * 60 * 60 * 1000);
+    return d.toISOString().slice(0, 10);
+  });
+  const requests = dates.flatMap((date) => ['BR', 'US'].map((country) =>
+    fetchJson(`https://api.tvmaze.com/schedule?country=${country}&date=${date}`, 5000)));
+  const settled = await Promise.all(requests);
+  const shows: TvMazeShow[] = [];
+  for (const data of settled) {
+    if (!Array.isArray(data)) continue;
+    for (const entry of data as Array<{ show?: TvMazeShow }>) {
+      if (entry.show) shows.push(entry.show);
+    }
+  }
+  return dedupeCatalog(shows
+    .filter((show) => (show.rating?.average || 0) >= 6.5 || yearOf(show.premiered) >= String(new Date().getFullYear() - 1))
+    .map(tvMazeItem)
+    .filter((item): item is VideoItem => Boolean(item)));
+}
+
+
+// Generos do mundo pelo Wikidata: filme e serie de cada genero, com
+// capa, pagina em portugues e popularidade (sitelinks). E daqui que as
+// fileiras Terror, Suspense, Romance, LGBT etc. nascem cheias, sem
+// depender do que a pessoa tem na fonte.
+async function fetchWikidataGenres(): Promise<Map<string, VideoItem[]>> {
+  const byGenre = new Map<string, VideoItem[]>();
+  const halves = [
+    CATALOG_GENRE_DEFS.slice(0, Math.ceil(CATALOG_GENRE_DEFS.length / 2)),
+    CATALOG_GENRE_DEFS.slice(Math.ceil(CATALOG_GENRE_DEFS.length / 2)),
+  ];
+  await Promise.all(halves.map(async (defs) => {
+    const values = defs.flatMap((def) =>
+      def.qids.map((qid) => `(wd:${qid} "${def.id}")`)).join(' ');
+    const query = `
+      SELECT DISTINCT ?item ?itemLabel ?rowId ?kind ?date ?image ?sitelinks WHERE {
+        VALUES (?genre ?rowId) { ${values} }
+        VALUES (?type ?kind) { (wd:Q11424 "movie") (wd:Q5398426 "series") (wd:Q202866 "movie") (wd:Q21191270 "series") }
+        ?item wdt:P31 ?type ;
+              wdt:P136/wdt:P279* ?genre ;
+              wdt:P577 ?date ;
+              wdt:P18 ?image ;
+              wikibase:sitelinks ?sitelinks .
+        FILTER(?sitelinks >= 25)
+        ?article schema:about ?item ;
+                 schema:isPartOf <https://pt.wikipedia.org/> .
+        SERVICE wikibase:label { bd:serviceParam wikibase:language "pt,en". }
+      }
+      ORDER BY DESC(?sitelinks)
+      LIMIT 900`;
+    const data = await fetchJson(
+      `https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(query)}`,
+      25000
+    ) as { results?: { bindings?: Array<Record<string, { value?: string }>> } } | null;
+    for (const row of data?.results?.bindings || []) {
+      const title = row.itemLabel?.value || '';
+      const qid = (row.item?.value || '').match(/(Q\d+)$/)?.[1];
+      const rowId = row.rowId?.value || '';
+      const def = CATALOG_GENRE_DEFS.find((g) => g.id === rowId);
+      const dateText = row.date?.value || '';
+      const kind: MediaKind = row.kind?.value === 'series' ? 'series' : 'movie';
+      if (!title || !qid || !def || /^Q\d+$/.test(title)) continue;
+      const list = byGenre.get(rowId) || [];
+      if (list.length >= 40) continue;
+      list.push(catalogItem({
+        videoKey: `catalog_${kind}_wikidata_${qid}`,
+        title,
+        catalogKind: kind,
+        posterUrl: commonsImage(row.image?.value),
+        year: yearOf(dateText),
+        date: dateText ? Math.floor(Date.parse(dateText) / 1000) : undefined,
+        genre: def.title,
+      }));
+      byGenre.set(rowId, list);
+    }
+  }));
+  return byGenre;
+}
+
+// Series por genero pelo TVmaze: varias paginas do catalogo deles, so
+// serie bem avaliada e com capa. O genero vem em ingles e casa com a
+// fileira pelos termos de cada genero.
+async function fetchTvMazeGenreShows(): Promise<VideoItem[]> {
+  const pages = [0, 3, 8, 15, 24];
+  const settled = await Promise.all(pages.map((page) =>
+    fetchJson(`https://api.tvmaze.com/shows?page=${page}`, 8000)));
+  const shows: TvMazeShow[] = [];
+  for (const data of settled) {
+    if (Array.isArray(data)) shows.push(...(data as TvMazeShow[]));
+  }
+  return dedupeCatalog(shows
+    .filter((show) => (show.rating?.average || 0) >= 7.2 && (show.genres || []).length > 0)
+    .sort((a, b) => (b.rating?.average || 0) - (a.rating?.average || 0))
+    .map(tvMazeItem)
+    .filter((item): item is VideoItem => Boolean(item)));
+}
+
+// Catálogo da Home: guardado no aparelho por 3 horas, abre na hora e
+// nao fica mostrando lancamento velho como se fosse novo.
 export async function fetchCatalogHome(): Promise<CatalogHome> {
   try {
     const raw = JSON.parse(localStorage.getItem(HOME_CACHE_KEY) || 'null') as
@@ -184,22 +403,73 @@ export async function fetchCatalogHome(): Promise<CatalogHome> {
         releases: raw.data.releases.map(applyCatalogOverride),
         movies: raw.data.movies.map(applyCatalogOverride),
         series: raw.data.series.map(applyCatalogOverride),
+        genres: (raw.data.genres || []).map((row) => ({
+          ...row,
+          items: row.items.map(applyCatalogOverride),
+        })),
       };
     }
   } catch { /* sem cache */ }
-  const [appleMovies, appleSeries, tvMazeSeries] = await Promise.all([
+  const [wikidata, appleMovies, appleSeries, tvMazeSeries, onAir, wikidataGenres, tvMazeGenreSeries] = await Promise.all([
+    fetchWikidataReleases(),
     fetchAppleChart('movie'),
     fetchAppleChart('series'),
     fetchTvMazeShows(),
+    fetchTvMazeOnAir(),
+    fetchWikidataGenres(),
+    fetchTvMazeGenreShows(),
   ]);
-  const movies = dedupeCatalog(appleMovies);
-  const series = dedupeCatalog([...appleSeries, ...tvMazeSeries]);
-  // Lançamentos: mais novos primeiro, filme e série misturados.
+  const wikiMovies = wikidata.filter((r) => r.item.catalogKind === 'movie').map((r) => r.item);
+  const wikiSeries = wikidata.filter((r) => r.item.catalogKind === 'series').map((r) => r.item);
+  const genreWikiItems = [...wikidataGenres.values()].flat();
+  // Filmes e Series tambem bebem das fileiras de genero: a fileira
+  // Filmes nao fica vazia depois que as de cima pegam os titulos.
+  const movies = dedupeCatalog([
+    ...wikiMovies, ...appleMovies,
+    ...genreWikiItems.filter((item) => item.catalogKind === 'movie'),
+  ]);
+  const series = dedupeCatalog([
+    ...wikiSeries, ...onAir, ...appleSeries, ...tvMazeSeries, ...tvMazeGenreSeries,
+    ...genreWikiItems.filter((item) => item.catalogKind === 'series'),
+  ]);
+  // Uma fileira por genero, rolando para baixo na Home. Popular do
+  // catalogo (Apple/lancamento) primeiro, depois o genero do Wikidata
+  // com as series do TVmaze espalhadas no meio.
+  const popularPool = dedupeCatalog([...appleMovies, ...appleSeries, ...onAir, ...wikiMovies, ...wikiSeries]);
+  const genres: CatalogGenreRow[] = CATALOG_GENRE_DEFS.map((def) => {
+    const popular = popularPool.filter((item) => genreMatches(item, def.id));
+    const wiki = wikidataGenres.get(def.id) || [];
+    const tvSeries = tvMazeGenreSeries.filter((item) => genreMatches(item, def.id));
+    const mixed: VideoItem[] = [];
+    let tvIndex = 0;
+    wiki.forEach((item, index) => {
+      mixed.push(item);
+      if (index % 4 === 3 && tvIndex < tvSeries.length) mixed.push(tvSeries[tvIndex++]);
+    });
+    while (tvIndex < tvSeries.length) mixed.push(tvSeries[tvIndex++]);
+    return {
+      id: def.id,
+      title: def.title,
+      items: dedupeCatalog([...popular, ...mixed]).slice(0, 36),
+    };
+  }).filter((row) => row.items.length > 0);
+  // Lancamentos de verdade: estreou nos ultimos 2 anos ou estreia nos
+  // proximos 90 dias. Filme de 2010 em lista de populares nao entra aqui.
+  const nowSec = Math.floor(Date.now() / 1000);
+  const sitelinksByKey = new Map(wikidata.map((r) => [r.item.videoKey, r.sitelinks]));
+  const releaseScore = (item: VideoItem): number => {
+    const days = ((item.date || 0) - nowSec) / 86400;
+    const popularity = Math.min(60, sitelinksByKey.get(item.videoKey) || 0);
+    return days > 0
+      ? 900 - days * 3 + popularity
+      : 1000 + days * 1.6 + popularity * 2;
+  };
   const releases = dedupeCatalog([...movies, ...series])
-    .sort((a, b) => (b.date || 0) - (a.date || 0))
-    .slice(0, 30);
-  const data: CatalogHome = { releases, movies, series };
-  if (releases.length) {
+    .filter((item) => item.date && item.date >= nowSec - 2 * 365 * 86400 && item.date <= nowSec + 90 * 86400)
+    .sort((a, b) => releaseScore(b) - releaseScore(a))
+    .slice(0, 40);
+  const data: CatalogHome = { releases, movies, series, genres };
+  if (releases.length || genres.length) {
     try { localStorage.setItem(HOME_CACHE_KEY, JSON.stringify({ at: Date.now(), data })); } catch { /* ignore */ }
   }
   return data;
@@ -217,6 +487,7 @@ interface ItunesResult {
   shortDescription?: string;
   description?: string;
   primaryGenreName?: string;
+  genres?: string[];
   trackTimeMillis?: number;
   artistName?: string;
 }
@@ -234,7 +505,7 @@ function itunesItem(result: ItunesResult, kind: MediaKind): VideoItem | null {
     posterUrl: artwork(result.artworkUrl100),
     year: yearOf(result.releaseDate),
     date: result.releaseDate ? Math.floor(Date.parse(result.releaseDate) / 1000) : undefined,
-    genre: result.primaryGenreName,
+    genre: (result.genres || []).join(' · ') || result.primaryGenreName,
     overview: (result.longDescription || result.shortDescription || result.description || '').slice(0, 600),
     trailerUrl: result.previewUrl || undefined,
     duration: result.trackTimeMillis ? Math.round(result.trackTimeMillis / 1000) : 0,
@@ -243,9 +514,11 @@ function itunesItem(result: ItunesResult, kind: MediaKind): VideoItem | null {
 
 async function searchItunesCatalog(query: string, kind: MediaKind, limit = 20): Promise<VideoItem[]> {
   const entity = kind === 'series' ? 'tvSeason' : 'movie';
-  const keyword = kind === 'series' ? 'série' : 'filme';
+  const media = kind === 'series' ? 'tvShow' : 'movie';
+  // Termo limpo, sem palavra a mais grudada: quem separa filme de serie
+  // e a entidade da pesquisa, nao o texto digitado.
   const data = await fetchJson(
-    `https://itunes.apple.com/search?term=${encodeURIComponent(`${query} ${keyword}`)}&media=movie&entity=${entity}&limit=${limit}&country=BR`
+    `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&media=${media}&entity=${entity}&limit=${limit}&country=BR`
   ) as { results?: ItunesResult[] } | null;
   return (data?.results || [])
     .map((result) => itunesItem(result, kind))
@@ -261,35 +534,186 @@ async function searchTvMazeCatalog(query: string): Promise<VideoItem[]> {
     .filter((item): item is VideoItem => Boolean(item));
 }
 
-// Busca no catálogo do mundo: filme e série, com capa certa de cada um.
+
+const MOVIE_INSTANCE_IDS = new Set(['Q11424', 'Q202866', 'Q24862', 'Q506240', 'Q29168811']);
+const SERIES_INSTANCE_IDS = new Set(['Q5398426', 'Q21191270', 'Q15416', 'Q1259759', 'Q3464665']);
+
+interface WikidataEntity {
+  id?: string;
+  labels?: Record<string, { value?: string }>;
+  descriptions?: Record<string, { value?: string }>;
+  claims?: Record<string, Array<{
+    mainsnak?: { datavalue?: { value?: unknown } };
+  }>>;
+}
+
+function claimValues(entity: WikidataEntity, property: string): unknown[] {
+  return (entity.claims?.[property] || [])
+    .map((claim) => claim.mainsnak?.datavalue?.value)
+    .filter((value) => value !== undefined && value !== null);
+}
+
+function claimEntityIds(entity: WikidataEntity, property: string): string[] {
+  return claimValues(entity, property)
+    .map((value) => (value as { id?: string })?.id || '')
+    .filter(Boolean);
+}
+
+// Qualquer filme ou serie do mundo pelo Wikidata: nome em portugues,
+// capa, ano e sinopse curta, mesmo o que ainda nao chegou em loja.
+async function searchWikidataCatalog(query: string): Promise<VideoItem[]> {
+  const searchParams = new URLSearchParams({
+    action: 'wbsearchentities', search: query, language: 'pt', uselang: 'pt',
+    type: 'item', limit: '20', format: 'json', origin: '*',
+  });
+  const found = await fetchJson(`https://www.wikidata.org/w/api.php?${searchParams.toString()}`, 6000) as
+    { search?: Array<{ id?: string }> } | null;
+  const ids = (found?.search || []).map((entry) => entry.id || '').filter(Boolean);
+  if (!ids.length) return [];
+  const entityParams = new URLSearchParams({
+    action: 'wbgetentities', ids: ids.join('|'),
+    props: 'labels|descriptions|claims', languages: 'pt|en',
+    format: 'json', origin: '*',
+  });
+  const data = await fetchJson(`https://www.wikidata.org/w/api.php?${entityParams.toString()}`, 8000) as
+    { entities?: Record<string, WikidataEntity> } | null;
+  const out: VideoItem[] = [];
+  for (const id of ids) {
+    const entity = data?.entities?.[id];
+    if (!entity) continue;
+    const title = entity.labels?.pt?.value || entity.labels?.en?.value || '';
+    const description = entity.descriptions?.pt?.value || entity.descriptions?.en?.value || '';
+    const instances = claimEntityIds(entity, 'P31');
+    const kind: MediaKind | null = instances.some((instance) => SERIES_INSTANCE_IDS.has(instance))
+      ? 'series'
+      : instances.some((instance) => MOVIE_INSTANCE_IDS.has(instance))
+        ? 'movie'
+        : /s[ée]rie|telenovela|television|tv series/i.test(description)
+          ? 'series'
+          : /filme|film|movie|anime/i.test(description)
+            ? 'movie'
+            : null;
+    if (!title || !kind) continue;
+    const dateValue = claimValues(entity, 'P577')
+      .map((value) => (value as { time?: string })?.time || '')
+      .filter(Boolean)
+      .sort()[0] || '';
+    const imageName = claimValues(entity, 'P18')
+      .map((value) => String(value || ''))
+      .find(Boolean) || '';
+    const durationMin = Number((claimValues(entity, 'P2047')[0] as { amount?: string } | undefined)?.amount || 0);
+    out.push(catalogItem({
+      videoKey: `catalog_${kind}_wikidata_${id}`,
+      title,
+      catalogKind: kind,
+      posterUrl: imageName
+        ? `https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(imageName)}?width=400`
+        : '',
+      year: yearOf(dateValue),
+      date: dateValue ? Math.floor(Date.parse(dateValue.replace(/^\+/, '')) / 1000) : undefined,
+      overview: description ? description.charAt(0).toUpperCase() + description.slice(1) : undefined,
+      duration: durationMin > 0 ? Math.round(durationMin * 60) : 0,
+    }));
+  }
+  return out;
+}
+
+// Wikipedia pt/en com a palavra do tipo na busca: acha o titulo pelo nome
+// em portugues e ja traz capa e sinopse da pagina.
+async function searchWikipediaCatalog(query: string, kind: MediaKind, lang: 'pt' | 'en'): Promise<VideoItem[]> {
+  const keyword = lang === 'pt'
+    ? (kind === 'series' ? 'série de televisão' : 'filme')
+    : (kind === 'series' ? 'television series' : 'film');
+  const params = new URLSearchParams({
+    action: 'query', generator: 'search',
+    gsrsearch: `${query} ${keyword}`, gsrlimit: '8',
+    prop: 'pageimages|extracts|pageprops',
+    piprop: 'thumbnail', pithumbsize: '400',
+    exintro: '1', explaintext: '1', exchars: '600', exlimit: 'max',
+    format: 'json', origin: '*',
+  });
+  const data = await fetchJson(`https://${lang}.wikipedia.org/w/api.php?${params.toString()}`, 6000) as
+    { query?: { pages?: Record<string, {
+      index?: number; title?: string; extract?: string;
+      thumbnail?: { source?: string };
+      pageprops?: { wikibase_item?: string };
+    }> } } | null;
+  return Object.values(data?.query?.pages || {})
+    .sort((a, b) => (a.index || 99) - (b.index || 99))
+    .filter((page) => page.title && page.thumbnail?.source)
+    .map((page) => {
+      const rawTitle = (page.title || '').replace(/\s*\([^)]*\)\s*$/, '').trim();
+      const year = yearOf(page.title) || yearOf((page.extract || '').slice(0, 240));
+      const qid = page.pageprops?.wikibase_item;
+      return catalogItem({
+        videoKey: qid
+          ? `catalog_${kind}_wikidata_${qid}`
+          : `catalog_${kind}_wikipedia_${lang}_${normalizeMediaKey(rawTitle, year)}`,
+        title: rawTitle,
+        catalogKind: kind,
+        posterUrl: page.thumbnail?.source || '',
+        year,
+        overview: (page.extract || '').slice(0, 600) || undefined,
+      });
+    });
+}
+
+// Busca no catálogo do mundo: qualquer filme ou série pesquisado
+// aparece, com capa. Fonte da pessoa nao entra aqui: ela so serve para
+// assistir dentro do mesmo card, sem duplicar o titulo.
 export async function searchCatalog(query: string): Promise<VideoItem[]> {
   const clean = query.trim();
   if (clean.length < 2) return [];
-  const [movies, series, tvMaze] = await Promise.all([
+  const [movies, series, tvMaze, wikidata, wikiPtMovie, wikiPtSeries, wikiEnMovie] = await Promise.all([
     searchItunesCatalog(clean, 'movie'),
     searchItunesCatalog(clean, 'series'),
     searchTvMazeCatalog(clean),
+    searchWikidataCatalog(clean),
+    searchWikipediaCatalog(clean, 'movie', 'pt'),
+    searchWikipediaCatalog(clean, 'series', 'pt'),
+    searchWikipediaCatalog(clean, 'movie', 'en'),
   ]);
-  return dedupeCatalog([...movies, ...series, ...tvMaze]).slice(0, 40);
+  const queryKey = normalizeMediaKey(clean, '');
+  const score = (item: VideoItem): number => {
+    const titleKey = normalizeMediaKey(item.title, '');
+    let value = 0;
+    if (titleKey === queryKey) value += 1000;
+    else if (titleKey.startsWith(queryKey) || queryKey.startsWith(titleKey)) value += 500;
+    else if (titleKey.includes(queryKey)) value += 250;
+    if (item.posterUrl) value += 80;
+    if (item.year) value += Math.min(60, Math.max(0, Number(item.year) - 1960));
+    if (item.trailerUrl) value += 10;
+    return value;
+  };
+  return dedupeCatalog([...wikidata, ...movies, ...series, ...tvMaze, ...wikiPtMovie, ...wikiPtSeries, ...wikiEnMovie])
+    .sort((a, b) => score(b) - score(a))
+    .slice(0, 40);
 }
 
-// Trailer e sinopse do item do catálogo (iTunes preview), quando a
-// fileira de lançamentos ainda não trouxe.
+// Trailer e sinopse do item do catálogo: iTunes traz trailer; sem
+// sinopse ou capa, a Wikipedia completa. Capa manual nunca e trocada.
 export async function enrichCatalogItem(item: VideoItem): Promise<VideoItem> {
-  if (item.trailerUrl && item.overview) return item;
+  if (item.trailerUrl && item.overview && item.posterUrl) return item;
   const kind = item.catalogKind || 'movie';
-  const found = await searchItunesCatalog(item.title, kind, 5);
+  const [found, wikiPt, wikiEn] = await Promise.all([
+    searchItunesCatalog(item.title, kind, 5),
+    item.overview && item.posterUrl ? Promise.resolve([] as VideoItem[]) : searchWikipediaCatalog(item.title, kind, 'pt'),
+    item.overview && item.posterUrl ? Promise.resolve([] as VideoItem[]) : searchWikipediaCatalog(item.title, kind, 'en'),
+  ]);
+  const sameTitle = (candidate: VideoItem) =>
+    normalizeMediaKey(candidate.title, '') === normalizeMediaKey(item.title, '');
   const match = found.find((candidate) =>
     normalizeMediaKey(candidate.title, candidate.year) === normalizeMediaKey(item.title, item.year))
-    || found[0];
-  if (!match) return item;
+    || found.find(sameTitle) || found[0];
+  const wiki = [...wikiPt, ...wikiEn].find(sameTitle) || wikiPt[0] || wikiEn[0];
   return {
     ...item,
-    trailerUrl: item.trailerUrl || match.trailerUrl,
-    overview: item.overview || match.overview,
-    genre: item.genre || match.genre,
-    duration: item.duration || match.duration,
-    posterUrl: item.posterIsCustom ? item.posterUrl : item.posterUrl || match.posterUrl,
+    trailerUrl: item.trailerUrl || match?.trailerUrl,
+    overview: item.overview && item.overview.length > 80 ? item.overview : (wiki?.overview || item.overview || match?.overview),
+    genre: item.genre || match?.genre,
+    duration: item.duration || match?.duration || 0,
+    year: item.year || match?.year || wiki?.year || '',
+    posterUrl: item.posterIsCustom ? item.posterUrl : item.posterUrl || match?.posterUrl || wiki?.posterUrl || '',
   };
 }
 
@@ -324,7 +748,8 @@ export async function fetchCatalogEpisodes(item: VideoItem): Promise<CatalogEpis
       name: ep.name || `Episódio ${ep.number}`,
       airdate: ep.airdate,
       runtime: ep.runtime || undefined,
-      image: ep.image?.medium || ep.image?.original || undefined,
+      // Sem capa propria por episodio: a tela usa a capa da serie.
+      image: undefined,
       summary: stripHtml(ep.summary).slice(0, 400),
     }))
     .sort((a, b) => a.season - b.season || a.episode - b.episode);

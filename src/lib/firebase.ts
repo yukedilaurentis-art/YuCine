@@ -1009,6 +1009,7 @@ export async function loadRatingsFromCloud(uid: string): Promise<Record<string, 
         ratingKey,
         title: String(data.title || ''),
         stars: clamp(Number(data.stars || 0), 1, 5),
+        comment: typeof data.comment === 'string' ? data.comment : undefined,
       };
     }
     return map;
@@ -1017,7 +1018,7 @@ export async function loadRatingsFromCloud(uid: string): Promise<Record<string, 
   }
 }
 
-export async function saveRatingToCloud(uid: string, ratingKey: string, title: string, stars: number): Promise<void> {
+export async function saveRatingToCloud(uid: string, ratingKey: string, title: string, stars: number, comment = ''): Promise<void> {
   const key = sanitizeId(ratingKey);
   const path = `users/${uid}/ratings/${key}`;
   const cleanStars = clamp(Math.round(stars), 1, 5);
@@ -1027,6 +1028,7 @@ export async function saveRatingToCloud(uid: string, ratingKey: string, title: s
       ratingKey: key,
       title: (title || 'Vídeo').slice(0, 200),
       stars: cleanStars,
+      comment: (comment || '').trim().slice(0, 1000),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
