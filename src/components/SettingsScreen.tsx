@@ -486,7 +486,11 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                       <span className="block truncate text-[15px] font-semibold text-[var(--yc-text)]">{source.title}</span>
                       <span className="block truncate text-[12.5px] yc-muted">
                         {source.host}
-                        {` · ${source.driveLinkCount || source.driveIndex?.length || 0} links do Drive${driveIndexingIds.has(source.id) || sourcesRefreshing ? ' · procurando…' : source.driveIndexUpdatedAt ? ` · atualizado às ${new Date(source.driveIndexUpdatedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}` : ''}`}
+                        {' · '}
+                        <span className={(source.items?.length || source.driveIndex?.length) ? 'font-semibold text-emerald-400' : 'font-semibold text-emerald-400/70'}>
+                          {(source.items?.length || source.driveIndex?.length) ? 'Tem vídeos' : 'Sem vídeos'}
+                        </span>
+                        {driveIndexingIds.has(source.id) || sourcesRefreshing ? ' · procurando…' : ''}
                       </span>
                     </span>
                     <button

@@ -182,11 +182,11 @@ const VideoCard: React.FC<{
   queue: VideoItem[];
   priority?: boolean;
   onPlay: HomeScreenProps['onPlay'];
-  onEditEpisode?: HomeScreenProps['onEditEpisode'];
-}> = ({ item, queue, priority = false, onPlay, onEditEpisode }) => {
+  onEditEpisode?: HomeScreenProps['onEditEpisode']; compact?: boolean;
+}> = ({ item, queue, priority = false, onPlay, onEditEpisode, compact = false }) => {
   const label = item.audioType || item.genre;
   return (
-    <div className="relative w-[132px] sm:w-[156px] shrink-0 snap-start">
+    <div className={`relative shrink-0 snap-start ${compact ? "w-[104px] sm:w-[120px]" : "w-[132px] sm:w-[156px]"}`}>
       <button
         type="button"
         onClick={() => onPlay(item, queue)}
@@ -365,7 +365,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     return { paraVoce, novidades, lancamentos, series, filmes, genreRows };
   }, [activeFilter, catalogGenres, catalogMovies, catalogNews, catalogReleases, catalogSeries, filterList, filteredContinue, heroItems]);
 
-  const renderRow = (title: string, items: VideoItem[], priorityCount = 0) => (
+  const renderRow = (title: string, items: VideoItem[], priorityCount = 0, compact = false) => (
     items.length > 0 && (
       <HorizontalRow title={title}>
         {items.map((item, idx) => (
@@ -376,6 +376,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             priority={idx < priorityCount}
             onPlay={onPlay}
             onEditEpisode={onEditEpisode}
+            compact={compact}
           />
         ))}
       </HorizontalRow>
@@ -544,9 +545,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           </p>
         )}
 
-        {/* Midia das fontes da pessoa, visivel na Home */}
-        {activeFilter === 'all' && renderRow('Suas fontes', sourceItems.slice(0, 24), 4)}
-
         {/* 2. Para voce */}
         {renderRow('Para você', homeRows.paraVoce, 4)}
 
@@ -564,6 +562,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         ) : (
           renderRow('Novidades', homeRows.novidades, 4)
         )}
+
+        {activeFilter === 'all' && renderRow('Suas fontes', sourceItems.slice(0, 24), 4, true)}
 
         {/* 5. Series (inclui novelinhas e catálogo) */}
         {renderRow('Séries', homeRows.series)}

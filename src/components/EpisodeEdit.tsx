@@ -11,7 +11,10 @@ export const EpisodeEditButton: React.FC<{
   onEditEpisode?: (item: VideoItem) => void;
   className?: string;
 }> = ({ item, onEditEpisode, className = '' }) => {
-  if (!onEditEpisode) return null;
+  const telegramItem = item.source === 'telegram' ? item
+    : item.linkedSource?.source === 'telegram' ? item.linkedSource
+    : item.episodes?.find((episode) => episode.source === 'telegram');
+  if (!onEditEpisode || !telegramItem) return null;
   return (
     <button
       type="button"
@@ -19,7 +22,7 @@ export const EpisodeEditButton: React.FC<{
       title="Editar episódio"
       onClick={(event) => {
         event.stopPropagation();
-        onEditEpisode(item);
+        onEditEpisode(telegramItem);
       }}
       className={`absolute right-1.5 top-1.5 z-10 flex h-7 w-7 items-center justify-center rounded-full text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)] transition active:scale-95 ${className}`}
     >

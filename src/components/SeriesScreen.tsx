@@ -133,6 +133,11 @@ export const SeriesScreen: React.FC<SeriesScreenProps> = ({ series, history, onB
           <ChevronLeft className="h-5 w-5" />
         </button>
         <h1 className="font-display text-[19px] font-semibold truncate text-[var(--yc-text)] flex-1">{series.title}</h1>
+        {onSaveOverride && (series.source === 'telegram' || series.linkedSource?.source === 'telegram' || series.episodes?.some((episode) => episode.source === 'telegram')) && (
+          <button type="button" aria-label="Editar série" title="Editar série" onClick={openEdit} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--yc-text-muted)] transition active:scale-95">
+            <Pencil className="h-4 w-4" />
+          </button>
+        )}
       </header>
 
       <div className="mx-auto max-w-3xl px-5 sm:px-7 pt-3 space-y-4">
