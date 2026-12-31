@@ -33,6 +33,7 @@ import {
   fetchTelegramChannels,
   fetchTelegramStatus,
   getCachedMediaToken,
+  prefetchPosters,
   prefetchVideoStart,
   refreshMediaToken,
   requestTelegramCode,
@@ -135,8 +136,29 @@ function getInitialAccent(): AccentColor {
   return 'purple';
 }
 
+
+const HOME_SNAPSHOT_KEY = 'yucine-home-snapshot-v1';
+const SESSION_HINT_KEY = 'yucine-session-hint';
+interface HomeSnapshot { uid?: string; name?: string; photo?: string; tgChannels: ChannelItem[]; homeTgVideos: VideoItem[]; publicSources: ChannelItem[]; homePublicVideos: VideoItem[]; favorites: VideoItem[]; history: WatchProgress[]; }
+function readHomeSnapshot(): HomeSnapshot | null {
+  try { const v = JSON.parse(localStorage.getItem(HOME_SNAPSHOT_KEY) || 'null'); return v && Array.isArray(v.homeTgVideos) ? v : null; } catch { return null; }
+}
+function readSessionHint(): { uid: string; name?: string; photo?: string } | null {
+  try { const v = JSON.parse(localStorage.getItem(SESSION_HINT_KEY) || 'null'); return v?.uid ? v : null; } catch { return null; }
+}
+const INITIAL_SNAPSHOT = typeof window !== 'undefined' ? readHomeSnapshot() : null;
+const INITIAL_HINT = typeof window !== 'undefined' ? readSessionHint() : null;
+function stableMergeVideos(prev: VideoItem[], next: VideoItem[]): VideoItem[] {
+  if (!prev.length) return next;
+  const byKey = new Map(next.map((v) => [v.videoKey, v]));
+  const kept = prev.map((v) => byKey.get(v.videoKey) || v);
+  const seen = new Set(kept.map((v) => v.videoKey));
+  return [...kept, ...next.filter((v) => !seen.has(v.videoKey))];
+}
+
 function YuCineApp() {
-  const [authReady, setAuthReady] = useState(false);
+  const [authReady, setAuthReady] = useState(Boolean(INITIAL_HINT));
+  const [authResolved, setAuthResolved] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [localGuest, setLocalGuest] = useState<boolean>(() => {
     try {
@@ -156,14 +178,14 @@ function YuCineApp() {
   const [selectedChannel, setSelectedChannel] = useState<ChannelItem | null>(null);
 
   // Telegram & channels
-  const [telegramStatus, setTelegramStatus] = useState<TelegramStatus>({ configured: false, connected: false });
-  const [tgChannels, setTgChannels] = useState<ChannelItem[]>([]);
-  const [publicSources, setPublicSources] = useState<ChannelItem[]>([]);
+  const [telegramStatus, setTelegramStatus] = useState<TelegramStatus>({ configured: Boolean(INITIAL_SNAPSHOT?.tgChannels.length), connected: Boolean(INITIAL_SNAPSHOT?.tgChannels.length) });
+  const [tgChannels, setTgChannels] = useState<ChannelItem[]>(INITIAL_SNAPSHOT?.tgChannels || []);
+  const [publicSources, setPublicSources] = useState<ChannelItem[]>(INITIAL_SNAPSHOT?.publicSources || []);
 
   // Catalog & Search
-  const [homePublicVideos, setHomePublicVideos] = useState<VideoItem[]>([]);
-  const [homeTgVideos, setHomeTgVideos] = useState<VideoItem[]>([]);
-  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [homePublicVideos, setHomePublicVideos] = useState<VideoItem[]>(INITIAL_SNAPSHOT?.homePublicVideos || []);
+  const [homeTgVideos, setHomeTgVideos] = useState<VideoItem[]>(INITIAL_SNAPSHOT?.homeTgVideos || []);
+  const [catalogLoading, setCatalogLoading] = useState(!INITIAL_SNAPSHOT?.homeTgVideos.length);
   const [telegramLoading, setTelegramLoading] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -173,13 +195,13 @@ function YuCineApp() {
   const [hasSearched, setHasSearched] = useState(false);
 
   // User library (cloud-synced in Firestore)
-  const [favorites, setFavorites] = useState<VideoItem[]>([]);
+  const [favorites, setFavorites] = useState<VideoItem[]>(INITIAL_SNAPSHOT?.favorites || []);
   const [lists, setLists] = useState<UserWatchList[]>([]);
   const [ratings, setRatings] = useState<Record<string, UserRatingRecord>>({});
-  const [history, setHistory] = useState<WatchProgress[]>([]);
+  const [history, setHistory] = useState<WatchProgress[]>(INITIAL_SNAPSHOT?.history || []);
 
-  const [profileDisplayName, setProfileDisplayName] = useState<string>('');
-  const [profilePhotoUrl, setProfilePhotoUrl] = useState<string>('');
+  const [profileDisplayName, setProfileDisplayName] = useState<string>(INITIAL_SNAPSHOT?.name || INITIAL_HINT?.name || '');
+  const [profilePhotoUrl, setProfilePhotoUrl] = useState<string>(INITIAL_SNAPSHOT?.photo || INITIAL_HINT?.photo || '');
 
   // Player state
   const [activeVideo, setActiveVideo] = useState<VideoItem | null>(null);
@@ -200,6 +222,14 @@ function YuCineApp() {
     applyTheme(prefs.theme, prefs.accentColor);
   }, [prefs.theme, prefs.accentColor]);
 
+  useEffect(() => {
+    if (!tgChannels.length && !homeTgVideos.length) return;
+    const t = window.setTimeout(() => {
+      try { localStorage.setItem(HOME_SNAPSHOT_KEY, JSON.stringify({ uid: user?.uid || INITIAL_HINT?.uid, name: profileDisplayName, photo: profilePhotoUrl, tgChannels, homeTgVideos: homeTgVideos.slice(0, 160), publicSources, homePublicVideos: homePublicVideos.slice(0, 40), favorites: favorites.slice(0, 80), history: history.slice(0, 80) })); } catch { /* quota */ }
+    }, 250);
+    return () => window.clearTimeout(t);
+  }, [user?.uid, tgChannels, homeTgVideos, publicSources, homePublicVideos, favorites, history, profileDisplayName, profilePhotoUrl]);
+
   // Listen to Firebase Auth state
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (currentUser) => {
@@ -207,7 +237,7 @@ function YuCineApp() {
       setUser((prev) =>
         prev && currentUser && prev.uid === currentUser.uid ? prev : currentUser
       );
-      setAuthReady(true);
+      setAuthReady(true); setAuthResolved(true); if (currentUser) { try { localStorage.setItem(SESSION_HINT_KEY, JSON.stringify({ uid: currentUser.uid, name: currentUser.displayName || undefined, photo: currentUser.photoURL || undefined })); } catch { /* ignore */ } } else { try { localStorage.removeItem(SESSION_HINT_KEY); } catch { /* ignore */ } }
     });
     return unsub;
   }, []);
@@ -219,8 +249,8 @@ function YuCineApp() {
     Promise.all([fetchPublicSources(), fetchPublicCatalog('', 'all', 16)])
       .then(([sources, items]) => {
         if (!active) return;
-        setPublicSources(sources);
-        setHomePublicVideos(items);
+        setPublicSources((prev) => prev.length ? prev : sources);
+        setHomePublicVideos((prev) => stableMergeVideos(prev, items));
         setSearchResults((prev) => (prev.length === 0 ? groupDuplicateVideos(items) : prev));
       })
       .finally(() => {
@@ -241,7 +271,7 @@ function YuCineApp() {
         searchTelegramApi('').catch(() => [] as VideoItem[]),
       ]);
       setTgChannels(channels);
-      if (searchItems.length > 0) setHomeTgVideos(searchItems);
+      if (searchItems.length > 0) setHomeTgVideos((prev) => stableMergeVideos(prev, searchItems));
 
       const targets = channels.filter((c) => (c.source === 'telegram' || !c.source) && !hiddenIdsRef.current.has(c.id)).slice(0, 14);
       const settled = await Promise.allSettled(
@@ -267,7 +297,7 @@ function YuCineApp() {
         seen.add(item.videoKey);
         merged.push(item);
       }
-      if (merged.length > 0) setHomeTgVideos(merged);
+      if (merged.length > 0) setHomeTgVideos((prev) => stableMergeVideos(prev, merged));
       return channels;
     } finally {
       setTelegramLoading(false);
@@ -328,9 +358,7 @@ function YuCineApp() {
         setRatings({});
         setHistory([]);
       }
-      setTgChannels([]);
-      setHomeTgVideos([]);
-      setTelegramStatus({ configured: false, connected: false });
+      if (authResolved) { setTgChannels([]); setHomeTgVideos([]); setTelegramStatus({ configured: false, connected: false }); }
       return;
     }
 
@@ -392,7 +420,7 @@ function YuCineApp() {
     return () => {
       cancelled = true;
     };
-  }, [user, localGuest, loadTelegramData]);
+  }, [user, localGuest, loadTelegramData, authResolved]);
 
   useEffect(() => {
     if (user || !localGuest) return;
@@ -466,6 +494,7 @@ function YuCineApp() {
   // continuar assistindo e primeiras sugestoes) sem travar a tela.
   useEffect(() => {
     if (!homeCombined.length) return;
+    prefetchPosters([featuredVideo?.posterUrl, ...homeCombined.slice(0, 27).map((v) => v.posterUrl), ...visibleChannels.slice(0, 12).map((c) => c.photoUrl)]);
     const timer = window.setTimeout(() => {
       if (featuredVideo) prefetchVideoStart(featuredVideo.streamUrl);
     }, 6000);
@@ -832,7 +861,7 @@ function YuCineApp() {
   }
 
   // Unauthenticated -> Fixed cat-cinema LoginScreen (unless localGuest mode active)
-  if (!user && !localGuest) {
+  if (!user && !localGuest && authResolved) {
     return (
       <LoginScreen
         onGuestFallback={() => {
@@ -1012,7 +1041,7 @@ function YuCineApp() {
             setProfileDisplayName('');
             setProfilePhotoUrl('');
             try {
-              localStorage.removeItem('yucine-local-guest');
+              localStorage.removeItem('yucine-local-guest'); localStorage.removeItem(HOME_SNAPSHOT_KEY); localStorage.removeItem(SESSION_HINT_KEY);
             } catch {
               // ignore
             }
@@ -1055,7 +1084,7 @@ function YuCineApp() {
           onLogout={() => {
             setSettingsOpen(null);
             try {
-              localStorage.removeItem('yucine-local-guest');
+              localStorage.removeItem('yucine-local-guest'); localStorage.removeItem(HOME_SNAPSHOT_KEY); localStorage.removeItem(SESSION_HINT_KEY);
             } catch {
               // ignore
             }
