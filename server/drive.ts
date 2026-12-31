@@ -252,7 +252,7 @@ export async function driveItemsFromLinks(args: {
 }
 
 // Capa: miniatura publica do Drive, com cache no servidor e deduplicacao.
-// w400 basta para card e destaque e baixa bem mais rapido que w640.
+// w320 basta para o card (150px, retina) e baixa bem mais rapido.
 const drivePosterCache = new Map<string, { data: Buffer; type: string }>();
 const drivePosterInFlight = new Map<string, Promise<{ data: Buffer; type: string } | null>>();
 async function fetchDrivePoster(fileId: string): Promise<{ data: Buffer; type: string } | null> {
@@ -263,11 +263,11 @@ async function fetchDrivePoster(fileId: string): Promise<{ data: Buffer; type: s
   const promise = (async () => {
     // Retry no servidor em tamanhos diferentes: falha passageira do Drive
     // nao vira capa vazia no app.
-    for (const [size, waitMs] of [['w400', 0], ['w640', 400], ['w200', 1000]] as Array<[string, number]>) {
+    for (const [size, waitMs] of [['w320', 0], ['w400', 300], ['w200', 800]] as Array<[string, number]>) {
       if (waitMs) await new Promise((r) => setTimeout(r, waitMs));
       try {
         const upstream = await fetch(`https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=${size}`, {
-          headers: { 'User-Agent': UA }, redirect: 'follow',
+          headers: { 'User-Agent': UA }, redirect: 'follow', signal: AbortSignal.timeout(4000),
         });
         const type = upstream.headers.get('content-type') || '';
         if (!upstream.ok || !type.startsWith('image/')) continue;
@@ -277,7 +277,7 @@ async function fetchDrivePoster(fileId: string): Promise<{ data: Buffer; type: s
             (data.toString('ascii', 0, 4) === 'RIFF' && data.toString('ascii', 8, 12) === 'WEBP'));
         if (!looksImage) continue;
         const entry = { data, type };
-        while (drivePosterCache.size >= 240) {
+        while (drivePosterCache.size >= 600) {
           const oldest = drivePosterCache.keys().next().value;
           if (!oldest) break;
           drivePosterCache.delete(oldest);

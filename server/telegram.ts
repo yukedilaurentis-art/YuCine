@@ -54,6 +54,22 @@ const mediaNegativeAt = new Map<string, number>();
 // vazia mesmo com o app tentando de novo.
 const MEDIA_NEGATIVE_TTL_MS = 8 * 1000;
 const entityCache = new WeakMap<TelegramClient, Map<string, unknown>>();
+// Mensagens ja vistas na listagem/busca: a capa usa a mensagem guardada e
+// pula uma chamada inteira ao Telegram (getMessages) por capa.
+const posterMessageCache = new Map<string, Api.Message>();
+function cachePosterMessages(uid: string, channelId: string, messages: Api.Message[]) {
+  for (const msg of messages) {
+    if (!(msg instanceof Api.Message) || !msg.media) continue;
+    const key = `${uid}:${channelId}:${msg.id}`;
+    posterMessageCache.delete(key);
+    posterMessageCache.set(key, msg);
+  }
+  while (posterMessageCache.size > 3000) {
+    const oldest = posterMessageCache.keys().next().value;
+    if (!oldest) break;
+    posterMessageCache.delete(oldest);
+  }
+}
 
 const CHANNEL_CACHE_TTL_MS = 15 * 60 * 1000;
 export const SAVED_MESSAGES_ID = 'saved';
@@ -203,7 +219,7 @@ const warmQueued = new Set<string>();
 const warmQueue: Array<{ uid: string; channelId: string; messageId: number }> = [];
 let warmActive = 0;
 function pumpWarmQueue() {
-  while (warmActive < 2 && warmQueue.length) {
+  while (warmActive < 6 && warmQueue.length) {
     const job = warmQueue.shift()!;
     warmActive += 1;
     void getVideoPosterBuffer(job.uid, job.channelId, job.messageId)
@@ -216,13 +232,13 @@ function pumpWarmQueue() {
   }
 }
 export function warmVideoPosters(uid: string, items: VideoItem[]) {
-  for (const it of items.slice(0, 14)) {
+  for (const it of items.slice(0, 48)) {
     const m = it.posterUrl.match(/\/poster\/([^/]+)\/(\d+)/);
     if (!m) continue;
     const channelId = decodeURIComponent(m[1]);
     const messageId = Number(m[2]);
     const k = `${uid}:${channelId}:${messageId}`;
-    if (warmQueued.has(k) || warmQueue.length >= 120) continue;
+    if (warmQueued.has(k) || warmQueue.length >= 300) continue;
     if (mediaCache.has(`${uid}:th:${channelId}:${messageId}`)) continue;
     warmQueued.add(k);
     warmQueue.push({ uid, channelId, messageId });
@@ -239,6 +255,8 @@ async function dedupeMedia(
   if (existing) return existing;
   const disk = await readPosterDisk(cacheKey);
   if (disk) { setMediaCache(cacheKey, disk); return disk; }
+  const raced = mediaInFlight.get(cacheKey);
+  if (raced) return raced;
   if (Date.now() - (mediaNegativeAt.get(cacheKey) || 0) < MEDIA_NEGATIVE_TTL_MS) return null;
   // Retry no servidor: falha passageira do Telegram nao vira capa vazia.
   // Ate 3 tentativas com espera curta antes de desistir (e lembrar a falha
@@ -848,9 +866,15 @@ export async function getVideoPosterBuffer(uid: string, channelId: string, messa
   if (!entry) return null;
 
   try {
-    const entity = await resolveChannelEntity(entry.client, channelId);
-    const messages = await entry.client.getMessages(entity, { ids: [messageId] });
-    const msg = messages[0];
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let entity: any = null;
+    let msg = posterMessageCache.get(`${uid}:${channelId}:${messageId}`);
+    if (!msg) {
+      entity = await resolveChannelEntity(entry.client, channelId);
+      const messages = await entry.client.getMessages(entity, { ids: [messageId] });
+      msg = messages[0];
+      if (msg) cachePosterMessages(uid, channelId, [msg]);
+    }
     if (!msg) return null;
 
     let buf: Buffer | string | undefined;
@@ -868,13 +892,16 @@ export async function getVideoPosterBuffer(uid: string, channelId: string, messa
       const sizes = (photo instanceof Api.Photo ? photo.sizes : []) as Api.TypePhotoSize[];
       const widthOf = (x: Api.TypePhotoSize) => ('w' in x ? Number(x.w || 0) : 0);
       const usable = sizes.filter((t) => !(t instanceof Api.PhotoSizeEmpty) && widthOf(t) > 0).sort((a, b) => widthOf(a) - widthOf(b));
-      const chosen = usable.find((t) => widthOf(t) >= 320) || usable[usable.length - 1];
+      const atLeast320 = usable.find((t) => widthOf(t) >= 320);
+      const chosen = atLeast320 && widthOf(atLeast320) <= 800 ? atLeast320
+        : [...usable].reverse().find((t) => widthOf(t) <= 800) || atLeast320 || usable[usable.length - 1];
       try {
-        const first = chosen ? await entry.client.downloadMedia(photoMsg, { thumb: chosen }) : await entry.client.downloadMedia(photoMsg, {});
-        if (isImage(first) && first.length >= 800) return first;
+        // Miniatura de verdade ja serve: baixar a foto inteira (varios MB)
+        // era o que fazia a capa demorar horrores.
+        const first = chosen ? await entry.client.downloadMedia(photoMsg, { thumb: chosen }) : undefined;
+        if (isImage(first)) return first;
         const full = await entry.client.downloadMedia(photoMsg, {});
-        if (isImage(full)) return full;
-        return isImage(first) ? first : undefined;
+        return isImage(full) ? full : undefined;
       } catch {
         return undefined;
       }
@@ -887,7 +914,7 @@ export async function getVideoPosterBuffer(uid: string, channelId: string, messa
       const widthOf = (x: Api.TypePhotoSize) => ('w' in x ? Number(x.w || 0) : 0);
       const usable = [...thumbs].filter((t) => !(t instanceof Api.PhotoSizeEmpty));
       const medium = usable
-        .filter((t) => widthOf(t) >= 320)
+        .filter((t) => widthOf(t) >= 320 && widthOf(t) <= 800)
         .sort((a, b) => widthOf(a) - widthOf(b));
       const rest = usable
         .filter((t) => widthOf(t) < 320)
@@ -900,7 +927,7 @@ export async function getVideoPosterBuffer(uid: string, channelId: string, messa
           if (candidate && typeof candidate !== 'string' && candidate.length > 0 && !buf) buf = candidate;
         } catch { /* tenta a proxima */ }
       }
-      if (!isImage(buf)) {
+      if (!isImage(buf) && !ordered.length) {
         for (const thumbIndex of [0, 1, 2]) {
           try {
             const candidate = await entry.client.downloadMedia(msg, { thumb: thumbIndex });
@@ -912,6 +939,7 @@ export async function getVideoPosterBuffer(uid: string, channelId: string, messa
         // Sem miniatura no video: canal de filme costuma postar a capa
         // como foto logo antes/depois. Busca as mensagens vizinhas.
         try {
+          if (!entity) entity = await resolveChannelEntity(entry.client, channelId);
           const neighborIds = [messageId - 1, messageId + 1, messageId - 2, messageId + 2].filter((id) => id > 0);
           const neighbors = await entry.client.getMessages(entity, { ids: neighborIds });
           for (const neighbor of neighbors) {
@@ -1041,6 +1069,7 @@ export async function getChannelVideos(
         : entity?.title || (telegramKind === 'group' ? 'Grupo' : 'Canal');
 
       const fresh = page.messages.filter((m) => !seenMessageIds.has(m.id));
+      cachePosterMessages(uid, channelId, fresh);
       for (const m of fresh) seenMessageIds.add(m.id);
       msgList.push(...fresh);
       if (fresh.length) lastId = fresh[fresh.length - 1].id;
@@ -1139,6 +1168,7 @@ export async function searchTelegramVideos(
             if (batch.length < 100 || lastId === searchOffset) break;
             searchOffset = lastId;
           }
+          cachePosterMessages(uid, ch.id, msgList);
           const photoMap = findAdjacentPhotoMap(msgList);
           const local: VideoItem[] = [];
           for (const msg of msgList) {
