@@ -44,7 +44,7 @@ import {
   submitTelegramSignIn,
   withFreshMediaToken,
 } from './lib/api';
-import { MIN_VIDEO_DURATION_SEC, canonicalSeriesKey, canonicalSeriesTitle, enrichEpisodeItem, episodeOverrideId, getSeriesOverride, groupDuplicateVideos, groupSeriesVideos, isKnownTooShortDuration, longEnoughVideo, normalizeMediaKey, parseManualEpisodeTitle, seriesBaseKey, seriesBaseTitle, setSeriesOverrides, withoutTooShortVideos } from './lib/dedupe';
+import { MIN_VIDEO_DURATION_SEC, applyAutoArt, canonicalSeriesKey, canonicalSeriesTitle, enrichEpisodeItem, episodeOverrideId, getSeriesOverride, groupDuplicateVideos, groupSeriesVideos, isKnownTooShortDuration, longEnoughVideo, normalizeMediaKey, parseManualEpisodeTitle, seriesBaseKey, seriesBaseTitle, setSeriesOverrides, withoutTooShortVideos } from './lib/dedupe';
 import {
   DEFAULT_PREFERENCES,
   addFavoriteToCloud,
@@ -286,6 +286,23 @@ function YuCineApp() {
   const [openSeries, setOpenSeries] = useState<VideoItem | null>(null);
   const [editingItem, setEditingItem] = useState<VideoItem | null>(null);
   const [globalSeriesOverrides, setGlobalSeriesOverrides] = useState<SeriesOverride[]>(getInitialGlobalSeriesOverrides);
+  // Nome/capa automaticos chegando da pesquisa: reagrupa para o nome
+  // bonito trocar na tela na hora, sem fechar e abrir o app.
+  const [autoArtNonce, setAutoArtNonce] = useState(0);
+  useEffect(() => {
+    let timer = 0;
+    const onArt = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setAutoArtNonce((n) => n + 1), 700);
+    };
+    window.addEventListener('yucine-nome-auto', onArt);
+    return () => { window.clearTimeout(timer); window.removeEventListener('yucine-nome-auto', onArt); };
+  }, []);
+  useEffect(() => {
+    if (!autoArtNonce) return;
+    setOpenSeries((prev) => (prev ? applyAutoArt(prev) : prev));
+    setActiveVideo((prev) => (prev ? applyAutoArt(prev) : prev));
+  }, [autoArtNonce]);
   // Edicao global mais recente do canal vale para todos; a copia pessoal
   // continua na conta para apagar o app e voltar sem perder nada.
   const effectiveSeriesOverrides = useMemo(() => {
@@ -542,7 +559,7 @@ function YuCineApp() {
     // Telegram primeiro (com capa na frente), outras fontes depois.
     // Nenhum video do Telegram e excluido, so muda a ordem da home.
     return groupDuplicateVideos(stripHidden([...homeTgVideos, ...homePublicVideos].filter(longEnough)));
-  }, [homeTgVideos, homePublicVideos, stripHidden, effectiveSeriesOverrides]);
+  }, [homeTgVideos, homePublicVideos, stripHidden, effectiveSeriesOverrides, autoArtNonce]);
 
   const completedKeys = useMemo(() => new Set(history.filter((h) => h.completed).map((h) => h.videoKey)), [history]);
 
@@ -562,7 +579,7 @@ function YuCineApp() {
       .slice(0, 12)
       .map((h) => ({
         ...h,
-        video: {
+        video: applyAutoArt({
           videoKey: h.videoKey,
           source: h.source,
           title: h.title,
@@ -573,9 +590,14 @@ function YuCineApp() {
           duration: h.durationSec,
           sizeBytes: 0,
           year: h.year,
-        } satisfies VideoItem,
+        } satisfies VideoItem),
       }));
-  }, [history, hiddenIds, tgChannels, telegramSources]);
+  }, [history, hiddenIds, tgChannels, telegramSources, autoArtNonce]);
+
+  const displayedSearchResults = useMemo(
+    () => (searchResults.length ? groupDuplicateVideos(searchResults) : searchResults),
+    [searchResults, autoArtNonce]
+  );
 
   const featuredCandidate = homeCombined.find((v) => (v.source === 'telegram' || v.source === 'drive') && v.posterUrl) || homeCombined.find((v) => v.posterUrl) || homeCombined[0] || null;
   if (
@@ -632,7 +654,7 @@ function YuCineApp() {
       };
     }).filter((group) => group.seriesKey && group.episodes.length > 0);
     return groups.sort((a, b) => Number(Boolean(b.posterUrl)) - Number(Boolean(a.posterUrl)) || b.episodes.length - a.episodes.length);
-  }, [homeTgVideos, hiddenIds, telegramSources, effectiveSeriesOverrides]);
+  }, [homeTgVideos, hiddenIds, telegramSources, effectiveSeriesOverrides, autoArtNonce]);
 
   // Sugestoes da tela de pesquisa vazia: Filmes e Series aleatorios dos
   // canais nao ocultos (homeCombined ja vem sem canal oculto).
@@ -989,7 +1011,7 @@ function YuCineApp() {
         : grouped;
       return asSeriesItem(enriched);
     });
-  }, [homeCombined, novelinhaGroups, effectiveSeriesOverrides]);
+  }, [homeCombined, novelinhaGroups, effectiveSeriesOverrides, autoArtNonce]);
 
   const savedFavorites = useMemo(
     () => normalizeSavedItems(favorites),
@@ -1442,7 +1464,7 @@ function YuCineApp() {
           channels={visibleChannels}
           publicSources={visiblePublicSources}
           suggestions={searchSuggestions}
-          results={searchResults}
+          results={displayedSearchResults}
           loading={searchLoading}
           hasSearched={hasSearched}
           query={searchQuery}
