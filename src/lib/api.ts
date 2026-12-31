@@ -379,3 +379,11 @@ export async function findWebSourceItems(
     return { items: [], driveIndexes: [] };
   }
 }
+
+export async function indexWebSources(sources: Array<{url:string;driveIndex?:DriveIndexEntry[]}>, waitMs=8000) {
+  try {
+    const res = await fetch('/api/web-source/index', { method:'POST', headers: await authHeaders(), body: JSON.stringify({sources, waitMs}) });
+    const data = await res.json().catch(()=>null) as any;
+    return res.ok && data?.ok && Array.isArray(data.driveIndexes) ? data.driveIndexes : [];
+  } catch { return []; }
+}
