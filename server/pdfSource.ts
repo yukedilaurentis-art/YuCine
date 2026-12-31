@@ -97,7 +97,7 @@ function inflateStream(data: Buffer): Buffer | null {
 function pdfChunks(buffer: Buffer): string[] {
   const chunks: string[] = [buffer.toString('latin1')];
   const raw = chunks[0];
-  const streamRe = /stream\r?\n/g;
+  const streamRe = /stream(?:\r\n|\n|\r)/g;
   let m: RegExpExecArray | null;
   while ((m = streamRe.exec(raw))) {
     const start = m.index + m[0].length;
@@ -241,7 +241,10 @@ function extractUriAnnotations(chunks: string[]): UriAnnotation[] {
       const start = m.index + m[0].length;
       const parsed = parsePdfStringAt(chunk, start);
       if (!parsed) continue;
-      const url = parsed.value.trim();
+      let url = parsed.value.trim().replace(/\s+/g, '');
+      try { url = decodeURIComponent(url); } catch { /* cru */ }
+      if (/^(?:\/\/)?(?:drive|docs)\.google\.com\//i.test(url)) url = `https://${url.replace(/^\/\//, '')}`;
+      else if (/^www\./i.test(url)) url = `https://${url}`;
       if (!/^https?:\/\//i.test(url)) continue;
       // Rect/Contents do mesmo dicionário de anotação, ao redor do /URI.
       const aroundStart = Math.max(0, m.index - 900);
@@ -311,8 +314,17 @@ export function parsePdf(buffer: Buffer): PdfDocument {
   const byUrl = new Map<string, PdfLink>();
 
   const addLink = (url: string, title: string, context: string) => {
-    let cleanUrl = url.trim().replace(/[),.;]+$/, '');
-    if (/^(?:drive|docs)\.google\.com\//i.test(cleanUrl)) cleanUrl = `https://${cleanUrl}`;
+    let cleanUrl = url.trim().replace(/\s+/g, '').replace(/[),.;]+$/, '')
+      .replace(/\\\//g, '/').replace(/\\u0026/gi, '&').replace(/&amp;/gi, '&');
+    for (let i = 0; i < 2; i++) {
+      try {
+        const next = decodeURIComponent(cleanUrl);
+        if (next === cleanUrl) break;
+        cleanUrl = next;
+      } catch { break; }
+    }
+    if (/^(?:\/\/)?(?:drive|docs)\.google\.com\//i.test(cleanUrl)) cleanUrl = `https://${cleanUrl.replace(/^\/\//, '')}`;
+    else if (/^www\./i.test(cleanUrl)) cleanUrl = `https://${cleanUrl}`;
     // Redirecionador do Google dentro do PDF: vale o destino, não a
     // página genérica do Google/Drive.
     try {
@@ -372,7 +384,7 @@ export function parsePdf(buffer: Buffer): PdfDocument {
   // 2) URL escrita no texto: título é o texto antes dela na linha ou a
   //    linha anterior (título antes do link).
   lines.forEach((line, index) => {
-    for (const m of line.text.matchAll(/https?:\/\/[^\s<>"']+/gi)) {
+    for (const m of line.text.matchAll(/(?:https?:\/\/|(?:drive|docs)\.google\.com\/|www\.)[^\s<>"']+/gi)) {
       const before = cleanLine(line.text.slice(0, m.index || 0).replace(/[-–—:·|]+$/, ''));
       let title = isTitleLine(before) ? before : '';
       if (!title) {
@@ -388,16 +400,34 @@ export function parsePdf(buffer: Buffer): PdfDocument {
   // linhas sem espaço só para achar o link inteiro do Drive/vídeo; o
   // título é a linha de obra mais perto antes dele na ordem do texto.
   const joinedLines = lines.map((l) => l.text).join('');
-  for (const m of joinedLines.matchAll(/(?:https?:\/\/)?(?:drive|docs)\.google\.com\/[^\s<>"']+/gi)) {
+  for (const m of joinedLines.matchAll(/(?:https?:\/\/|(?:drive|docs)\.google\.com\/|www\.)[^\s<>"']+/gi)) {
     const beforeText = joinedLines.slice(Math.max(0, (m.index || 0) - 600), m.index || 0);
     const title = [...titleLines].reverse().find((l) => beforeText.includes(l.text))?.text || '';
     addLink(m[0], title, `${docTitle} ${title}`.trim());
   }
   // URL solta fora do texto extraído (script/objeto): entra sem título e
   // só materializa se for Drive/vídeo com título achado em outro lugar.
+  // Também lê strings literais/hexadecimais soltas: anotação indireta e
+  // object stream guardam o /URI assim, e era aí que link sumia.
   for (const chunk of chunks) {
-    for (const m of chunk.matchAll(/https?:\/\/[^\s<>"'\\()]+/gi)) {
+    const decoded = chunk.replace(/\\\//g, '/').replace(/\\u0026/gi, '&');
+    for (const m of decoded.matchAll(/(?:https?:\/\/|(?:drive|docs)\.google\.com\/|www\.)[^\s<>"'\\()]+/gi)) {
       addLink(m[0], '', docTitle);
+    }
+    let i = 0;
+    while (i < chunk.length) {
+      if (chunk[i] === '(' || (chunk[i] === '<' && chunk[i + 1] !== '<')) {
+        const parsed = parsePdfStringAt(chunk, i);
+        if (parsed) {
+          const value = parsed.value.trim();
+          if (/^(?:https?:\/\/|(?:drive|docs)\.google\.com\/|www\.)/i.test(value)) {
+            addLink(value, '', docTitle);
+          }
+          i = Math.max(parsed.end, i + 1);
+          continue;
+        }
+      }
+      i += 1;
     }
   }
 

@@ -33,6 +33,8 @@ export interface WebSource {
   title: string;
   url: string;
   host: string;
+  sourceKind?: 'website' | 'pdf' | 'pdf-file';
+  pdfLinkCount?: number;
   items: VideoItem[];
   driveIndex?: DriveIndexEntry[];
   driveLinkCount?: number;
@@ -1021,6 +1023,8 @@ interface PageResult {
   // PDF/Drive: documento com links, não site para sair varrendo caminho
   // genérico (/videos, sitemap, login) do hospedeiro.
   document?: boolean;
+  pdfLinkCount?: number;
+  mediaLinkCount?: number;
 }
 
 function driveEntryUrl(link: DriveLink): string {
@@ -1076,6 +1080,10 @@ export function extractDriveContexts(html: string, pageTitle: string, pageUrl = 
   }
   for (const link of extractDriveLinks(decoded)) push(link, '', pageTitle);
   return out;
+}
+
+export function isPdfImportUrl(rawUrl: string): boolean {
+  try { return /\/pdf-import\/[a-f0-9]{16,}/i.test(new URL(rawUrl).pathname); } catch { return false; }
 }
 
 export function isDocumentSourceUrl(rawUrl: string): boolean {
@@ -1142,6 +1150,8 @@ export function pdfPageResult(buffer: Buffer, finalUrl: string, fallbackTitle = 
     meta: { title: pdf.title || fallbackTitle, siteName: '', posterUrl: '' },
     candidates, links, playerLinks, scripts: [], feeds: [], drive,
     document: true,
+    pdfLinkCount: pdf.links.length,
+    mediaLinkCount: drive.length + candidates.length + playerLinks.length + links.length,
   };
 }
 
@@ -1210,7 +1220,7 @@ async function drivePageResult(url: URL): Promise<PageResult> {
   };
 }
 
-async function fetchPage(url: string, rootUrl: string, deadline: number): Promise<PageResult> {
+async function fetchPage(url: string, rootUrl: string, deadline: number, pdfHop = 0): Promise<PageResult> {
   const parsed = parsePublicUrl(url);
   // Drive nunca é varrido como site: arquivo/pasta resolve direto e o
   // PDF hospedado lá é baixado e lido link a link.
@@ -1251,6 +1261,25 @@ async function fetchPage(url: string, rootUrl: string, deadline: number): Promis
         .replace(/\.pdf$/i, '').replace(/[-_.+]+/g, ' ').trim();
       return pdfPageResult(buffer, finalUrl, fileTitle);
     }
+    // Link .pdf que abre visualizador/página de download em HTML: segue
+    // o botão/link do arquivo de verdade em vez de devolver zero links.
+    const html = decodeText(buffer, contentType);
+    if (pdfHop < 8 && /<html|<!doctype/i.test(html.slice(0, 4096))) {
+      const hrefs = [...html.matchAll(/(?:href|src|content)\s*=\s*["']([^"']+)["']/gi)]
+        .map((m) => resolveUrl(m[1], finalUrl)?.toString() || '')
+        .filter((href) => href && href !== finalUrl);
+      const target = hrefs.find((href) => /\.pdf(?:[?#]|$)/i.test(href))
+        || hrefs.find((href) => extractDriveLinks(href).length > 0)
+        || hrefs.find((href) => /download|baixar|arquivo|file/i.test(href));
+      if (target) {
+        const page = await fetchPage(target, rootUrl, deadline, pdfHop + 1).catch(() => null);
+        if (page && (page.pdfLinkCount || page.drive.length || page.candidates.length)) {
+          return { ...page, finalUrl };
+        }
+      }
+      const drive = extractDriveContexts(html, '', finalUrl);
+      if (drive.length) return { ...emptyDocumentPage(finalUrl), drive, mediaLinkCount: drive.length };
+    }
     return emptyDocumentPage(finalUrl);
   }
   // Redirect caiu numa página genérica do Drive: não extrai id aleatório
@@ -1266,6 +1295,11 @@ async function fetchPage(url: string, rootUrl: string, deadline: number): Promis
     return { finalUrl, meta: { title: '', siteName: '', posterUrl: '' }, candidates: [], links: [], playerLinks: [], scripts: [], feeds: [], drive: [] };
   }
   const { buffer } = await readBodyCapped(res, WEB_SOURCE_LIMITS.pageBytes, deadline);
+  if (isPdfBuffer(buffer)) {
+    const fileTitle = decodeURIComponent(res.url.pathname.split('/').filter(Boolean).pop() || '')
+      .replace(/\.pdf$/i, '').replace(/[-_.+]+/g, ' ').trim();
+    return pdfPageResult(buffer, finalUrl, fileTitle);
+  }
   const html = decodeText(buffer, contentType);
   const resources = extractDeepResources(html, finalUrl);
   const meta = extractPageMeta(html, finalUrl);
@@ -1384,6 +1418,8 @@ interface DriveIndexState {
   complete: boolean;
   pages: number;
   rootTitle: string;
+  pdfLinkCount: number;
+  mediaLinkCount: number;
   promise: Promise<void> | null;
   materializePromise: Promise<void> | null;
   forcePending: boolean;
@@ -1401,7 +1437,7 @@ function driveIndexState(rawUrl: string): DriveIndexState {
   if (!state) {
     state = {
       entries: new Map(), items: new Map(), webItems: new Map(), resolved: new Set(),
-      updatedAt: 0, complete: false, pages: 0, rootTitle: '', promise: null,
+      updatedAt: 0, complete: false, pages: 0, rootTitle: '', pdfLinkCount: 0, mediaLinkCount: 0, promise: null,
       materializePromise: null, forcePending: false, materializeForcePending: false,
       lastMediaToken: '',
     };
@@ -1509,7 +1545,10 @@ export function collectWebCandidates(
 
 function collectPage(rawUrl: string, page: PageResult): void {
   const state = driveIndexState(rawUrl);
+  if (page.document && page.meta.title && !state.rootTitle) state.rootTitle = page.meta.title;
   if (!state.rootTitle && page.meta.siteName) state.rootTitle = page.meta.siteName;
+  if (page.pdfLinkCount) state.pdfLinkCount = Math.max(state.pdfLinkCount, page.pdfLinkCount);
+  if (page.mediaLinkCount) state.mediaLinkCount = Math.max(state.mediaLinkCount, page.mediaLinkCount);
   if (page.drive?.length) mergeDriveIndexEntries(rawUrl, page.drive);
   if (page.candidates?.length) {
     collectWebCandidates(rawUrl, page.candidates, page.candidates.length === 1 ? page.meta.title : '');
@@ -1738,7 +1777,7 @@ export function driveMaterializedSnapshot(rawUrl: string) {
   return {
     items,
     hasVideos: visible.length > 0,
-    linkCount: state.entries.size + state.webItems.size,
+    linkCount: Math.max(state.mediaLinkCount, state.entries.size + state.webItems.size),
     materializedComplete: state.complete && !state.promise && !state.materializePromise
       && [...state.entries.keys()].every((key) => state.resolved.has(key)),
     indexing: Boolean(state.promise || state.materializePromise),
@@ -1932,11 +1971,14 @@ export async function scanWebSource(rawUrl: string, quick = false, mediaToken = 
 
 function sourceFromFound(finalRootUrl: string, rootPage: PageResult | null, found: Map<string, FoundVideo>, driveIndex: DriveIndexEntry[] = [], driveIndexComplete = false): WebSource {
   const { host, sourceId } = sourceIdentity(finalRootUrl);
+  const isPdfFile = /\/pdf-import\//.test(finalRootUrl);
+  const isPdf = isPdfFile || Boolean(rootPage?.document && (rootPage.pdfLinkCount || /\.pdf$/i.test(new URL(finalRootUrl).pathname) || isGoogleDriveHost(new URL(finalRootUrl).hostname)));
   const siteTitle =
+    (isPdf ? (rootPage?.meta.title || driveIndexState(finalRootUrl).rootTitle) : '') ||
     rootPage?.meta.siteName ||
     driveIndexState(finalRootUrl).rootTitle ||
     usableTitle((rootPage?.meta.title || '').split(/\s+[|\-–—:]\s+/)[0] || '') ||
-    host;
+    (isPdf ? 'PDF' : host);
   const now = Date.now();
   const foundItems = [...found.values()]
     .sort((a, b) => a.order - b.order)
@@ -1953,11 +1995,13 @@ function sourceFromFound(finalRootUrl: string, rootPage: PageResult | null, foun
     id: sourceId,
     title: siteTitle,
     url: finalRootUrl,
-    host,
+    host: isPdfFile ? 'PDF' : host,
+    sourceKind: isPdfFile ? 'pdf-file' : isPdf ? 'pdf' : 'website',
+    pdfLinkCount: driveIndexState(finalRootUrl).pdfLinkCount || rootPage?.pdfLinkCount || undefined,
     items,
     driveIndex: mergedDriveIndex,
     driveLinkCount: mergedDriveIndex.length,
-    linkCount: Math.max(snapshot.linkCount, mergedDriveIndex.length + items.filter((item) => item.source === 'website').length),
+    linkCount: Math.max(snapshot.linkCount, rootPage?.mediaLinkCount || 0, mergedDriveIndex.length + items.filter((item) => item.source === 'website').length),
     driveIndexUpdatedAt: now,
     driveIndexComplete,
     addedAt: now,
@@ -2347,14 +2391,16 @@ export async function findInWebSource(rawUrl: string, terms: string[], mediaToke
   // por até 60s mesmo com o vídeo na mão, e abrir a obra demorava demais.
   const alreadyMatched = matchedSnapshot();
   if (alreadyMatched.length) {
-    void startDriveIndex(rawUrl);
+    if (!isPdfImportUrl(rawUrl)) void startDriveIndex(rawUrl);
     return alreadyMatched.filter(isRealSourceWork);
   }
-  void startDriveIndex(rawUrl);
+  if (!isPdfImportUrl(rawUrl)) void startDriveIndex(rawUrl);
   let rootPage: PageResult | null = null;
-  try {
-    rootPage = await fetchPage(rootUrl, rootUrl, deadline);
-  } catch { /* raiz bloqueada nao encerra: sementes e sitemap ainda tentam */ }
+  if (!isPdfImportUrl(rawUrl)) {
+    try {
+      rootPage = await fetchPage(rootUrl, rootUrl, deadline);
+    } catch { /* raiz bloqueada nao encerra: sementes e sitemap ainda tentam */ }
+  }
   const finalRootUrl = rootPage?.finalUrl || rootUrl;
   if (rootPage) { addMatching(rootPage.candidates, rootPage); collectDrive(rootPage); }
 
@@ -2404,7 +2450,7 @@ export async function findInWebSource(rawUrl: string, terms: string[], mediaToke
       } catch { /* endereco fora */ }
     }
   };
-  const documentRoot = Boolean(rootPage?.document) || isDocumentSourceUrl(finalRootUrl);
+  const documentRoot = Boolean(rootPage?.document) || isDocumentSourceUrl(finalRootUrl) || isPdfImportUrl(finalRootUrl);
   if (!documentRoot) enqueue([...seeds], 1, 35);
   if (rootPage) {
     enqueue(rootPage.links, 1, 10);
@@ -2631,6 +2677,88 @@ export async function streamTrailerSegment(req: Request, res: Response, rawUrl: 
 // Handler do scan, sem limite de buscas para a pessoa
 // ---------------------------------------------------------------------------
 
+
+export interface PdfImportResult {
+  source: WebSource;
+  pdfLinkCount: number;
+  mediaLinkCount: number;
+  videoCount: number;
+  indexing: boolean;
+}
+
+// Importar PDF: um PDF = uma fonte só. Todos os links/vídeos de dentro
+// dele materializam dentro desta fonte; nenhum link vira fonte separada.
+// Arquivo enviado só é processado em memória, nunca guardado.
+export async function importPdfSource(args: {
+  url?: string;
+  buffer?: Buffer;
+  fileName?: string;
+  mediaToken?: string;
+}): Promise<PdfImportResult> {
+  const mediaToken = args.mediaToken || '';
+  let page: PageResult;
+  let sourceUrl: string;
+  if (args.buffer) {
+    if (!isPdfBuffer(args.buffer)) {
+      throw new WebSourceError(400, 'Esse arquivo não é um PDF de verdade. Escolha o PDF com os links.');
+    }
+    const hash = crypto.createHash('sha256').update(args.buffer).digest('hex');
+    sourceUrl = `https://yucine-yuapps.pages.dev/pdf-import/${hash}`;
+    const fileTitle = String(args.fileName || 'PDF').replace(/\.pdf$/i, '').replace(/[-_.+]+/g, ' ').trim();
+    page = pdfPageResult(args.buffer, sourceUrl, fileTitle || 'PDF');
+  } else {
+    const parsed = parsePublicUrl(String(args.url || ''));
+    sourceUrl = parsed.toString();
+    page = await fetchPage(sourceUrl, sourceUrl, Date.now() + 90000);
+    sourceUrl = page.finalUrl || sourceUrl;
+    if (!page.document && !page.pdfLinkCount && !page.drive.length && !page.candidates.length) {
+      throw new WebSourceError(422, 'Não achei um PDF com links nesse endereço. Confira se o link abre o PDF direto ou escolha o arquivo do aparelho.');
+    }
+  }
+  const state = driveIndexState(sourceUrl);
+  collectPage(sourceUrl, page);
+  if (args.buffer) state.complete = true;
+  void startDriveIndex(sourceUrl, page);
+  if (mediaToken) void startDriveMaterialize(sourceUrl, mediaToken);
+  await waitMaterialized(sourceUrl, 15000);
+  const source = sourceFromFound(sourceUrl, page, new Map(), driveIndexSnapshot(sourceUrl).entries, driveIndexSnapshot(sourceUrl).complete);
+  const snapshot = driveMaterializedSnapshot(sourceUrl);
+  return {
+    source,
+    pdfLinkCount: state.pdfLinkCount || page.pdfLinkCount || 0,
+    mediaLinkCount: source.linkCount || snapshot.linkCount || 0,
+    videoCount: source.items.filter((item) => !(item.duration > 0 && item.duration < 120)).length,
+    indexing: snapshot.indexing || !snapshot.materializedComplete,
+  };
+}
+
+export async function handlePdfImport(req: Request, res: Response, mediaToken = ''): Promise<void> {
+  try {
+    let result: PdfImportResult;
+    if (Buffer.isBuffer(req.body) && req.body.length) {
+      let fileName = 'PDF';
+      try { fileName = decodeURIComponent(String(req.headers['x-file-name'] || 'PDF')); } catch { /* nome cru */ }
+      result = await importPdfSource({ buffer: req.body, fileName, mediaToken });
+    } else {
+      const body = (req.body || {}) as { url?: unknown };
+      const url = typeof body.url === 'string' ? body.url.trim() : '';
+      if (!url || url.length > 65536) {
+        res.status(400).json({ ok: false, error: 'Cole o link do PDF ou escolha o arquivo do aparelho.' });
+        return;
+      }
+      result = await importPdfSource({ url, mediaToken });
+    }
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    if (err instanceof WebSourceError) {
+      res.status(err.status).json({ ok: false, error: err.message });
+      return;
+    }
+    console.error('[web-source] pdf import failed:', err instanceof Error ? err.message : 'unknown');
+    res.status(502).json({ ok: false, error: 'Não consegui ler esse PDF agora. Tente de novo em instantes.' });
+  }
+}
+
 export async function handleWebSourceScan(req: Request, res: Response, uid: string, mediaToken = ''): Promise<void> {
   void uid;
   const body = (req.body || {}) as { url?: unknown };
@@ -2673,7 +2801,8 @@ export async function handleWebSourceIndex(req: Request, res: Response, mediaTok
   await Promise.all(sources.map(async (source) => {
     try { parsePublicUrl(source.url); } catch { return; }
     if (source.driveIndex.length) mergeDriveIndexEntries(source.url, source.driveIndex);
-    void startDriveIndex(source.url, null, body.force === true);
+    if (isPdfImportUrl(source.url)) driveIndexState(source.url).complete = true;
+    else void startDriveIndex(source.url, null, body.force === true);
     void startDriveMaterialize(source.url, mediaToken, body.force === true);
     // Um orçamento só para varredura + materialização. Devolve o que já
     // materializou dentro do prazo; o resto continua em segundo plano e
