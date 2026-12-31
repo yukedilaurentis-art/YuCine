@@ -708,14 +708,42 @@ function serializeSavedEpisode(item: VideoItem, parentPoster = ''): Record<strin
     overview: (item.overview || '').slice(0, 600),
     genre: (item.genre || '').slice(0, 80),
     kindOverride: item.kindOverride || '',
+    catalogKey: (item.catalogKey || '').slice(0, 160),
+    hasSource: Boolean(item.hasSource || item.linkedSource),
+    titleIsCustom: Boolean(item.titleIsCustom),
   };
+}
+function serializeSavedAlternatives(item: VideoItem): Record<string, unknown>[] {
+  return (item.alternatives || []).slice(0, 50).map((alt) => ({
+    videoKey: sanitizeId(alt.videoKey),
+    source: alt.source,
+    channelId: (alt.channelId || '').slice(0, 80),
+    channelName: (alt.channelName || '').slice(0, 120),
+    channelPhotoUrl: safeUrl(alt.channelPhotoUrl),
+    posterUrl: safeUrl(alt.posterUrl),
+    streamUrl: safeUrl(alt.streamUrl),
+    duration: clamp(Math.round(alt.duration || 0), 0, 86400),
+    sizeBytes: clamp(Math.round(alt.sizeBytes || 0), 0, 100000000000),
+    telegramKind: alt.telegramKind || '',
+    audioType: alt.audioType || '',
+  }));
 }
 function serializeSavedItem(item: VideoItem): Record<string, unknown> {
   const posterUrl = safeUrl(item.posterUrl);
+  const linked = item.linkedSource;
   return {
     ...serializeSavedEpisode(item, posterUrl),
     posterUrl,
     episodes: (item.episodes || []).slice(0, 1000).map((episode) => serializeSavedEpisode(episode, posterUrl)),
+    alternatives: serializeSavedAlternatives(item),
+    // Fonte vinculada guardada junto da obra. Episodios nao repetem aqui:
+    // sao os mesmos do card e voltam para a fonte ao ler da conta.
+    linkedSource: linked ? {
+      ...serializeSavedEpisode(linked, posterUrl),
+      posterUrl: safeUrl(linked.posterUrl),
+      episodes: [],
+      alternatives: serializeSavedAlternatives(linked),
+    } : {},
   };
 }
 function deserializeSavedEpisode(raw: unknown, parent?: Record<string, unknown>): VideoItem | null {
@@ -759,7 +787,35 @@ function deserializeSavedEpisode(raw: unknown, parent?: Record<string, unknown>)
     overview: cleanText(data.overview, 600) || undefined,
     genre: cleanText(data.genre, 80) || undefined,
     kindOverride: data.kindOverride === 'movie' || data.kindOverride === 'series' ? data.kindOverride : undefined,
+    catalogKey: cleanText(data.catalogKey, 160) || undefined,
+    hasSource: data.hasSource === true || undefined,
+    titleIsCustom: data.titleIsCustom === true || undefined,
   };
+}
+function deserializeSavedAlternatives(raw: unknown): VideoItem['alternatives'] {
+  if (!Array.isArray(raw)) return undefined;
+  const alternatives: NonNullable<VideoItem['alternatives']> = raw.slice(0, 50).flatMap((entry) => {
+    if (!entry || typeof entry !== 'object') return [];
+    const data = entry as Record<string, unknown>;
+    const videoKey = cleanText(data.videoKey, 128);
+    if (!videoKey) return [];
+    const telegramKind = cleanText(data.telegramKind, 20);
+    const audioType = cleanText(data.audioType, 20);
+    return [{
+      videoKey,
+      source: normalizeVideoSource(data.source),
+      channelId: cleanText(data.channelId, 80),
+      channelName: cleanText(data.channelName, 120),
+      channelPhotoUrl: safeUrl(cleanText(data.channelPhotoUrl, 1000)) || undefined,
+      posterUrl: safeUrl(cleanText(data.posterUrl, 260000)),
+      streamUrl: safeUrl(cleanText(data.streamUrl, 1000)),
+      duration: clamp(Math.round(Number(data.duration || 0)), 0, 86400),
+      sizeBytes: clamp(Math.round(Number(data.sizeBytes || 0)), 0, 100000000000),
+      telegramKind: telegramKind === 'channel' || telegramKind === 'group' || telegramKind === 'saved' ? telegramKind : undefined,
+      audioType: audioType === 'Dublado' || audioType === 'Legendado' ? audioType : undefined,
+    }];
+  });
+  return alternatives.length ? alternatives : undefined;
 }
 function deserializeSavedItem(raw: unknown): VideoItem | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -769,7 +825,21 @@ function deserializeSavedItem(raw: unknown): VideoItem | null {
   const episodes = Array.isArray(data.episodes)
     ? data.episodes.slice(0, 1000).map((episode) => deserializeSavedEpisode(episode, data)).filter((episode): episode is VideoItem => Boolean(episode))
     : [];
-  return episodes.length ? { ...item, episodes } : item;
+  const linkedRaw = data.linkedSource && typeof data.linkedSource === 'object'
+    ? data.linkedSource as Record<string, unknown>
+    : null;
+  const linkedBase = linkedRaw ? deserializeSavedEpisode(linkedRaw, data) : null;
+  const linkedSource = linkedBase ? {
+    ...linkedBase,
+    episodes: episodes.length ? episodes : undefined,
+    alternatives: deserializeSavedAlternatives(linkedRaw?.alternatives),
+  } : undefined;
+  return {
+    ...item,
+    ...(episodes.length ? { episodes } : {}),
+    alternatives: deserializeSavedAlternatives(data.alternatives),
+    ...(linkedSource ? { linkedSource, hasSource: true } : {}),
+  };
 }
 
 export async function listFavoritesFromCloud(uid: string): Promise<VideoItem[]> {

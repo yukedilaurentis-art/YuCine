@@ -1,0 +1,715 @@
+// Vinculo entre a biblioteca (catalogo de filmes e series) e a fonte da
+// pessoa (Telegram/Drive): cada coisa do Telegram e reconhecida e entra
+// dentro do filme/serie certo da biblioteca, sem duplicar o card. A fonte
+// so serve para assistir dentro dele.
+//
+// O reconhecimento usa tudo que identifica a obra: nome original da
+// legenda/pasta, nome editado na mao (pessoal ou global de outro usuario),
+// capa editada, ano e filme/serie. Canal sem nome na legenda ("13x1",
+// "13x2") entra pelo nome que a pessoa editou: renomeou para "Sereia", o
+// card do Telegram vincula na serie Sereia da biblioteca e vira a fonte
+// dela. Editar nome/capa no card da biblioteca tambem vincula, porque o
+// nome original continua guardado para casar com a fonte.
+import { cleanSeriesName, parseCleanMediaTitle, parseEpisodeMetadata } from '../../shared/titleParser';
+import type { MediaKind, SeriesOverride, VideoItem } from '../../shared/types';
+import { getAllSeriesOverrides, normalizeMediaKey, parseManualEpisodeTitle, seriesBaseTitle } from './dedupe';
+
+export function mediaKindOf(item: VideoItem): MediaKind {
+  if (item.kindOverride) return item.kindOverride;
+  if (item.catalogKind) return item.catalogKind;
+  if (item.episodes?.length || item.episodeNumber || item.seriesKey || item.isNovelinha) return 'series';
+  return 'movie';
+}
+
+function baseTitleOf(item: VideoItem): string {
+  if (item.source === 'catalog') return item.posterSearchTitle || item.title || '';
+  return item.seriesTitle && item.seriesTitle !== item.channelName
+    ? item.seriesTitle
+    : item.title || item.seriesTitle || '';
+}
+
+export function canonicalCatalogKey(item: VideoItem): string {
+  if (item.catalogKey) return item.catalogKey;
+  const kind = mediaKindOf(item);
+  const title = seriesBaseTitle(baseTitleOf(item)) || baseTitleOf(item);
+  return `catalog_${kind}_${normalizeMediaKey(title, item.year || '')}`.slice(0, 120);
+}
+
+const GENERIC_ALIASES = new Set([
+  'video', 'filme', 'filmes', 'serie', 'series', 'temporada', 'episodio',
+  'canal', 'dublado', 'legendado', 'completo', 'completa', 'assistir',
+  'download', 'novelinha', 'dorama', 'anime', 'catalogo', 'hd', 'full_hd',
+]);
+const ARTICLE_WORDS = new Set(['o', 'a', 'os', 'as', 'um', 'uma', 'the']);
+const TOKEN_STOPWORDS = new Set([
+  ...ARTICLE_WORDS, 'de', 'da', 'do', 'das', 'dos', 'em', 'no', 'na', 'e',
+  'the', 'of', 'and', 'in', 'on', 'to', 'filme', 'serie', 'temporada',
+  'episodio', 'dublado', 'legendado', 'completo', 'completa',
+]);
+
+function aliasKey(raw: string): string {
+  const text = (raw || '').trim();
+  if (!text) return '';
+  const manual = parseManualEpisodeTitle(text);
+  const parsed = parseEpisodeMetadata(text);
+  const candidate = manual?.seriesTitle
+    || parsed.seriesTitle
+    || cleanSeriesName(text).title
+    || parseCleanMediaTitle(text).cleanTitle
+    || text;
+  const key = normalizeMediaKey(candidate, '');
+  const words = key.split('_').filter(Boolean);
+  while (words.length > 1 && ARTICLE_WORDS.has(words[0])) words.shift();
+  const clean = words.join('_');
+  if (clean.length < 2 || GENERIC_ALIASES.has(clean)) return '';
+  return clean;
+}
+
+function aliasVariants(raw: string): string[] {
+  const out = new Set<string>();
+  const full = aliasKey(raw);
+  if (full) out.add(full);
+  // "Sereia: O Retorno" tambem casa com "Sereia" da biblioteca (e o
+  // contrario), sem perder o nome inteiro para desempatar remake.
+  for (const part of (raw || '').split(/[:\-–—]/)) {
+    const key = aliasKey(part);
+    if (key && key.split('_').length >= 2) out.add(key);
+  }
+  return [...out];
+}
+
+function posterKey(url?: string): string {
+  const value = (url || '').trim();
+  if (!value) return '';
+  if (value.startsWith('data:image/')) return value;
+  return value.split('?')[0].replace(/\/+$/, '').toLowerCase();
+}
+
+interface Prepared {
+  item: VideoItem;
+  kind: MediaKind;
+  aliases: Set<string>;
+  customAliases: Set<string>;
+  channelAliases: Set<string>;
+  years: Set<string>;
+  posters: Set<string>;
+  customPosters: Set<string>;
+  catalogKey: string;
+}
+
+function overridesFor(item: VideoItem, overrides: SeriesOverride[]): SeriesOverride[] {
+  const episodeKeys = new Set([
+    item.videoKey,
+    ...(item.episodes || []).map((episode) => episode.videoKey),
+    ...(item.linkedSource ? [item.linkedSource.videoKey, ...(item.linkedSource.episodes || []).map((e) => e.videoKey)] : []),
+  ]);
+  const channels = new Set([
+    item.channelId,
+    ...(item.episodes || []).map((episode) => episode.channelId),
+    ...(item.linkedSource ? [item.linkedSource.channelId, ...(item.linkedSource.episodes || []).map((e) => e.channelId)] : []),
+  ].filter(Boolean));
+  return overrides.filter((override) => {
+    if (item.source === 'catalog') {
+      return override.channelId === 'catalogo'
+        && (override.id === `episode:${item.videoKey}` || override.id === `episode:${canonicalCatalogKey(item)}`);
+    }
+    const identityMatches = Boolean(
+      (item.seriesKey && override.id === item.seriesKey)
+      || [...episodeKeys].some((key) => override.id === `episode:${key}`)
+      || (item.seriesKey?.startsWith('canal_') && override.id.replace(/_t\d+$/, '') === item.seriesKey)
+    );
+    if (!identityMatches) return false;
+    return !override.channelId || channels.has(override.channelId);
+  });
+}
+
+function prepare(item: VideoItem, overrides: SeriesOverride[]): Prepared {
+  const aliases = new Set<string>();
+  const customAliases = new Set<string>();
+  const channelAliases = new Set<string>();
+  const years = new Set<string>();
+  const posters = new Set<string>();
+  const customPosters = new Set<string>();
+  const itemOverrides = overridesFor(item, overrides);
+  const kind = itemOverrides.find((override) => override.kind)?.kind || mediaKindOf(item);
+
+  const addAlias = (raw?: string, custom = false, channel = false) => {
+    if (!raw) return;
+    const year = parseCleanMediaTitle(raw).year || cleanSeriesName(raw).year;
+    if (year) years.add(year);
+    for (const key of aliasVariants(raw)) {
+      aliases.add(key);
+      if (custom) customAliases.add(key);
+      if (channel) channelAliases.add(key);
+    }
+  };
+  const addPoster = (url?: string, custom = false) => {
+    const key = posterKey(url);
+    if (!key) return;
+    posters.add(key);
+    if (custom) customPosters.add(key);
+  };
+
+  addAlias(item.title, Boolean(item.titleIsCustom));
+  addAlias(item.seriesTitle, Boolean(item.titleIsCustom));
+  addAlias(item.posterSearchTitle, Boolean(item.titleIsCustom && item.source !== 'catalog'));
+  addAlias(item.rawTitle);
+  addAlias(item.folderName);
+  if (item.description) {
+    const firstLine = item.description.split('\n')[0]?.trim() || '';
+    if (firstLine.length >= 2 && firstLine.length <= 90) addAlias(firstLine);
+  }
+  // Canal de uma serie so sem nome na legenda: o nome do canal e o unico
+  // nome que existe ate a pessoa editar. Vale como pista fraca; nome
+  // editado (acima, custom) e que manda no vinculo.
+  if (item.channelName && (item.seriesTitle === item.channelName || item.title === item.channelName)) {
+    addAlias(item.channelName, false, true);
+  }
+  for (const episode of item.episodes || []) {
+    addAlias(episode.seriesTitle, Boolean(item.titleIsCustom));
+    addAlias(episode.rawTitle);
+    addAlias(episode.folderName);
+    if (episode.year) years.add(episode.year);
+  }
+  if (item.year) years.add(item.year);
+  addPoster(item.posterUrl, Boolean(item.posterIsCustom));
+  for (const override of itemOverrides) {
+    addAlias(override.title, true);
+    addPoster(override.posterUrl, true);
+  }
+
+  return {
+    item,
+    kind,
+    aliases,
+    customAliases,
+    channelAliases,
+    years,
+    posters,
+    customPosters,
+    catalogKey: canonicalCatalogKey(item),
+  };
+}
+
+function tokenSet(alias: string): Set<string> {
+  return new Set(alias.split('_').filter((word) => word.length >= 2 && !TOKEN_STOPWORDS.has(word)));
+}
+
+function scorePair(catalog: Prepared, source: Prepared): number {
+  const catalogItem = catalog.item;
+  const sourceItem = source.item;
+  const sourceKeys = new Set([
+    sourceItem.videoKey,
+    ...(sourceItem.episodes || []).map((episode) => episode.videoKey),
+  ]);
+  const catalogSourceKeys = new Set([
+    catalogItem.linkedSource?.videoKey || '',
+    ...(catalogItem.linkedSource?.episodes || []).map((episode) => episode.videoKey),
+    ...(catalogItem.episodes || []).map((episode) => episode.videoKey),
+  ].filter(Boolean));
+  if ([...sourceKeys].some((key) => catalogSourceKeys.has(key))) return 1000;
+  if (sourceItem.catalogKey && sourceItem.catalogKey === catalog.catalogKey) return 1000;
+  if (catalogItem.catalogKey && catalogItem.catalogKey === source.catalogKey) return 1000;
+
+  const exact = [...catalog.aliases].filter((alias) => source.aliases.has(alias));
+  const customExact = exact.some((alias) => catalog.customAliases.has(alias) || source.customAliases.has(alias));
+  const channelOnlyExact = exact.length > 0
+    && exact.every((alias) => source.channelAliases.has(alias) && !source.customAliases.has(alias));
+  const posterExact = [...catalog.posters].some((poster) => source.posters.has(poster));
+  const customPosterExact = [...catalog.customPosters].some((poster) => source.posters.has(poster))
+    || [...source.customPosters].some((poster) => catalog.posters.has(poster));
+
+  let score = 0;
+  if (exact.length) score = Math.max(score, channelOnlyExact ? 78 : 100);
+  if (customExact) score += 45;
+  if (posterExact) score += customPosterExact ? 85 : 45;
+
+  if (!exact.length) {
+    for (const catalogAlias of catalog.aliases) {
+      for (const sourceAlias of source.aliases) {
+        const [shorter, longer] = catalogAlias.length <= sourceAlias.length
+          ? [catalogAlias, sourceAlias]
+          : [sourceAlias, catalogAlias];
+        if (longer.startsWith(`${shorter}_`) && (shorter.split('_').length >= 2 || shorter.length >= 6)) {
+          score = Math.max(score, 74);
+        }
+        const a = tokenSet(catalogAlias);
+        const b = tokenSet(sourceAlias);
+        if (a.size >= 2 && b.size >= 2) {
+          const common = [...a].filter((word) => b.has(word)).length;
+          const jaccard = common / new Set([...a, ...b]).size;
+          if (jaccard >= 0.75) score = Math.max(score, 68 + Math.round(jaccard * 18));
+        }
+      }
+    }
+  }
+
+  if (score <= 0) return 0;
+  const kindMismatch = catalog.kind !== source.kind;
+  if (kindMismatch && !customExact && !customPosterExact) return 0;
+  if (kindMismatch) score -= 18;
+
+  const bothYears = catalog.years.size > 0 && source.years.size > 0;
+  const sameYear = [...catalog.years].some((year) => source.years.has(year));
+  if (bothYears && sameYear) score += 18;
+  else if (bothYears && !sameYear) {
+    // Filme de outro ano e remake: nao vincula, a nao ser que a pessoa
+    // tenha editado o nome/capa justamente para identificar a obra.
+    if (catalog.kind === 'movie' && source.kind === 'movie' && !customExact && !customPosterExact) return 0;
+    score -= customExact || customPosterExact ? 4 : 14;
+  } else {
+    score += 4;
+  }
+  if (catalog.kind === 'series' && source.kind === 'series' && sourceItem.episodes?.length) score += 8;
+  return score;
+}
+
+interface Assignment {
+  byCatalog: Map<number, number[]>;
+  bySource: Map<number, number>;
+}
+
+function assignSources(catalogs: VideoItem[], sources: VideoItem[], overrides: SeriesOverride[]): Assignment {
+  const preparedCatalogs = catalogs.map((item) => prepare(item, overrides));
+  const preparedSources = sources.map((item) => prepare(item, overrides));
+  const sourceIndex = new Map<string, Set<number>>();
+  const addIndex = (key: string, index: number) => {
+    if (!key) return;
+    const set = sourceIndex.get(key) || new Set<number>();
+    set.add(index);
+    sourceIndex.set(key, set);
+  };
+  preparedSources.forEach((prepared, index) => {
+    prepared.aliases.forEach((alias) => {
+      addIndex(`alias:${alias}`, index);
+      tokenSet(alias).forEach((token) => addIndex(`token:${token}`, index));
+    });
+    prepared.posters.forEach((poster) => addIndex(`poster:${poster}`, index));
+    addIndex(`catalog:${prepared.catalogKey}`, index);
+    if (prepared.item.catalogKey) addIndex(`catalog:${prepared.item.catalogKey}`, index);
+    addIndex(`video:${prepared.item.videoKey}`, index);
+    (prepared.item.episodes || []).forEach((episode) => addIndex(`video:${episode.videoKey}`, index));
+  });
+
+  const scores = new Map<string, number>();
+  preparedCatalogs.forEach((catalog, catalogIndex) => {
+    const candidates = new Set<number>();
+    catalog.aliases.forEach((alias) => {
+      sourceIndex.get(`alias:${alias}`)?.forEach((index) => candidates.add(index));
+      tokenSet(alias).forEach((token) => sourceIndex.get(`token:${token}`)?.forEach((index) => candidates.add(index)));
+    });
+    catalog.posters.forEach((poster) => sourceIndex.get(`poster:${poster}`)?.forEach((index) => candidates.add(index)));
+    sourceIndex.get(`catalog:${catalog.catalogKey}`)?.forEach((index) => candidates.add(index));
+    (catalog.item.episodes || []).forEach((episode) =>
+      sourceIndex.get(`video:${episode.videoKey}`)?.forEach((index) => candidates.add(index)));
+    if (catalog.item.linkedSource) {
+      sourceIndex.get(`video:${catalog.item.linkedSource.videoKey}`)?.forEach((index) => candidates.add(index));
+    }
+    for (const sourceIndexAt of candidates) {
+      const score = scorePair(catalog, preparedSources[sourceIndexAt]);
+      if (score >= 70) scores.set(`${catalogIndex}:${sourceIndexAt}`, score);
+    }
+  });
+
+  // Cada fonte entra numa obra so: a de maior pontuacao. A mesma obra pode
+  // receber varias fontes (canais diferentes) e elas se juntam no card.
+  const bySource = new Map<number, number>();
+  const bestBySource = new Map<number, number>();
+  for (const [pair, score] of scores) {
+    const [catalogIndex, sourceIndexAt] = pair.split(':').map(Number);
+    if (score > (bestBySource.get(sourceIndexAt) || 0)) {
+      bestBySource.set(sourceIndexAt, score);
+      bySource.set(sourceIndexAt, catalogIndex);
+    }
+  }
+  const byCatalog = new Map<number, number[]>();
+  for (const [sourceIndexAt, catalogIndex] of bySource) {
+    const list = byCatalog.get(catalogIndex) || [];
+    list.push(sourceIndexAt);
+    byCatalog.set(catalogIndex, list);
+  }
+  return { byCatalog, bySource };
+}
+
+function alternativeOf(item: VideoItem, primary: VideoItem) {
+  return {
+    videoKey: item.videoKey,
+    source: item.source,
+    channelId: item.channelId,
+    channelName: item.channelName,
+    channelPhotoUrl: item.channelPhotoUrl,
+    posterUrl: item.posterUrl || primary.posterUrl,
+    streamUrl: item.streamUrl,
+    duration: item.duration || primary.duration,
+    sizeBytes: item.sizeBytes,
+    telegramKind: item.telegramKind,
+    audioType: item.audioType,
+  };
+}
+
+// Varias fontes da mesma obra (canais diferentes, temporadas separadas)
+// viram uma fonte so dentro do card: episodios juntados e ordenados,
+// copias do mesmo episodio como alternativas no player.
+export function mergeSourceCards(sources: VideoItem[]): VideoItem | null {
+  const list = sources.filter(Boolean);
+  if (!list.length) return null;
+  if (list.length === 1) return list[0];
+  const kind = list.some((item) => mediaKindOf(item) === 'series') ? 'series' : 'movie';
+  const primary = [...list].sort((a, b) =>
+    Number(Boolean(b.titleIsCustom)) - Number(Boolean(a.titleIsCustom))
+    || (b.episodes?.length || 0) - (a.episodes?.length || 0)
+    || Number(Boolean(b.posterIsCustom)) - Number(Boolean(a.posterIsCustom))
+    || Number(Boolean(b.posterUrl)) - Number(Boolean(a.posterUrl))
+    || (b.duration || 0) - (a.duration || 0))[0];
+  const customTitle = list.find((item) => item.titleIsCustom)?.title;
+  const customPoster = list.find((item) => item.posterIsCustom && item.posterUrl)?.posterUrl;
+
+  if (kind === 'movie') {
+    const seen = new Set<string>();
+    const alternatives = [];
+    for (const item of list) {
+      for (const alt of item.alternatives || []) {
+        if (!seen.has(alt.videoKey)) { seen.add(alt.videoKey); alternatives.push(alt); }
+      }
+      if (!seen.has(item.videoKey)) {
+        seen.add(item.videoKey);
+        alternatives.push(alternativeOf(item, primary));
+      }
+    }
+    return {
+      ...primary,
+      title: customTitle || primary.title,
+      titleIsCustom: Boolean(customTitle),
+      posterUrl: customPoster || primary.posterUrl || list.find((item) => item.posterUrl)?.posterUrl || '',
+      posterIsCustom: Boolean(customPoster),
+      duration: primary.duration || list.find((item) => item.duration > 0)?.duration || 0,
+      alternatives,
+    };
+  }
+
+  const rawEpisodes = list.flatMap((item) => item.episodes?.length ? item.episodes : [item]);
+  const byEpisode = new Map<string, VideoItem[]>();
+  for (const episode of rawEpisodes) {
+    const key = episode.episodeNumber
+      ? `${episode.seasonNumber || 1}x${episode.episodeNumber}`
+      : `video:${episode.videoKey}`;
+    const group = byEpisode.get(key) || [];
+    group.push(episode);
+    byEpisode.set(key, group);
+  }
+  const episodes = [...byEpisode.values()].map((group) => {
+    const sorted = [...group].sort((a, b) =>
+      Number(Boolean(b.posterUrl)) - Number(Boolean(a.posterUrl)) || (b.duration || 0) - (a.duration || 0));
+    const first = sorted[0];
+    if (sorted.length === 1) return first;
+    const seen = new Set<string>();
+    const alternatives = [];
+    for (const item of sorted) {
+      for (const alt of item.alternatives || []) {
+        if (!seen.has(alt.videoKey)) { seen.add(alt.videoKey); alternatives.push(alt); }
+      }
+      if (!seen.has(item.videoKey)) {
+        seen.add(item.videoKey);
+        alternatives.push(alternativeOf(item, first));
+      }
+    }
+    return { ...first, alternatives };
+  }).sort((a, b) =>
+    (a.seasonNumber || 1) - (b.seasonNumber || 1)
+    || (a.episodeNumber || 0) - (b.episodeNumber || 0)
+    || (a.date || 0) - (b.date || 0));
+
+  return {
+    ...primary,
+    title: customTitle || primary.title,
+    seriesTitle: customTitle || primary.seriesTitle || primary.title,
+    titleIsCustom: Boolean(customTitle),
+    posterUrl: customPoster || primary.posterUrl || episodes.find((episode) => episode.posterUrl)?.posterUrl || '',
+    posterIsCustom: Boolean(customPoster),
+    duration: 0,
+    episodeNumber: undefined,
+    seasonNumber: undefined,
+    episodes,
+  };
+}
+
+export function linkedSourceOf(item: VideoItem): VideoItem | null {
+  if (item.linkedSource) {
+    return item.episodes?.length && !item.linkedSource.episodes?.length
+      ? { ...item.linkedSource, episodes: item.episodes }
+      : item.linkedSource;
+  }
+  if (item.source !== 'catalog') return item;
+  if (item.episodes?.length) {
+    const first = item.episodes[0];
+    return {
+      ...first,
+      videoKey: item.seriesKey ? `serie_${item.seriesKey.replace(/[^a-zA-Z0-9_-]/g, '_')}` : first.videoKey,
+      title: item.title,
+      seriesTitle: item.title,
+      seriesKey: item.seriesKey || first.seriesKey,
+      posterUrl: item.posterUrl || first.posterUrl,
+      posterIsCustom: item.posterIsCustom,
+      duration: 0,
+      episodeNumber: undefined,
+      seasonNumber: undefined,
+      episodes: item.episodes,
+    };
+  }
+  if (item.streamUrl) {
+    return {
+      ...item,
+      source: item.alternatives?.[0]?.source || 'telegram',
+      channelId: item.alternatives?.[0]?.channelId || item.channelId,
+      channelName: item.alternatives?.[0]?.channelName || item.channelName,
+      catalogOnly: undefined,
+      catalogKind: undefined,
+      linkedSource: undefined,
+    };
+  }
+  return null;
+}
+
+function applyCatalogOverrides(item: VideoItem, overrides: SeriesOverride[]): VideoItem {
+  const override = overridesFor(item, overrides)
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0];
+  if (!override) return item;
+  return {
+    ...item,
+    ...(override.title ? { title: seriesBaseTitle(override.title) || override.title, titleIsCustom: true } : {}),
+    ...(override.posterUrl ? { posterUrl: override.posterUrl, posterIsCustom: true } : {}),
+    ...(override.kind ? { catalogKind: override.kind, kindOverride: override.kind } : {}),
+  };
+}
+
+export function linkCatalogCard(catalog: VideoItem, sources: VideoItem[], overrides: SeriesOverride[] = getAllSeriesOverrides()): VideoItem {
+  const withOverrides = applyCatalogOverrides(catalog, overrides);
+  const implicit = linkedSourceOf(catalog);
+  const merged = mergeSourceCards(sources.length ? sources : implicit ? [implicit] : []);
+  const catalogKey = canonicalCatalogKey(withOverrides);
+  if (!merged) {
+    return { ...withOverrides, catalogKey, hasSource: false, linkedSource: undefined };
+  }
+  const kind = withOverrides.kindOverride
+    || (merged.kindOverride && merged.kindOverride !== withOverrides.catalogKind ? merged.kindOverride : undefined)
+    || withOverrides.catalogKind
+    || mediaKindOf(merged);
+  const title = withOverrides.titleIsCustom
+    ? withOverrides.title
+    : merged.titleIsCustom
+      ? merged.title
+      : withOverrides.title;
+  const posterUrl = withOverrides.posterIsCustom
+    ? withOverrides.posterUrl
+    : merged.posterIsCustom
+      ? merged.posterUrl
+      : withOverrides.posterUrl || merged.posterUrl;
+  const posterIsCustom = Boolean(
+    (withOverrides.posterIsCustom && withOverrides.posterUrl)
+    || (!withOverrides.posterIsCustom && merged.posterIsCustom && merged.posterUrl)
+  );
+  const episodes = kind === 'series'
+    ? (merged.episodes?.length ? merged.episodes : [merged]).map((episode) => ({
+        ...episode,
+        seriesTitle: title,
+        posterUrl,
+        posterIsCustom,
+        posterSearchTitle: withOverrides.posterSearchTitle || withOverrides.title,
+      }))
+    : undefined;
+  const linkedSource = kind === 'series' && episodes
+    ? { ...merged, title, seriesTitle: title, posterUrl, posterIsCustom, episodes }
+    : merged;
+  return {
+    ...withOverrides,
+    catalogKey,
+    catalogKind: kind,
+    ...(kind !== withOverrides.catalogKind ? { kindOverride: kind } : {}),
+    catalogOnly: true,
+    hasSource: true,
+    linkedSource,
+    title,
+    titleIsCustom: Boolean(withOverrides.titleIsCustom || merged.titleIsCustom),
+    posterUrl,
+    posterIsCustom,
+    posterSearchTitle: withOverrides.posterSearchTitle || withOverrides.title,
+    year: withOverrides.year || merged.year,
+    genre: withOverrides.genre || merged.genre,
+    overview: withOverrides.overview || merged.description,
+    audioType: withOverrides.audioType || merged.audioType,
+    duration: kind === 'movie' ? (withOverrides.duration || merged.duration) : withOverrides.duration,
+    streamUrl: kind === 'movie' ? merged.streamUrl : '',
+    alternatives: kind === 'movie' ? merged.alternatives : withOverrides.alternatives,
+    episodes,
+    seriesTitle: kind === 'series' ? title : withOverrides.seriesTitle,
+    seriesKey: kind === 'series' ? (merged.seriesKey || withOverrides.seriesKey) : withOverrides.seriesKey,
+  };
+}
+
+// Obra que so existe na fonte tambem vira card da biblioteca: mesmo
+// formato, com a fonte dentro para assistir. Nada fica solto no Telegram.
+export function wrapSourceAsCatalog(source: VideoItem, overrides: SeriesOverride[] = getAllSeriesOverrides()): VideoItem {
+  const kind = mediaKindOf(source);
+  const title = source.seriesTitle && source.seriesTitle !== source.channelName
+    ? source.seriesTitle
+    : source.title;
+  const catalogKey = canonicalCatalogKey({ ...source, title });
+  const wrapped: VideoItem = {
+    ...source,
+    videoKey: `catalog_${kind}_fonte_${normalizeMediaKey(title, source.year)}`,
+    source: 'catalog',
+    channelId: 'catalogo',
+    channelName: 'Catálogo',
+    title,
+    seriesTitle: kind === 'series' ? title : source.seriesTitle,
+    catalogKind: kind,
+    catalogOnly: true,
+    catalogKey,
+    hasSource: true,
+    linkedSource: source,
+    posterSearchTitle: source.posterSearchTitle || title,
+    overview: source.description,
+    streamUrl: kind === 'movie' ? source.streamUrl : '',
+    episodes: kind === 'series' ? (source.episodes?.length ? source.episodes : [source]) : undefined,
+  };
+  return linkCatalogCard(wrapped, [source], overrides);
+}
+
+export function linkCatalogItems(
+  catalogs: VideoItem[],
+  sources: VideoItem[],
+  overrides: SeriesOverride[] = getAllSeriesOverrides()
+): VideoItem[] {
+  // A mesma obra pode vir de varios lugares do catalogo (Apple, Wikidata,
+  // TVmaze) com chaves diferentes: vincula uma vez e todas as copias
+  // mostram a mesma fonte, sem uma ficar "Trailer" e outra "Na sua fonte".
+  const representatives: VideoItem[] = [];
+  const representativeIndex = new Map<string, number>();
+  const groupOf = catalogs.map((catalog) => {
+    const key = canonicalCatalogKey(catalog);
+    let index = representativeIndex.get(key);
+    if (index === undefined) {
+      index = representatives.length;
+      representativeIndex.set(key, index);
+      representatives.push(catalog);
+    } else if (!representatives[index].posterUrl && catalog.posterUrl) {
+      representatives[index] = catalog;
+    }
+    return index;
+  });
+  const assignment = assignSources(representatives, sources, overrides);
+  return catalogs.map((catalog, index) => {
+    const assigned = (assignment.byCatalog.get(groupOf[index]) || []).map((sourceIndex) => sources[sourceIndex]);
+    return linkCatalogCard(catalog, assigned, overrides);
+  });
+}
+
+// Lista vinda da fonte (Home, canal, busca) vira lista da biblioteca:
+// quem casa com o catalogo entra no card dele; quem nao casa vira card
+// proprio com a fonte dentro. Um card por obra, sem duplicar.
+export function linkSourceItems(
+  sources: VideoItem[],
+  catalogs: VideoItem[],
+  overrides: SeriesOverride[] = getAllSeriesOverrides()
+): VideoItem[] {
+  const assignment = assignSources(catalogs, sources, overrides);
+  const emittedCatalogs = new Set<number>();
+  const out: VideoItem[] = [];
+  sources.forEach((source, sourceIndex) => {
+    const catalogIndex = assignment.bySource.get(sourceIndex);
+    if (catalogIndex === undefined) {
+      out.push(wrapSourceAsCatalog(source, overrides));
+      return;
+    }
+    if (emittedCatalogs.has(catalogIndex)) return;
+    emittedCatalogs.add(catalogIndex);
+    const assigned = (assignment.byCatalog.get(catalogIndex) || []).map((index) => sources[index]);
+    out.push(linkCatalogCard(catalogs[catalogIndex], assigned, overrides));
+  });
+  return out;
+}
+
+export function findSourceForCatalog(
+  catalog: VideoItem,
+  sources: VideoItem[],
+  overrides: SeriesOverride[] = getAllSeriesOverrides()
+): VideoItem | null {
+  const linked = linkCatalogItems([catalog], sources, overrides)[0];
+  return linked.linkedSource || null;
+}
+
+export function sameWork(a: VideoItem, b: VideoItem, overrides: SeriesOverride[] = getAllSeriesOverrides()): boolean {
+  if (a.videoKey && a.videoKey === b.videoKey) return true;
+  const aCatalogKey = a.catalogKey || (a.source === 'catalog' ? canonicalCatalogKey(a) : '');
+  const bCatalogKey = b.catalogKey || (b.source === 'catalog' ? canonicalCatalogKey(b) : '');
+  if (aCatalogKey && bCatalogKey && aCatalogKey === bCatalogKey) return true;
+  const aKeys = new Set([
+    a.videoKey,
+    ...(a.episodes || []).map((episode) => episode.videoKey),
+    ...(a.linkedSource ? [a.linkedSource.videoKey, ...(a.linkedSource.episodes || []).map((e) => e.videoKey)] : []),
+  ]);
+  if (aKeys.has(b.videoKey)
+    || (b.episodes || []).some((episode) => aKeys.has(episode.videoKey))
+    || (b.linkedSource && aKeys.has(b.linkedSource.videoKey))) return true;
+  return scorePair(prepare(a, overrides), prepare(b, overrides)) >= 70
+    || scorePair(prepare(b, overrides), prepare(a, overrides)) >= 70;
+}
+
+// Termos para procurar a obra na fonte: nome da biblioteca, nome original
+// (antes da edicao) e nome editado. Canal sem nome na legenda nao volta
+// por esses termos; quem resolve e o canal da edicao, abaixo.
+export function catalogSearchTerms(item: VideoItem, overrides: SeriesOverride[] = getAllSeriesOverrides()): string[] {
+  const terms = new Set<string>();
+  const add = (raw?: string) => {
+    const title = raw ? seriesBaseTitle(raw) || raw.trim() : '';
+    if (title.length >= 2) terms.add(title);
+  };
+  add(item.title);
+  add(item.posterSearchTitle);
+  add(item.rawTitle);
+  add(item.seriesTitle);
+  for (const override of overridesFor(item, overrides)) add(override.title);
+  return [...terms].slice(0, 5);
+}
+
+// Edicao feita num canal (nome/capa) aponta o canal onde a fonte mora,
+// mesmo quando a legenda nao tem nome nenhum para pesquisar.
+export function overrideChannelsForCatalog(
+  item: VideoItem,
+  overrides: SeriesOverride[] = getAllSeriesOverrides()
+): Array<{ channelId: string; title?: string }> {
+  const catalog = prepare(item, overrides);
+  const out = new Map<string, { channelId: string; title?: string }>();
+  for (const override of overrides) {
+    if (!override.channelId || override.channelId === 'catalogo') continue;
+    const titleMatches = Boolean(override.title)
+      && aliasVariants(override.title || '').some((alias) => catalog.aliases.has(alias));
+    const posterMatches = Boolean(override.posterUrl) && catalog.posters.has(posterKey(override.posterUrl));
+    if (titleMatches || posterMatches) {
+      out.set(override.channelId, { channelId: override.channelId, title: override.title });
+    }
+  }
+  return [...out.values()];
+}
+
+export function sourceCardsFromLibraryItems(items: VideoItem[]): VideoItem[] {
+  const out: VideoItem[] = [];
+  for (const item of items) {
+    const source = linkedSourceOf(item);
+    if (source && source.source !== 'catalog') out.push(source);
+    else if (item.source !== 'catalog') out.push(item);
+  }
+  return out;
+}
+
+export function catalogCardsFromLibraryItems(items: VideoItem[]): VideoItem[] {
+  return items
+    .filter((item) => item.source === 'catalog' && !item.videoKey.includes('_fonte_'))
+    .map((item) => ({
+      ...item,
+      hasSource: false,
+      linkedSource: undefined,
+      episodes: undefined,
+      streamUrl: '',
+    }));
+}

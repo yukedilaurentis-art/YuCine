@@ -21,11 +21,24 @@ export function withoutTooShortVideos(items: VideoItem[]): VideoItem[] {
   const out: VideoItem[] = [];
   for (const item of items) {
     const alternatives = item.alternatives?.filter((alt) => !isKnownTooShortDuration(alt.duration));
+    const linkedSource = item.linkedSource
+      ? withoutTooShortVideos([item.linkedSource])[0]
+      : undefined;
     if (item.episodes?.length) {
       const episodes = withoutTooShortVideos(item.episodes);
-      if (episodes.length) out.push({ ...item, episodes, alternatives });
-    } else if (!isKnownTooShortDuration(item.duration)) {
-      out.push({ ...item, alternatives });
+      if (episodes.length) {
+        out.push({ ...item, episodes, alternatives, linkedSource, hasSource: Boolean(linkedSource) || item.hasSource });
+      } else if (item.source === 'catalog' || item.catalogOnly) {
+        // Obra da biblioteca continua; so a fonte curta fica oculta.
+        out.push({ ...item, episodes: undefined, alternatives, linkedSource: undefined, hasSource: false });
+      }
+    } else if (!isKnownTooShortDuration(item.duration) || item.source === 'catalog' || item.catalogOnly) {
+      out.push({
+        ...item,
+        alternatives,
+        linkedSource,
+        hasSource: item.linkedSource ? Boolean(linkedSource) : item.hasSource,
+      });
     }
   }
   return out;
@@ -47,6 +60,10 @@ export function setSeriesOverrides(list: SeriesOverride[] | undefined): void {
 export function getSeriesOverride(id: string, channelId?: string): SeriesOverride | undefined {
   return (channelId ? seriesOverrides.get(overrideMapKey(id, channelId)) : undefined)
     || seriesOverrides.get(overrideMapKey(id));
+}
+
+export function getAllSeriesOverrides(): SeriesOverride[] {
+  return [...seriesOverrides.values()];
 }
 
 // Episodio solto editado na mao: override pelo video, titulo completo
