@@ -139,7 +139,7 @@ function getInitialAccent(): AccentColor {
 }
 
 
-const HOME_SNAPSHOT_KEY = 'yucine-home-snapshot-v1';
+const HOME_SNAPSHOT_KEY = 'yucine-home-snapshot-v2'; // v2 limpa snapshot velho sem capas
 const SESSION_HINT_KEY = 'yucine-session-hint';
 interface HomeSnapshot { uid?: string; name?: string; username?: string; photo?: string; tgChannels: ChannelItem[]; homeTgVideos: VideoItem[]; publicSources: ChannelItem[]; homePublicVideos: VideoItem[]; favorites: VideoItem[]; history: WatchProgress[]; }
 function readHomeSnapshot(): HomeSnapshot | null {
@@ -150,10 +150,12 @@ function readSessionHint(): { uid: string; name?: string; photo?: string } | nul
 }
 const INITIAL_SNAPSHOT = typeof window !== 'undefined' ? readHomeSnapshot() : null;
 const INITIAL_HINT = typeof window !== 'undefined' ? readSessionHint() : null;
+const longEnough = (v: VideoItem) => !(v.duration > 0 && v.duration < 60);
 function stableMergeVideos(prev: VideoItem[], next: VideoItem[]): VideoItem[] {
+  next = next.filter(longEnough); prev = prev.filter(longEnough);
   if (!prev.length) return next;
   const byKey = new Map(next.map((v) => [v.videoKey, v]));
-  const kept = prev.map((v) => byKey.get(v.videoKey) || v);
+  const kept = prev.map((v) => { const n = byKey.get(v.videoKey); return n ? { ...v, ...n, posterUrl: n.posterUrl || v.posterUrl } : v; });
   const seen = new Set(kept.map((v) => v.videoKey));
   return [...kept, ...next.filter((v) => !seen.has(v.videoKey))];
 }
@@ -248,7 +250,7 @@ function YuCineApp() {
   // Load public sources & initial catalog in parallel (works for guests and logged-in users)
   useEffect(() => {
     let active = true;
-    setCatalogLoading(true);
+    if (!INITIAL_SNAPSHOT?.homeTgVideos.length) setCatalogLoading(true);
     Promise.all([fetchPublicSources(), fetchPublicCatalog('', 'all', 16)])
       .then(([sources, items]) => {
         if (!active) return;
@@ -450,12 +452,7 @@ function YuCineApp() {
   const homeCombined = useMemo(() => {
     // Telegram primeiro (com capa na frente), outras fontes depois.
     // Nenhum video do Telegram e excluido, so muda a ordem da home.
-    const withPosterFirst = (items: VideoItem[]) =>
-      [...items].sort((a, b) => Number(Boolean(b.posterUrl)) - Number(Boolean(a.posterUrl)));
-    return groupDuplicateVideos(stripHidden([
-      ...withPosterFirst(homeTgVideos),
-      ...withPosterFirst(homePublicVideos),
-    ]));
+    return groupDuplicateVideos(stripHidden([...homeTgVideos, ...homePublicVideos].filter(longEnough)));
   }, [homeTgVideos, homePublicVideos, stripHidden]);
 
   const completedKeys = useMemo(() => new Set(history.filter((h) => h.completed).map((h) => h.videoKey)), [history]);
@@ -498,7 +495,7 @@ function YuCineApp() {
   // continuar assistindo e primeiras sugestoes) sem travar a tela.
   useEffect(() => {
     if (!homeCombined.length) return;
-    prefetchPosters([featuredVideo?.posterUrl, ...homeCombined.slice(0, 27).map((v) => v.posterUrl), ...visibleChannels.slice(0, 12).map((c) => c.photoUrl)]);
+    prefetchPosters([featuredVideo?.posterUrl, ...homeCombined.slice(0, 7).map((v) => v.posterUrl)], 8);
     const timer = window.setTimeout(() => {
       if (featuredVideo) prefetchVideoStart(featuredVideo.streamUrl);
     }, 6000);
@@ -512,7 +509,7 @@ function YuCineApp() {
     for (const item of homeTgVideos) {
       if (hiddenIds.has(item.channelId)) continue;
       if (!item.seriesKey || !item.episodeNumber) continue;
-      if (!(item.duration > 0 && item.duration <= 15 * 60)) continue; // novelinha so ate 15 minutos
+      if (!(item.duration >= 60 && item.duration <= 15 * 60)) continue; // novelinha so ate 15 minutos
       const list = bySeries.get(item.seriesKey) || [];
       list.push(item);
       bySeries.set(item.seriesKey, list);
@@ -590,7 +587,7 @@ function YuCineApp() {
             if (list[i]) merged.push(list[i]);
           }
         }
-        setSearchResults(groupDuplicateVideos(merged.filter((v) => !hiddenIdsRef.current.has(v.channelId)).map((v) => v.alternatives ? { ...v, alternatives: v.alternatives.filter((a) => !hiddenIdsRef.current.has(a.channelId)) } : v)));
+        setSearchResults(groupDuplicateVideos(merged.filter(longEnough).filter((v) => !hiddenIdsRef.current.has(v.channelId)).map((v) => v.alternatives ? { ...v, alternatives: v.alternatives.filter((a) => !hiddenIdsRef.current.has(a.channelId)) } : v)));
       } finally {
         setSearchLoading(false);
       }
