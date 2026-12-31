@@ -170,6 +170,45 @@ function catalogItem(partial: Partial<VideoItem> & { title: string; catalogKind:
   } as VideoItem));
 }
 
+const PERSON_OCCUPATION = '(?:ator|atriz|actor|actress|diretor|diretora|director|cantor|cantora|singer|rapper|apresentador|apresentadora|presenter|modelo|model|celebridade|celebrity|influenciador|influencer|youtuber|humorista|comediante|comedian|escritor|escritora|writer|author|jogador de futebol|footballer|futebolista|politico|politician)';
+
+function plainSearchText(text: string): string {
+  return String(text || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+function looksLikePersonOverview(overview?: string): boolean {
+  const text = plainSearchText(overview || '');
+  if (!text) return false;
+  // Descrição curta do Wikidata: "ator brasileiro", "American film
+  // actor", "television actress". Filme de verdade não se descreve assim.
+  if (text.length <= 180 && new RegExp(`^(?:[a-z-]+\\s+){0,4}(?:film|television|tv|cine|cinema)?\\s*${PERSON_OCCUPATION}\\b`).test(text)) {
+    return true;
+  }
+  // Biografia da Wikipedia: "Fulano (nascido em...) é um ator...".
+  if (new RegExp(`\\b(?:nascid[oa]|born)\\b[^.]{0,180}\\b(?:e|is)\\s+(?:um|uma|a|an)\\s+(?:[a-z-]+\\s+){0,3}${PERSON_OCCUPATION}\\b`).test(text)) {
+    return true;
+  }
+  if (new RegExp(`^[^.]{0,120}\\b(?:e|is)\\s+(?:um|uma|a|an)\\s+(?:[a-z-]+\\s+){0,3}${PERSON_OCCUPATION}\\b`).test(text)
+    && !/\b(?:filme|film|movie|serie|series|telenovela)\b/.test(text.slice(0, 80))) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Busca é só de obra: filme ou série. Celebridade/pessoa nunca vira
+ * card, mesmo vindo de cache antigo, Wikipedia ou Wikidata. Fonte real
+ * com título de filme continua passando; só catálogo biográfico cai.
+ */
+export function isFilmOrSeriesSearchResult(item: VideoItem): boolean {
+  if (!item?.title?.trim()) return false;
+  if (item.catalogKind && item.catalogKind !== 'movie' && item.catalogKind !== 'series') return false;
+  const genre = plainSearchText(item.genre || '');
+  if (new RegExp(`^(?:${PERSON_OCCUPATION})$`).test(genre)) return false;
+  if ((item.source === 'catalog' || item.catalogOnly) && looksLikePersonOverview(item.overview)) return false;
+  return true;
+}
+
 interface AppleResult {
   id?: string;
   name?: string;
@@ -964,6 +1003,9 @@ export async function fetchCatalogHome(onUpdate?: (data: CatalogHome) => void): 
 }
 
 interface ItunesResult {
+  wrapperType?: string;
+  kind?: string;
+  collectionType?: string;
   trackId?: number;
   collectionId?: number;
   trackName?: string;
@@ -981,6 +1023,10 @@ interface ItunesResult {
 }
 
 function itunesItem(result: ItunesResult, kind: MediaKind, popularity = 0, country = 'BR'): VideoItem | null {
+  // Pessoa/artista nunca entra: só faixa de filme ou temporada de TV.
+  if (kind === 'movie' && result.kind && result.kind !== 'feature-movie') return null;
+  if (kind === 'series' && result.collectionType && !/tv/i.test(result.collectionType)) return null;
+  if (result.wrapperType === 'artist') return null;
   const rawName = kind === 'series'
     ? (result.collectionName || result.trackName || '')
     : (result.trackName || result.collectionName || '');
@@ -1119,10 +1165,17 @@ interface WikidataSearchResult {
 
 function wikidataEntityKind(entity: WikidataEntity, description = ''): MediaKind | null {
   const instances = claimEntityIds(entity, 'P31');
+  // Q5 = ser humano. Ator/diretor/cantor nunca é obra, mesmo com
+  // "filme" ou "television" na descrição da profissão.
+  if (instances.includes('Q5')) return null;
   if (instances.some((instance) => SERIES_INSTANCE_IDS.has(instance))) return 'series';
   if (instances.some((instance) => MOVIE_INSTANCE_IDS.has(instance))) return 'movie';
-  if (/s[ée]rie|telenovela|television|tv series|anime series/i.test(description)) return 'series';
-  if (/filme|film|movie|anime/i.test(description)) return 'movie';
+  const text = plainSearchText(description);
+  if (looksLikePersonOverview(description)) return null;
+  if (/^(?:serie de televisao|television series|tv series|telenovela|anime series|serie de tv)\b/.test(text)
+    || /\b(?:television series|tv series|anime series)$/.test(text)) return 'series';
+  if (/^(?:filme|film|movie|anime film|animated film)\b/.test(text)
+    || /^(?:\d{4}\s+)?(?:[a-z-]+\s+){0,3}(?:film|movie)$/.test(text)) return 'movie';
   return null;
 }
 
@@ -1214,6 +1267,7 @@ function fetchWikidataFranchise(seriesIds: string[], signal?: AbortSignal): Prom
       const enTitle = row.enLabel?.value || '';
       const title = ptTitle || enTitle;
       const instance = (row.instance?.value || '').match(/(Q\d+)$/)?.[1] || '';
+      if (!SERIES_INSTANCE_IDS.has(instance) && !MOVIE_INSTANCE_IDS.has(instance)) continue;
       const kind: MediaKind = SERIES_INSTANCE_IDS.has(instance) ? 'series' : 'movie';
       if (!qid || !title || /^Q\d+$/.test(title)) continue;
       const dateText = row.date?.value || '';
@@ -1325,6 +1379,15 @@ async function searchWikipediaCatalog(query: string, kind: MediaKind, lang: stri
   return pages
     .filter((page) => {
       if (!page.title) return false;
+      const rawPageTitle = page.title || '';
+      // Página de pessoa: "(ator)", categoria de atores/nascidos ou
+      // biografia. Só obra fica, mesmo se a sinopse cita filme/série.
+      if (/\((?:ator|atriz|actor|actress|diretor|diretora|director|cantor|cantora|singer|apresentador|apresentadora|modelo|model)\)\s*$/i.test(rawPageTitle)) return false;
+      const categoriesText = plainSearchText((page.categories || []).map((category) => category.title || '').join(' '));
+      const hasWorkCategory = /\b(?:filmes|films|movies|series de televisao|television series|telenovelas|anime)\b/.test(categoriesText);
+      const hasPersonCategory = /\b(?:atores|atrizes|actors|actresses|diretores|directors|cantores|cantoras|singers|apresentadores|modelos|nascidos|nascidas|births|pessoas vivas|living people)\b/.test(categoriesText);
+      if (hasPersonCategory && !hasWorkCategory) return false;
+      if (looksLikePersonOverview(page.extract)) return false;
       const titleKey = normalizeMediaKey((page.title || '').replace(/\s*\([^)]*\)\s*$/, ''), '');
       const extractKey = normalizeMediaKey(page.extract || '', '');
       const categoryKeys = (page.categories || []).map((category) =>
@@ -1368,7 +1431,7 @@ async function searchWikipediaCatalog(query: string, kind: MediaKind, lang: stri
 // aparece), cancelamento da busca antiga e nada de esperar fonte lenta
 // para mostrar o que já chegou. Ordenação interna: mais popular
 // primeiro, sem enterrar o título exato procurado.
-const SEARCH_CACHE_KEY = 'yucine-catalogo-busca-v7-pt';
+const SEARCH_CACHE_KEY = 'yucine-catalogo-busca-v8-so-obras';
 const SEARCH_CACHE_MS = 6 * 60 * 60 * 1000;
 const searchMemoryCache = new Map<string, { at: number; items: VideoItem[] }>();
 
@@ -1380,13 +1443,13 @@ export function getCachedCatalogSearch(query: string): VideoItem[] {
   const key = searchCacheKey(query);
   if (key.length < 2) return [];
   const memory = searchMemoryCache.get(key);
-  if (memory && Date.now() - memory.at < SEARCH_CACHE_MS) return memory.items;
+  if (memory && Date.now() - memory.at < SEARCH_CACHE_MS) return memory.items.filter(isFilmOrSeriesSearchResult);
   try {
     const raw = JSON.parse(localStorage.getItem(SEARCH_CACHE_KEY) || '{}') as
       Record<string, { at?: number; items?: VideoItem[] }>;
     const entry = raw[key];
     if (entry?.at && Array.isArray(entry.items) && Date.now() - entry.at < SEARCH_CACHE_MS) {
-      const items = entry.items.map((item) => applyCatalogOverride(localizeCatalogItem(item)));
+      const items = entry.items.map((item) => applyCatalogOverride(localizeCatalogItem(item))).filter(isFilmOrSeriesSearchResult);
       searchMemoryCache.set(key, { at: entry.at, items });
       return items;
     }
@@ -1395,6 +1458,7 @@ export function getCachedCatalogSearch(query: string): VideoItem[] {
 }
 
 function saveCatalogSearchCache(query: string, items: VideoItem[]): void {
+  items = items.filter(isFilmOrSeriesSearchResult);
   if (!items.length) return;
   const key = searchCacheKey(query);
   searchMemoryCache.set(key, { at: Date.now(), items });
@@ -1413,6 +1477,7 @@ function saveCatalogSearchCache(query: string, items: VideoItem[]): void {
 // Mesma obra vinda de vários lugares vira um resultado só, ficando com a
 // melhor capa/trailer/sinopse e a maior popularidade conhecida.
 export function mergeCatalogSearchResults(items: VideoItem[]): VideoItem[] {
+  items = items.filter(isFilmOrSeriesSearchResult);
   const groups: Array<{ items: VideoItem[]; aliases: Set<string> }> = [];
   for (const item of items) {
     if (!item.title) continue;
@@ -1483,6 +1548,7 @@ export function mergeCatalogSearchResults(items: VideoItem[]): VideoItem[] {
 }
 
 export function rankCatalogSearchResults(items: VideoItem[], query: string): VideoItem[] {
+  items = items.filter(isFilmOrSeriesSearchResult);
   const queryKey = normalizeMediaKey(query.trim(), '');
   const queryWords = new Set(queryKey.split('_').filter((word) => word.length >= 2));
   const members = franchiseMembers(query);
