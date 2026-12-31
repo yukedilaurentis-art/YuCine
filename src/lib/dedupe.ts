@@ -40,9 +40,10 @@ export function normalizeMediaKey(title: string, year = ''): string {
 // Item antigo (snapshot/servidor anterior) com legenda so "13x1" ou
 // "Temporada 13 Ep 1": reconhece temporada/episodio aqui e vincula a
 // serie do canal, para nao sair como filme solto.
-export function channelSeriesKey(channelId: string, seasonNumber?: number): string {
-  const base = `canal_${String(channelId || '').replace(/[^a-zA-Z0-9_-]/g, '_')}`;
-  return seasonNumber ? `${base}_t${seasonNumber}` : base;
+export function channelSeriesKey(channelId: string, _seasonNumber?: number): string {
+  // Canal so com legenda de episodio = uma serie so (nome do canal,
+  // mutavel); temporadas ficam dentro dela, nao viram series separadas.
+  return `canal_${String(channelId || '').replace(/[^a-zA-Z0-9_-]/g, '_')}`;
 }
 
 export function enrichEpisodeItem(item: VideoItem): VideoItem {
@@ -52,13 +53,15 @@ export function enrichEpisodeItem(item: VideoItem): VideoItem {
   if (!episodeNumber) return item;
   const seasonNumber = item.seasonNumber || parsed.seasonNumber || 1;
   const namedTitle = parsed.seriesTitle || (item.seriesTitle && item.seriesTitle !== item.channelName ? item.seriesTitle : undefined);
-  if (namedTitle && !item.seriesKey?.startsWith('canal_')) {
+  if (namedTitle) {
+    // Varias series no mesmo canal: o nome na legenda vincula cada uma.
     return {
       ...item,
       episodeNumber,
       seasonNumber,
+      episodeTitle: item.episodeTitle || parsed.episodeTitle,
       seriesTitle: namedTitle,
-      seriesKey: item.seriesKey || parsed.seriesKey || normalizeSeriesKey(namedTitle),
+      seriesKey: parsed.seriesKey || (!item.seriesKey?.startsWith('canal_') ? item.seriesKey : undefined) || normalizeSeriesKey(namedTitle),
     };
   }
   if (item.source !== 'telegram' && item.source !== 'drive') {
@@ -70,8 +73,9 @@ export function enrichEpisodeItem(item: VideoItem): VideoItem {
     ...item,
     episodeNumber,
     seasonNumber,
+    episodeTitle: item.episodeTitle || parsed.episodeTitle,
     seriesTitle: item.channelName,
-    seriesKey: channelSeriesKey(item.channelId, seasonNumber),
+    seriesKey: channelSeriesKey(item.channelId),
   };
 }
 
@@ -144,9 +148,10 @@ export function episodeLabel(v: VideoItem): string {
     return raw;
   }
   if (v.episodeNumber) {
-    return v.seasonNumber && v.seasonNumber > 1
+    const base = v.seasonNumber && v.seasonNumber > 1
       ? `T${v.seasonNumber} · Episódio ${v.episodeNumber}`
       : `Episódio ${v.episodeNumber}`;
+    return v.episodeTitle ? `${base} · ${v.episodeTitle}` : base;
   }
   return v.title;
 }
@@ -162,7 +167,7 @@ export function canonicalSeriesKey(item: VideoItem): string {
   const enriched = enrichEpisodeItem(item);
   // Serie vinculada ao canal (legenda so com episodio): canal+temporada.
   if (enriched.seriesKey?.startsWith('canal_')) {
-    return channelSeriesKey(enriched.channelId, enriched.seasonNumber || 1);
+    return channelSeriesKey(enriched.channelId);
   }
   return normalizeSeriesKey(canonicalSeriesTitle(enriched));
 }
@@ -171,7 +176,10 @@ function overrideForSeriesKey(key: string): SeriesOverride | undefined {
   const direct = seriesOverrides.get(key);
   if (direct) return direct;
   // Override salvo com a chave antiga canal_<id> (sem temporada).
-  if (key.startsWith('canal_')) return seriesOverrides.get(key.replace(/_t\d+$/, ''));
+  if (key.startsWith('canal_')) {
+    return seriesOverrides.get(key.replace(/_t\d+$/, ''))
+      || [...seriesOverrides.values()].find((o) => o.id.replace(/_t\d+$/, '') === key);
+  }
   return undefined;
 }
 
@@ -306,7 +314,7 @@ export function groupSeriesVideos(items: VideoItem[]): VideoItem[] {
     const episodes = dedupeEpisodes(numbered);
     // Episodio com temporada (13x1, Temporada 13 Ep 1) e serie mesmo se so
     // um episodio carregou nesta lista: nao sai como filme.
-    const explicitSeries = group.key.startsWith('canal_') || episodes.some((e) => (e.seasonNumber || 0) >= 1 && e.episodeNumber && /\d+\s*x\s*\d+|temporada|season/i.test(e.rawTitle || e.title || ''));
+    const explicitSeries = group.key.startsWith('canal_') || episodes.some((e) => (e.seasonNumber || 0) >= 1 && e.episodeNumber && /\d+\s*x\s*\d+|temporada|season|\b[st]\s*\d{1,2}\s*[ex]\s*\d+/i.test(e.rawTitle || e.title || ''));
     if (episodes.length < 2 && !explicitSeries) {
       episodes.forEach((item) => placed.push({ index: group.index, item }));
       continue;
@@ -330,7 +338,7 @@ export function groupSeriesVideos(items: VideoItem[]): VideoItem[] {
         duration: 0,
         episodeNumber: undefined,
         seasonNumber: undefined,
-        episodes: episodes.map((e) => ({ ...e, seriesKey: group.key, seriesTitle: title })),
+        episodes: episodes.map((e) => ({ ...e, seriesKey: group.key, seriesTitle: title, ...(override?.posterUrl ? { posterUrl: override.posterUrl, posterIsCustom: true } : {}) })),
       },
     });
   }
