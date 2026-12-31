@@ -327,7 +327,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
 
           // Segunda tentativa em stream Telegram: formato pode ser
           // incompativel, entao entra o transcode ja com token novo.
-          if (attempt === 1 && base.includes('/api/telegram/stream/') && !useTranscodeMode) {
+          if (attempt === 0 && base.includes('/api/telegram/stream/') && !useTranscodeMode) {
             setTranscodeOffsetSec(Math.floor(pos));
             setTranscodeFallback(true);
           } else if (useTranscodeMode) {
@@ -346,11 +346,11 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   // Watchdog: stream travado entra na mesma recuperacao automatica do erro,
   // sem esperar minutos e sem mostrar a tela de erro de primeira.
   useEffect(() => {
-    if (!loadingMedia || mediaError || !activeSrc) return;
-    const timer = window.setTimeout(() => scheduleRecovery(), 7000);
+    if (mediaError || !activeSrc || playing) return;
+    const timer = window.setTimeout(() => scheduleRecovery(true), loadingMedia ? 5000 : 4000);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loadingMedia, mediaError, activeSrc]);
+  }, [loadingMedia, mediaError, activeSrc, playing, currentTime]);
 
   // Apply playback speed
   useEffect(() => {
@@ -517,8 +517,6 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
       if (el?.paused) void el.play().catch(() => undefined);
       if (document.fullscreenElement) {
         void document.exitFullscreen().catch(() => undefined);
-      } else if (el?.webkitEnterFullscreen) {
-        el.webkitEnterFullscreen();
       } else if (box?.requestFullscreen) {
         void box.requestFullscreen().catch(() => undefined);
       }
