@@ -8,6 +8,9 @@ import { sameWork } from '../lib/catalogLink';
 import { formatDuration } from '../lib/format';
 import { VideoPoster } from './VideoPoster';
 import { EpisodeEditButton } from './EpisodeEdit';
+import { isRealSourceWork } from '../../shared/workFilter';
+import { withoutTooShortVideos } from '../lib/dedupe';
+import { prefetchVideoStart } from '../lib/api';
 
 // Tela do catálogo, tipo Stremio/Letterboxd: capa, nome, ano, gênero,
 // sinopse, avaliar, favoritar, lista e editar. Filme: Assistir só com
@@ -111,11 +114,17 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
   }, [initialItem.videoKey]);
 
   // Fonte vinculada dentro do card da biblioteca, ou fonte achada ao abrir.
-  const effectiveSource = sourceItem || item.linkedSource || null;
+  const rawEffectiveSource = sourceItem || item.linkedSource || null;
+  const effectiveSource = rawEffectiveSource
+    ? withoutTooShortVideos([rawEffectiveSource], { requireVisibleSource: true })[0]
+      || (isRealSourceWork(rawEffectiveSource) && !(rawEffectiveSource.duration > 0 && rawEffectiveSource.duration < 120)
+        ? rawEffectiveSource : null)
+    : null;
   // Episódios que a fonte da pessoa tem, por temporada x episódio.
   const sourceEpisodes = useMemo(() => {
     const map = new Map<string, VideoItem>();
-    for (const episode of [...(effectiveSource?.episodes || []), ...(item.episodes || [])]) {
+    for (const episode of withoutTooShortVideos([...(effectiveSource?.episodes || []), ...(item.episodes || [])])) {
+      if (episode.source !== 'catalog' && !isRealSourceWork(episode)) continue;
       map.set(`${episode.seasonNumber || 1}x${episode.episodeNumber || 0}`, episode);
     }
     if (effectiveSource && !effectiveSource.episodes?.length && effectiveSource.episodeNumber) {
@@ -176,6 +185,14 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
   // Play do meio: série com fonte carrega logo o primeiro episódio;
   // filme toca a fonte. Continuar fica no episódio/card próprio.
   const playTarget = isSeries ? firstSourceEpisode : movieSource;
+  // Pré-aquece o começo do primeiro episódio/filme assim que a fonte
+  // aparece no detalhe: ao tocar no play, o primeiro trecho já está
+  // no cache do servidor e o frame vem rápido.
+  useEffect(() => {
+    if (!playTarget?.streamUrl) return;
+    const timer = window.setTimeout(() => prefetchVideoStart(playTarget.streamUrl), 300);
+    return () => window.clearTimeout(timer);
+  }, [playTarget?.videoKey, playTarget?.streamUrl]);
   const playStartAt = !isSeries && resumeEntry && playTarget ? resumeEntry.positionSec : undefined;
   useEffect(() => {
     if (!pendingCenterPlay) return;

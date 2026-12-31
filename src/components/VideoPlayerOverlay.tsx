@@ -20,7 +20,8 @@ import { formatDuration } from '../lib/format';
 import { episodeLabel, withoutTooShortVideos } from '../lib/dedupe';
 import { VideoPoster } from './VideoPoster';
 import { EpisodeEditButton } from './EpisodeEdit';
-import { prefetchVideoStart, refreshMediaToken, withFreshMediaToken } from '../lib/api';
+import { notifyPlaybackActive, prefetchVideoStart, refreshMediaToken, withFreshMediaToken } from '../lib/api';
+import { beginPlaybackActivity } from '../lib/playbackActivity';
 import { PlayerControls } from './PlayerControls';
 import { episodeDisplayTitle, workDisplayTitle } from '../../shared/displayTitle';
 
@@ -154,6 +155,17 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   };
   const currentMiniPos = miniPos ? clampMiniPos(miniPos.x, miniPos.y) : miniDefaultPos();
   useEffect(() => { if (!isExpanded) setMiniPos(null); }, [isExpanded]);
+  // Player ativo = prioridade total: fundo pausa no cliente e servidor.
+  useEffect(() => {
+    const end = beginPlaybackActivity();
+    notifyPlaybackActive(true);
+    const heartbeat = window.setInterval(() => notifyPlaybackActive(true), 20000);
+    return () => {
+      window.clearInterval(heartbeat);
+      notifyPlaybackActive(false);
+      end();
+    };
+  }, [video.videoKey]);
 
   const handleMiniPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (isExpanded) return;
