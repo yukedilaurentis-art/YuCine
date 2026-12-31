@@ -4,7 +4,7 @@ import { streamFfmpegWithRetry } from './ffmpegRetry.js';
 import { cleanSeriesName, cleanWorkTitle, normalizeSeriesKey, parseCleanMediaTitle } from '../shared/titleParser.js';
 import { mimeForExtension, needsTranscodeForIphone } from '../shared/playbackFormat.js';
 import type { TelegramSourceKind, VideoItem } from '../shared/types.js';
-import { hasNonVideoExtension, hasVideoExtension, isRealSourceWork, isWorkTitle } from '../shared/workFilter.js';
+import { hasNonVideoExtension, hasVideoExtension, isCodeJunkTitle, isRealSourceWork, isWorkTitle } from '../shared/workFilter.js';
 
 // Fonte Google Drive: links publicos (qualquer pessoa com o link) postados
 // nos canais do Telegram que a pessoa segue. Sem login no Drive e sem chave:
@@ -322,8 +322,8 @@ function driveVideoItem(args: {
     title: isWorkTitle(parsed.displayTitle) ? parsed.displayTitle
       : folderTitle && isWorkTitle(folderTitle) ? folderTitle
       : captionIsWork ? captionClean : fileIsWork ? fileClean : 'Filme',
-    rawTitle: args.fileName || rawBase,
-    posterSearchTitle: isWorkTitle(parsed.displayTitle) ? parsed.displayTitle : folderTitle || captionClean || fileClean,
+    rawTitle: isCodeJunkTitle(args.fileName) ? (captionIsWork ? args.captionTitle : '') : args.fileName || rawBase,
+    posterSearchTitle: isWorkTitle(parsed.displayTitle) ? parsed.displayTitle : (isWorkTitle(folderTitle) ? folderTitle : captionIsWork ? captionClean : fileIsWork ? fileClean : undefined),
     description: captionIsWork ? args.captionTitle : '',
     channelId: args.channelId, // mesmo canal: ocultar o canal oculta o Drive dele
     channelName: args.channelName,
@@ -340,14 +340,14 @@ function driveVideoItem(args: {
     messageId: args.messageId,
     telegramKind: args.telegramKind || 'channel',
     audioType: parsed.audioType || folder?.audioType,
-    seriesTitle: folderTitle || parsed.seriesTitle || (episodeNumber ? args.channelName : undefined),
+    seriesTitle: (isWorkTitle(folderTitle) ? folderTitle : undefined) || parsed.seriesTitle || (episodeNumber && !isCodeJunkTitle(args.folderName || '') && !isCodeJunkTitle(args.captionTitle) ? args.channelName : undefined),
     // Identidade pelo nome limpo: pastas de temporadas diferentes (e
     // copias em canais diferentes) sao a mesma serie, um card so.
     seriesKey: folderTitle ? normalizeSeriesKey(folderTitle) : parsed.seriesKey || (episodeNumber ? `canal_${args.channelId.replace(/[^a-zA-Z0-9_-]/g, '_')}` : undefined),
     seasonNumber: args.folderSeason || folder?.season || parsed.seasonNumber,
     episodeNumber,
     episodeTitle: parsed.episodeTitle,
-    folderName: folderTitle || undefined,
+    folderName: isWorkTitle(folderTitle) ? folderTitle : undefined,
     isNovelinha: false,
     documentLink: args.documentLink || undefined,
   };
@@ -363,8 +363,9 @@ export async function driveItemsFromLinks(args: {
   documentLink?: boolean;
 }): Promise<VideoItem[]> {
   const max = args.maxItems ?? Number.POSITIVE_INFINITY;
-  const captionTitle = (args.caption || '').split(/\r?\n/)[0]?.trim()
+  const rawCaptionTitle = (args.caption || '').split(/\r?\n/)[0]?.trim()
     .replace(/https?:\/\/\S+/g, '').trim() || '';
+  const captionTitle = isCodeJunkTitle(rawCaptionTitle) ? '' : rawCaptionTitle;
   const items: VideoItem[] = [];
   const seenFiles = new Set<string>();
   const q = args.query ? norm(args.query) : '';

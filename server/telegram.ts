@@ -14,7 +14,7 @@ import { issueInternalStreamToken } from './auth.js';
 import { decryptSession, encryptSession, isEncryptionConfigured, maskPhoneNumber } from './crypto.js';
 import { deleteStoredTelegram, getStoredTelegram, saveStoredTelegram } from './sessionStore.js';
 import { driveItemsFromLinks, extractDriveLinks, type DriveLink } from './drive.js';
-import { hasNonVideoExtension, isNonVideoMime, isWorkTitle } from '../shared/workFilter.js';
+import { hasNonVideoExtension, isCodeJunkTitle, isNonVideoMime, isWorkTitle } from '../shared/workFilter.js';
 import { isPlaybackActiveServer, waitForPlaybackIdleServer } from './playbackPriority.js';
 
 
@@ -615,7 +615,8 @@ function extractVideoMeta(
   const parsed = parseCleanMediaTitle(rawBase, `${rawCaption} ${fileName}`);
 
   const lines = rawCaption.split(/\r?\n/);
-  const description = lines.length > 1 ? lines.slice(1).join('\n').trim().slice(0, 600) : '';
+  const rawDescription = lines.length > 1 ? lines.slice(1).join('\n').trim().slice(0, 600) : '';
+  const description = isCodeJunkTitle(rawDescription) ? '' : rawDescription;
   const duration = videoAttr?.duration ? Math.round(videoAttr.duration) : 0;
   // Nome ilegível só continua se for vídeo longo: o cliente decide com a
   // edição/fusão manual dele; sem edição, a purga do cliente esconde.
@@ -656,8 +657,8 @@ function extractVideoMeta(
       : isWorkTitle(captionClean) ? captionClean
       : isWorkTitle(fileClean) ? fileClean
       : parsed.episodeNumber ? 'Série' : 'Filme',
-    rawTitle: rawBase,
-    posterSearchTitle: isWorkTitle(parsed.displayTitle) ? parsed.displayTitle : captionClean || fileClean,
+    rawTitle: isCodeJunkTitle(rawBase) ? (isWorkTitle(fileClean) ? fileName : '') : rawBase,
+    posterSearchTitle: isWorkTitle(parsed.displayTitle) ? parsed.displayTitle : (isWorkTitle(captionClean) ? captionClean : isWorkTitle(fileClean) ? fileClean : undefined),
     description,
     channelId,
     channelName,
@@ -674,7 +675,7 @@ function extractVideoMeta(
     audioType: parsed.audioType,
     // Legenda so "13x1"/"Temporada 13 Ep 1": vincula a serie do canal.
     // O nome inicial e o do canal; a pessoa renomeia/troca a capa no app.
-    seriesTitle: parsed.seriesTitle || (parsed.episodeNumber ? channelName : undefined),
+    seriesTitle: (isCodeJunkTitle(parsed.seriesTitle || '') ? undefined : parsed.seriesTitle) || (parsed.episodeNumber && !isCodeJunkTitle(firstLine) && !isCodeJunkTitle(fileName) ? channelName : undefined),
     seriesKey: parsed.seriesKey || (parsed.episodeNumber ? `canal_${channelId.replace(/[^a-zA-Z0-9_-]/g, '_')}` : undefined),
     seasonNumber: parsed.seasonNumber,
     episodeNumber: parsed.episodeNumber,

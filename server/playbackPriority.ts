@@ -19,8 +19,11 @@ export function isPlaybackActiveServer(uid?: string): boolean {
   return false;
 }
 
-export async function waitForPlaybackIdleServer(uid?: string): Promise<void> {
-  while (isPlaybackActiveServer(uid)) {
-    await new Promise((resolve) => setTimeout(resolve, 1000));
+export async function waitForPlaybackIdleServer(uid?: string, maxWaitMs = 15_000): Promise<void> {
+  // Prioridade no começo do stream, sem fonte parada para sempre atrás
+  // de heartbeat/mini player de qualquer pessoa.
+  const deadline = Date.now() + Math.max(0, maxWaitMs);
+  while (isPlaybackActiveServer(uid) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, Math.min(1000, Math.max(0, deadline - Date.now()))));
   }
 }
