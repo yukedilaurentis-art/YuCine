@@ -22,7 +22,7 @@ interface PlayerControlsProps {
   extraRight?: React.ReactNode;
 }
 
-const glass = 'flex items-center justify-center rounded-full border border-white/25 bg-black/40 text-white shadow-lg shadow-black/30 backdrop-blur-xl transition active:scale-95';
+const glass = 'flex items-center justify-center text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)] transition active:scale-95';
 
 export const PlayerControls: React.FC<PlayerControlsProps> = ({
   playing,
@@ -52,7 +52,7 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
           onClick={onToggleLock}
           className={`${glass} absolute left-1/2 top-3 h-10 w-10 -translate-x-1/2`}
         >
-          <Lock className="h-4.5 w-4.5" />
+          <Lock className="h-6 w-6" />
         </button>
       </div>
     ) : null;
@@ -66,7 +66,7 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
     >
       <div className="relative flex items-start justify-between px-3 pt-3">
         <button type="button" aria-label="Minimizar" onClick={onMinimize} className={`${glass} h-11 w-11`}>
-          <ChevronDown className="h-5 w-5" />
+          <ChevronDown className="h-7 w-7" />
         </button>
         <button
           type="button"
@@ -74,24 +74,24 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
           onClick={onToggleLock}
           className={`${glass} absolute left-1/2 top-3 h-10 w-10 -translate-x-1/2`}
         >
-          <Unlock className="h-4.5 w-4.5" />
+          <Unlock className="h-6 w-6" />
         </button>
         <button type="button" aria-label="Transmitir para TV" onClick={onCast} className={`${glass} h-11 w-11`}>
-          <Cast className="h-5 w-5" />
+          <Cast className="h-7 w-7" />
         </button>
       </div>
 
       <div className="flex translate-y-3 items-center justify-center gap-6">
         <button type="button" aria-label="Voltar 10 segundos" onClick={() => onSeekBy(-10)} className={`${glass} relative h-12 w-12`}>
-          <RotateCcw className="h-6 w-6" />
-          <span className="absolute text-[9px] font-bold">10</span>
+          <RotateCcw className="h-10 w-10" />
+          <span className="absolute text-[11px] font-bold">10</span>
         </button>
-        <button type="button" aria-label={playing ? 'Pausar' : 'Reproduzir'} onClick={onTogglePlay} className={`${glass} h-16 w-16 !bg-black/45`}>
-          {playing ? <Pause className="h-7 w-7 fill-current" /> : <Play className="ml-1 h-7 w-7 fill-current" />}
+        <button type="button" aria-label={playing ? 'Pausar' : 'Reproduzir'} onClick={onTogglePlay} className={`${glass} h-16 w-16`}>
+          {playing ? <Pause className="h-12 w-12 fill-current" /> : <Play className="ml-1 h-12 w-12 fill-current" />}
         </button>
         <button type="button" aria-label="Avançar 10 segundos" onClick={() => onSeekBy(10)} className={`${glass} relative h-12 w-12`}>
-          <RotateCw className="h-6 w-6" />
-          <span className="absolute text-[9px] font-bold">10</span>
+          <RotateCw className="h-10 w-10" />
+          <span className="absolute text-[11px] font-bold">10</span>
         </button>
       </div>
 
@@ -100,17 +100,17 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
           <div className="flex flex-col items-start gap-1.5">
             {hasNext && onNext && (
               <button type="button" aria-label="Próximo" onClick={onNext} className={`${glass} h-10 w-10`}>
-                <SkipForward className="h-5 w-5 fill-current" />
+                <SkipForward className="h-7 w-7 fill-current" />
               </button>
             )}
             <span className="text-[12px] font-medium text-white/95 font-mono-num">
               {formatDuration(currentTime) || '0:00'} / {formatDuration(duration) || '0:00'}
             </span>
           </div>
-          <div className="mb-5 flex items-center gap-1.5">
+          <div className="mb-1 flex translate-y-1 items-center gap-2">
             {extraRight}
             <button type="button" aria-label="Tela cheia" onClick={onFullscreen} className={`${glass} h-10 w-10`}>
-              <Maximize className="h-4.5 w-4.5" />
+              <Maximize className="h-6 w-6" />
             </button>
           </div>
         </div>
