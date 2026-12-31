@@ -501,7 +501,11 @@ export function linkCatalogCard(catalog: VideoItem, sources: VideoItem[], overri
     ? withOverrides.title
     : merged.titleIsCustom
       ? merged.title
-      : officialPtTitle(withOverrides.title);
+      : withOverrides.titleLanguage === 'pt'
+        ? officialPtTitle(withOverrides.title)
+        : merged.titleLanguage === 'pt'
+          ? officialPtTitle(merged.title)
+          : officialPtTitle(withOverrides.title);
   const posterUrl = withOverrides.posterIsCustom
     ? withOverrides.posterUrl
     : merged.posterIsCustom
@@ -673,7 +677,7 @@ export function catalogSearchTerms(item: VideoItem, overrides: SeriesOverride[] 
   add(item.rawTitle);
   add(item.seriesTitle);
   for (const override of overridesFor(item, overrides)) add(override.title);
-  return [...terms].slice(0, 16);
+  return [...terms];
 }
 
 // Edicao feita num canal (nome/capa) aponta o canal onde a fonte mora,
