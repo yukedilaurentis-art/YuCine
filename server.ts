@@ -338,7 +338,7 @@ async function bootstrap() {
       res.status(401).json({ error: 'Sessão necessária.' });
       return;
     }
-    await streamWebSource(req, res, String(req.query.url || ''), mt, uid);
+    await streamWebSource(req, res, String(req.query.url || ''), mt, uid, String(req.query.ref || ''), String(req.query.oref || ''));
   });
 
   app.get('/api/web-source/transcode', async (req, res) => {
@@ -348,7 +348,7 @@ async function bootstrap() {
       res.status(401).json({ error: 'Sessão necessária.' });
       return;
     }
-    await transcodeWebSource(req, res, String(req.query.url || ''), mt, uid, PORT);
+    await transcodeWebSource(req, res, String(req.query.url || ''), mt, uid, PORT, String(req.query.ref || ''), String(req.query.oref || ''));
   });
 
   app.get('/api/public/sources', (_req, res) => {
