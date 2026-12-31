@@ -762,7 +762,7 @@ export async function listFavoritesFromCloud(uid: string): Promise<VideoItem[]> 
     const q = query(collection(db, 'users', uid, 'favorites'), where('ownerId', '==', uid), limit(100));
     const snap = await getDocs(q);
     return snap.docs
-      .map((d) => {
+      .map((d): VideoItem | null => {
         const data = d.data();
         const item = deserializeSavedItem(data);
         return item ? { ...item, date: item.date || (data.addedAt?.toMillis ? Math.floor(data.addedAt.toMillis() / 1000) : 0) } : null;
