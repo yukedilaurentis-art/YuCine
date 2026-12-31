@@ -1379,14 +1379,12 @@ export async function findInWebSource(rawUrl: string, terms: string[]): Promise<
     }
   };
 
-  let rootPage: PageResult;
+  let rootPage: PageResult | null = null;
   try {
     rootPage = await fetchPage(rootUrl, rootUrl, deadline);
-  } catch {
-    return [];
-  }
-  const finalRootUrl = rootPage.finalUrl;
-  addMatching(rootPage.candidates, rootPage);
+  } catch { /* raiz bloqueada nao encerra: sementes e sitemap ainda tentam */ }
+  const finalRootUrl = rootPage?.finalUrl || rootUrl;
+  if (rootPage) addMatching(rootPage.candidates, rootPage);
 
   const query = terms[0];
   const slug = normalizedWords(query).join('-');
@@ -1400,6 +1398,14 @@ export async function findInWebSource(rawUrl: string, terms: string[]): Promise<
     new URL(`/filme/${slug}`, finalRootUrl).toString(),
     new URL(`/serie/${slug}`, finalRootUrl).toString(),
     new URL(`/assistir/${slug}`, finalRootUrl).toString(),
+    new URL(`/filmes/${slug}`, finalRootUrl).toString(),
+    new URL(`/series/${slug}`, finalRootUrl).toString(),
+    new URL(`/assistir-filme/${slug}`, finalRootUrl).toString(),
+    new URL(`/assistir-serie/${slug}`, finalRootUrl).toString(),
+    new URL(`/watch/${slug}`, finalRootUrl).toString(),
+    new URL(`/movie/${slug}`, finalRootUrl).toString(),
+    new URL(`/movies/${slug}`, finalRootUrl).toString(),
+    new URL(`/tv/${slug}`, finalRootUrl).toString(),
   ]);
 
   type Job = { url: string; depth: number; score: number };
@@ -1427,9 +1433,12 @@ export async function findInWebSource(rawUrl: string, terms: string[]): Promise<
     }
   };
   enqueue([...seeds], 1, 35);
-  enqueue(rootPage.links, 1, 10);
-  enqueue(rootPage.playerLinks, 1, 25);
-  enqueue(rootPage.feeds, 1, 15);
+  if (rootPage) {
+    enqueue(rootPage.links, 1, 10);
+    enqueue(rootPage.playerLinks, 1, 25);
+    enqueue(rootPage.feeds, 1, 15);
+    enqueue(rootPage.scripts, 1, 12);
+  }
   // Sitemap filtrado pelo titulo costuma achar a pagina da obra direto.
   try {
     const mapLinks = await sitemapLinks(finalRootUrl, Math.min(deadline, Date.now() + 15000), true);
