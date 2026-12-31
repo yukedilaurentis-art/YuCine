@@ -10,6 +10,8 @@ import { parseCleanMediaTitle } from '../shared/titleParser.js';
 import { titleAliases } from '../shared/ptTitles.js';
 import type { DriveIndexEntry, VideoItem } from '../shared/types.js';
 import { driveItemsFromLinks, extractDriveLinks, type DriveLink } from './drive.js';
+import { hasNonVideoExtension, isNonVideoMime, isRealSourceWork, isWorkTitle, VIDEO_EXT_PATTERN } from '../shared/workFilter.js';
+import { isPdfBuffer, parsePdf } from './pdfSource.js';
 
 // Fonte generica por URL: a pessoa cola o endereco de um site e o servidor
 // procura videos publicos nas paginas dele (mp4/webm/mov/m4v/m3u8), sem
@@ -81,7 +83,6 @@ export const WEB_SOURCE_LIMITS = {
 
 const UA =
   'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
-const VIDEO_EXT_PATTERN = 'mp4|webm|mov|m4v|m3u8|mpd|mkv|avi|ts|m2ts|mts|m2v|mpg|mpeg|ogv|3gp|3gpp|flv|wmv|asf|divx|vob|rm|rmvb|f4v|ismv|mxf|nut|swf|264|h264|265|h265|hevc|av1|vp8|vp9|qt|amr|gifv|m4p|mp4v|mp2|mpa|mpe|mpv|3g2|f4p|f4a|f4b|ogx|spx|mjpg|mjpeg|yuv|raw|iso|img|bin';
 const VIDEO_EXT_RE = new RegExp(`\\.(${VIDEO_EXT_PATTERN})$`, 'i');
 const BLOCKED_HOST_SUFFIXES = ['.localhost', '.local', '.internal', '.intranet', '.home', '.lan', '.corp'];
 const BLOCKED_HOSTS = new Set(['localhost', 'metadata.google', 'metadata.google.internal', 'instance-data']);
@@ -460,6 +461,8 @@ function resolveUrl(raw: string, base: string): URL | null {
 }
 
 export function isVideoUrl(url: URL): boolean {
+  // Arquivo que não é vídeo nunca vira vídeo, nem com ?format=mp4.
+  if (hasNonVideoExtension(url.pathname)) return false;
   if (VIDEO_EXT_RE.test(url.pathname)) return true;
   const query = url.search.toLowerCase();
   if (/(?:format|type|output|ext)=(?:m3u8|mpd|mp4|webm|mov|mkv|hls|dash)\b/.test(query)) return true;
@@ -469,10 +472,18 @@ export function isVideoUrl(url: URL): boolean {
 }
 
 export function isLikelyVideoEndpoint(url: URL): boolean {
+  if (hasNonVideoExtension(url.pathname)) return false;
   if (isVideoUrl(url)) return true;
   const path = url.pathname.toLowerCase();
-  if (/\/(?:stream|video|videos|media|file|files|play|player|watch|embed|source|download)\/[^/]+$/.test(path)) return true;
-  return /(?:^|[?&])(?:file|video|stream|source|manifest|hls|dash|playurl|video_?url)=/i.test(url.search);
+  // Só endpoint com prova de stream/manifesto. /file/, /download/, /media/
+  // genéricos eram a porta de entrada de arquivo aleatório.
+  if (/\/(?:hls|dash|manifest|playlist|stream)\/[^/]+$/.test(path)) return true;
+  if (/(?:^|[?&])(?:format|type|output|ext)=(?:m3u8|mpd|mp4|webm|mov|mkv|hls|dash)\b/i.test(url.search)) return true;
+  const named = /[?&](?:file|video|stream|source|manifest|hls|dash|playurl|video_?url)=([^&]+)/i.exec(url.search);
+  if (named) {
+    try { return VIDEO_EXT_RE.test(decodeURIComponent(named[1]).split(/[?#]/)[0]); } catch { return false; }
+  }
+  return false;
 }
 
 /** Chave de dedupe: ignora fragmento, porta padrao, ordem e rastreadores. */
@@ -538,10 +549,17 @@ function stripHtmlText(html: string): string {
 // nome genérico do arquivo e não vinculava à obra do catálogo.
 function titleBeforeAt(html: string, index: number): string {
   const before = html.slice(Math.max(0, index - 5000), index);
-  const headings = [...before.matchAll(/<(?:h[1-6]|strong|b|p|li|td|figcaption|div|span)\b[^>]*>([\s\S]{0,700}?)<\/(?:h[1-6]|strong|b|p|li|td|figcaption|div|span)>/gi)]
-    .map((m) => stripHtmlText(m[1]))
-    .filter((t) => usableTitle(t) && !/^(menu|início|inicio|home|categorias|gêneros|generos|buscar|pesquisar)$/i.test(t));
-  if (headings.length) return headings[headings.length - 1];
+  const headingMatches = [...before.matchAll(/<(?:h[1-6]|strong|b|p|li|td|figcaption|div|span)\b[^>]*>([\s\S]{0,700}?)<\/(?:h[1-6]|strong|b|p|li|td|figcaption|div|span)>/gi)]
+    .map((m) => ({ title: stripHtmlText(m[1]), end: (m.index || 0) + m[0].length }))
+    .filter(({ title }) => usableTitle(title) && !/^(menu|início|inicio|home|categorias|gêneros|generos|buscar|pesquisar)$/i.test(title));
+  const lastHeading = headingMatches[headingMatches.length - 1];
+  if (lastHeading) {
+    // Título de outro item não vale: se outro link/player passou entre o
+    // título e este candidato, o título era daquele item, não deste.
+    const between = before.slice(lastHeading.end);
+    if (/<(?:a|video|iframe|embed|object)\b/i.test(between)) return '';
+    return lastHeading.title;
+  }
   const text = stripHtmlText(before).slice(-500);
   const parts = text.split(/(?<=[.!?])\s+|\s{2,}/).map((t) => t.trim()).filter((t) => usableTitle(t));
   return parts[parts.length - 1] || '';
@@ -578,11 +596,18 @@ export function extractVideoCandidates(html: string, pageUrl: string): VideoCand
     if (out.length >= WEB_SOURCE_LIMITS.maxCandidatesPerPage) return;
     const url = resolveUrl(rawUrl, base);
     if (!url) return;
+    if (hasNonVideoExtension(url.pathname)) return;
     if (!force && !isVideoUrl(url)) return;
+    // force só vem de type="video/..." declarado ou endpoint já provado.
     try { parsePublicUrl(url.toString()); } catch { return; }
     const beforeTitle = atIndex >= 0 ? titleBeforeAt(text, atIndex) : '';
     const cleanContext = cleanText(context || `${beforeTitle} ${title} ${meta.title}`, 600);
     const chosenTitle = usableTitle(title) || usableTitle(beforeTitle);
+    // Só filme/série: candidato sem título de obra (nem no título antes do
+    // link, nem no nome do arquivo) é arquivo aleatório e fica fora.
+    // og:video principal da página é a exceção: título vem da página.
+    const fileTitle = prettifyFileName(url);
+    if (kind !== 'meta' && !isWorkTitle(chosenTitle) && !isWorkTitle(fileTitle)) return;
     const poster = posterRaw ? resolveUrl(posterRaw, base) : null;
     const posterUrl = (poster && poster.protocol === 'https:' ? poster.toString() : '')
       || (atIndex >= 0 ? posterNearAt(text, atIndex, base) : '');
@@ -790,7 +815,7 @@ export function extractVideoCandidates(html: string, pageUrl: string): VideoCand
 
 const SKIP_PATH_RE =
   /\/(login|logout|sign-?in|sign-?up|register|admin|wp-admin|wp-login|cart|carrinho|checkout)(\/|$|\?)/i;
-const SKIP_EXT_RE = /\.(jpg|jpeg|png|gif|webp|svg|ico|css|pdf|zip|rar|7z|mp3|ogg|wav|srt|vtt|ass|woff2?|ttf|eot)$/i;
+const SKIP_EXT_RE = /\.(jpg|jpeg|png|gif|webp|svg|ico|bmp|avif|heic|css|js|json|zip|rar|7z|tar|gz|iso|img|bin|exe|msi|dmg|apk|mp3|ogg|wav|flac|aac|m4a|opus|srt|vtt|ass|txt|docx?|xlsx?|pptx?|epub|woff2?|ttf|eot|swf)$/i;
 const LINK_HINT_RE =
   /(filme|serie|série|episodio|episódio|video|vídeo|assistir|watch|temporada|season|episode|categoria|catalogo|catálogo|genero|gênero|pagina|página|page|novela|anime|dublado|legendado)/i;
 
@@ -812,6 +837,7 @@ export function extractInternalLinks(html: string, pageUrl: string, rootUrl: str
     if (isVideoUrl(url) || SKIP_EXT_RE.test(url.pathname) || SKIP_PATH_RE.test(url.pathname)) return;
     try { parsePublicUrl(url.toString()); } catch { return; }
     let score = bonus;
+    if (/\.pdf$/i.test(url.pathname)) score += 14; // catálogo em PDF é fonte
     if (LINK_HINT_RE.test(`${url.pathname} ${label}`)) score += 10;
     if (/\/(filme|serie|episodio|video|assistir|watch|title|titulo)\b/i.test(url.pathname)) score += 6;
     if (/[?&](page|pagina|p)=\d+/i.test(url.search) || /\/(page|pagina)\/\d+/i.test(url.pathname)) score += 4;
@@ -1025,8 +1051,10 @@ export function extractDriveContexts(html: string, pageTitle: string, pageUrl = 
     if (!links.length) continue;
     const idx = m.index || 0;
     const beforeHtml = decoded.slice(Math.max(0, idx - 3000), idx);
-    const headings = [...beforeHtml.matchAll(/<(?:h[1-6]|strong|b|p|li|td|div|span)\b[^>]*>([\s\S]{0,500}?)<\/(?:h[1-6]|strong|b|p|li|td|div|span)>/gi)]
-      .map((h) => strip(h[1])).filter((t) => t.length >= 2);
+    const headingMatches = [...beforeHtml.matchAll(/<(?:h[1-6]|strong|b|p|li|td|div|span)\b[^>]*>([\s\S]{0,500}?)<\/(?:h[1-6]|strong|b|p|li|td|div|span)>/gi)]
+      .map((h) => ({ title: strip(h[1]), end: (h.index || 0) + h[0].length }))
+      .filter(({ title, end }) => title.length >= 2 && !/<(?:a|video|iframe)\b/i.test(beforeHtml.slice(end)));
+    const headings = headingMatches.map(({ title }) => title);
     const before = strip(beforeHtml).slice(-500);
     const anchor = strip(m[2]);
     const titleBefore = headings[headings.length - 1] || before.split(/(?<=[.!?])\s+/).pop() || '';
@@ -1072,6 +1100,61 @@ async function fetchPage(url: string, rootUrl: string, deadline: number): Promis
       links: [], playerLinks: [], scripts: [], feeds: [], drive: [],
       directVideo: finalUrl,
     };
+  }
+  const looksPdf = contentType.includes('application/pdf') || /\.pdf$/i.test(res.url.pathname)
+    || (contentType.includes('application/octet-stream') && !hasNonVideoExtension(res.url.pathname)
+      && !VIDEO_EXT_RE.test(res.url.pathname)
+      && Number(res.headers['content-length'] || 0) > 0
+      && Number(res.headers['content-length'] || 0) <= 128 * 1024 * 1024);
+  if (looksPdf) {
+    const { buffer } = await readBodyCapped(res, 128 * 1024 * 1024, deadline);
+    if (isPdfBuffer(buffer)) {
+      const pdf = parsePdf(buffer);
+      const candidates: VideoCandidate[] = [];
+      const drive: DriveIndexEntry[] = [];
+      const links: string[] = [];
+      const playerLinks: string[] = [];
+      for (const link of pdf.links) {
+        const resolved = resolveUrl(link.url, finalUrl);
+        if (!resolved) continue;
+        try { parsePublicUrl(resolved.toString()); } catch { continue; }
+        const driveLinks = extractDriveLinks(resolved.toString());
+        if (driveLinks.length) {
+          for (const driveLink of driveLinks) {
+            drive.push({
+              url: driveEntryUrl(driveLink), id: driveLink.id, kind: driveLink.kind,
+              title: link.title, context: link.context || link.title,
+              pageUrl: finalUrl, foundAt: Date.now(),
+            });
+          }
+          continue;
+        }
+        if (isVideoUrl(resolved) || isLikelyVideoEndpoint(resolved)) {
+          // Vídeo direto do PDF só com título de obra antes/perto do link
+          // (ou nome de arquivo que já é o título).
+          if (isWorkTitle(link.title) || isWorkTitle(prettifyFileName(resolved))) {
+            candidates.push({
+              url: resolved.toString(), title: link.title, posterUrl: '',
+              pageUrl: finalUrl, kind: 'link', context: link.context || link.title,
+            });
+          }
+          continue;
+        }
+        if (hasNonVideoExtension(resolved.pathname) && !/\.pdf$/i.test(resolved.pathname)) continue;
+        // Página/player da obra: segue o link e materializa lá dentro.
+        // Link sem título de obra e sem cara de player não é seguido.
+        if (PLAYER_HINT_RE.test(`${resolved.hostname}${resolved.pathname}`)) playerLinks.push(resolved.toString());
+        else if (isWorkTitle(link.title) || /\.pdf$/i.test(resolved.pathname)) links.push(resolved.toString());
+      }
+      const fileTitle = decodeURIComponent(res.url.pathname.split('/').filter(Boolean).pop() || '')
+        .replace(/\.pdf$/i, '').replace(/[-_.+]+/g, ' ').trim();
+      return {
+        finalUrl,
+        meta: { title: pdf.title || fileTitle, siteName: '', posterUrl: '' },
+        candidates, links, playerLinks, scripts: [], feeds: [], drive,
+      };
+    }
+    return { finalUrl, meta: { title: '', siteName: '', posterUrl: '' }, candidates: [], links: [], playerLinks: [], scripts: [], feeds: [], drive: [] };
   }
   const looksText =
     contentType.includes('text/') || contentType.includes('json') || contentType.includes('xml') || contentType.includes('javascript') || contentType.includes('ecmascript') || !contentType;
@@ -1265,9 +1348,13 @@ function itemFromFoundVideo(
 
 function foundFromCandidate(candidate: VideoCandidate, pageTitle = '', order = 0): FoundVideo {
   const url = new URL(candidate.url);
+  const contextTitle = (candidate.context || '').split(/\s{2,}|\n/)[0]?.trim() || '';
   return {
     url: candidate.url,
-    title: candidate.title || usableTitle(pageTitle) || prettifyFileName(url),
+    title: (isWorkTitle(candidate.title) ? candidate.title : '')
+      || (isWorkTitle(pageTitle) ? usableTitle(pageTitle) : '')
+      || (isWorkTitle(contextTitle) ? contextTitle : '')
+      || candidate.title || usableTitle(pageTitle) || prettifyFileName(url),
     posterUrl: candidate.posterUrl,
     order,
     context: candidate.context || `${candidate.title} ${pageTitle}`.trim(),
@@ -1282,8 +1369,13 @@ export function collectWebCandidates(
   const state = driveIndexState(rawUrl);
   const { host, sourceId } = sourceIdentity(rawUrl);
   const channelName = state.rootTitle || host;
+  for (const [key, oldItem] of state.webItems) {
+    if (!isRealSourceWork(oldItem)) state.webItems.delete(key);
+  }
   for (const candidate of candidates) {
+    if (hasNonVideoExtension(new URL(candidate.url).pathname)) continue;
     const item = itemFromFoundVideo(foundFromCandidate(candidate, pageTitle), sourceId, channelName);
+    if (!isRealSourceWork(item)) continue;
     const old = state.webItems.get(item.videoKey);
     if (!old) {
       state.webItems.set(item.videoKey, item);
@@ -1512,9 +1604,11 @@ export function startDriveMaterialize(rawUrl: string, mediaToken: string, force 
 
 export function driveMaterializedSnapshot(rawUrl: string) {
   const state = driveIndexState(rawUrl);
+  for (const [key, item] of state.webItems) if (!isRealSourceWork(item)) state.webItems.delete(key);
+  for (const [key, item] of state.items) if (!isRealSourceWork(item)) state.items.delete(key);
   const items = [...new Map(
     [...state.webItems.values(), ...state.items.values()].map((item) => [item.videoKey, item]),
-  ).values()];
+  ).values()].filter(isRealSourceWork);
   const visible = items.filter((item) => !(item.duration > 0 && item.duration < 120));
   return {
     items,
@@ -1684,7 +1778,7 @@ export async function scanWebSource(rawUrl: string, quick = false, mediaToken = 
   if (mediaToken) void startDriveMaterialize(finalRootUrl, mediaToken);
   for (const page of deepResources) collectPage(finalRootUrl, page);
   const driveIndex = await driveIndexWait(finalRootUrl, 2500);
-  if (!found.size && !driveIndex.length) {
+  if (!found.size && !driveIndex.length && !rootPage.links.length && !rootPage.playerLinks.length) {
     throw new WebSourceError(422, 'Não há vídeos nesse site.');
   }
   return sourceFromFound(finalRootUrl, rootPage, found, driveIndex, driveIndexSnapshot(finalRootUrl).complete);
@@ -1700,7 +1794,8 @@ function sourceFromFound(finalRootUrl: string, rootPage: PageResult | null, foun
   const now = Date.now();
   const foundItems = [...found.values()]
     .sort((a, b) => a.order - b.order)
-    .map((video) => itemFromFoundVideo(video, sourceId, siteTitle, now));
+    .map((video) => itemFromFoundVideo(video, sourceId, siteTitle, now))
+    .filter(isRealSourceWork);
   const snapshot = driveMaterializedSnapshot(finalRootUrl);
   const items = [...new Map(
     [...snapshot.items, ...foundItems].map((item) => [item.videoKey, { ...item, channelId: sourceId, channelName: siteTitle }]),
@@ -1870,7 +1965,8 @@ export async function streamWebSource(
       return;
     }
     const bareType = contentType.split(';')[0].trim().toLowerCase();
-    if (!isManifest && !isVideoUrl(upstream.url) && (bareType === 'text/html' || bareType === 'application/json')) {
+    if (!isManifest && (hasNonVideoExtension(upstream.url.pathname) || isNonVideoMime(bareType)
+      || (!isVideoUrl(upstream.url) && (bareType === 'text/html' || bareType === 'application/json')))) {
       upstream.body.destroy();
       res.status(502).json({ error: 'Esse link não devolveu um vídeo. Talvez ele tenha expirado no site.' });
       return;
@@ -2195,7 +2291,7 @@ export async function findInWebSource(rawUrl: string, terms: string[], mediaToke
     ...snapshotMatched,
     ...[...found.values()].sort((a, b) => a.order - b.order)
       .map((video) => itemFromFoundVideo(video, webSourceId, channelName)),
-  ].map((item) => [item.videoKey, item])).values()];
+  ].map((item) => [item.videoKey, item])).values()].filter(isRealSourceWork);
   if (!mediaToken) return webItems;
   // Espera curta pelo índice de fundo só se ainda não casou nada.
   let index = driveIndexSnapshot(rawUrl).entries;
@@ -2230,7 +2326,7 @@ export async function findInWebSource(rawUrl: string, terms: string[], mediaToke
       driveItems.push(...list.map((item) => titledDriveItem(item, entry, host)));
     });
   }
-  const matched = driveItems;
+  const matched = driveItems.filter(isRealSourceWork);
   const seen = new Set(webItems.map((item) => item.videoKey));
   return [...webItems, ...matched.filter((item) => !seen.has(item.videoKey) && seen.add(item.videoKey))];
 }

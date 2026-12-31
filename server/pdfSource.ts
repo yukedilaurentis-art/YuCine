@@ -1,0 +1,387 @@
+import zlib from 'zlib';
+
+// Fonte em PDF: catálogo em PDF cheio de links, cada link com o título da
+// obra antes/perto dele. Lê texto (Tj/TJ, com posição quando dá) e as
+// anotações /URI do PDF, incluindo streams comprimidos (FlateDecode) e
+// object streams. Sem dependência nova e sem baixar nada além do PDF.
+
+export interface PdfLink {
+  url: string;
+  title: string;
+  context: string;
+}
+
+export interface PdfDocument {
+  title: string;
+  links: PdfLink[];
+  textLines: string[];
+}
+
+function decodePdfStringBytes(bytes: Buffer): string {
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    // UTF-16BE com BOM.
+    const swapped = Buffer.alloc(bytes.length - 2);
+    for (let i = 2; i + 1 < bytes.length; i += 2) {
+      swapped[i - 2] = bytes[i + 1];
+      swapped[i - 1] = bytes[i];
+    }
+    return swapped.toString('utf16le');
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    return bytes.subarray(2).toString('utf16le');
+  }
+  // PDFDocEncoding/Latin-1 aproxima bem o português nesses catálogos.
+  return bytes.toString('latin1');
+}
+
+/** String literal PDF "(...)" a partir do '(' em start; devolve texto e fim. */
+function parseLiteralString(text: string, start: number): { value: string; end: number } | null {
+  if (text[start] !== '(') return null;
+  const bytes: number[] = [];
+  let depth = 1;
+  let i = start + 1;
+  while (i < text.length && depth > 0) {
+    const ch = text[i];
+    if (ch === '\\') {
+      const next = text[i + 1] || '';
+      if (/[0-7]/.test(next)) {
+        let octal = next;
+        let j = i + 2;
+        while (j < text.length && octal.length < 3 && /[0-7]/.test(text[j])) { octal += text[j]; j += 1; }
+        bytes.push(parseInt(octal, 8) & 0xff);
+        i = j;
+        continue;
+      }
+      const escapes: Record<string, number> = { n: 10, r: 13, t: 9, b: 8, f: 12, '(': 40, ')': 41, '\\': 92 };
+      if (next in escapes) { bytes.push(escapes[next]); i += 2; continue; }
+      if (next === '\n' || next === '\r') { i += 2; if (next === '\r' && text[i] === '\n') i += 1; continue; }
+      bytes.push(next.charCodeAt(0) & 0xff);
+      i += 2;
+      continue;
+    }
+    if (ch === '(') { depth += 1; bytes.push(40); i += 1; continue; }
+    if (ch === ')') {
+      depth -= 1;
+      if (depth > 0) bytes.push(41);
+      i += 1;
+      continue;
+    }
+    bytes.push(ch.charCodeAt(0) & 0xff);
+    i += 1;
+  }
+  return { value: decodePdfStringBytes(Buffer.from(bytes)), end: i };
+}
+
+function parseHexString(text: string, start: number): { value: string; end: number } | null {
+  if (text[start] !== '<' || text[start + 1] === '<') return null;
+  const close = text.indexOf('>', start + 1);
+  if (close < 0) return null;
+  const hex = text.slice(start + 1, close).replace(/[^0-9a-fA-F]/g, '');
+  if (!hex) return { value: '', end: close + 1 };
+  const padded = hex.length % 2 ? `${hex}0` : hex;
+  return { value: decodePdfStringBytes(Buffer.from(padded, 'hex')), end: close + 1 };
+}
+
+function parsePdfStringAt(text: string, start: number): { value: string; end: number } | null {
+  return parseLiteralString(text, start) || parseHexString(text, start);
+}
+
+function inflateStream(data: Buffer): Buffer | null {
+  for (const fn of [zlib.inflateSync, zlib.inflateRawSync]) {
+    try { return fn(data); } catch { /* tenta o outro */ }
+  }
+  return null;
+}
+
+/** Chunks de texto do PDF: corpo cru + cada stream (inflado quando dá). */
+function pdfChunks(buffer: Buffer): string[] {
+  const chunks: string[] = [buffer.toString('latin1')];
+  const raw = chunks[0];
+  const streamRe = /stream\r?\n/g;
+  let m: RegExpExecArray | null;
+  while ((m = streamRe.exec(raw))) {
+    const start = m.index + m[0].length;
+    const end = raw.indexOf('endstream', start);
+    if (end < 0) break;
+    let data = buffer.subarray(start, end);
+    // Tira a quebra de linha que antecede endstream.
+    if (data.length && data[data.length - 1] === 0x0a) data = data.subarray(0, data.length - 1);
+    if (data.length && data[data.length - 1] === 0x0d) data = data.subarray(0, data.length - 1);
+    const inflated = inflateStream(data);
+    chunks.push((inflated || data).toString('latin1'));
+    streamRe.lastIndex = end + 'endstream'.length;
+  }
+  return chunks;
+}
+
+interface TextLine { text: string; y: number | null; order: number }
+
+function cleanLine(text: string): string {
+  return String(text || '').replace(/\s+/g, ' ').trim();
+}
+
+/** Linhas de texto dos content streams, com Y quando Tm/Td informam. */
+function extractTextLines(chunks: string[]): TextLine[] {
+  const lines: TextLine[] = [];
+  let order = 0;
+  for (const chunk of chunks) {
+    if (!/(?:Tj|TJ|BT|Tf)\b/.test(chunk)) continue;
+    let x = 0;
+    let y: number | null = null;
+    let pending = '';
+    let pendingY: number | null = null;
+    const flush = () => {
+      const text = cleanLine(pending);
+      if (text) lines.push({ text, y: pendingY, order: order++ });
+      pending = '';
+      pendingY = null;
+    };
+    let i = 0;
+    while (i < chunk.length) {
+      const ch = chunk[i];
+      if (ch === '(' || (ch === '<' && chunk[i + 1] !== '<')) {
+        const parsed = parsePdfStringAt(chunk, i);
+        if (parsed) {
+          if (!pending) pendingY = y;
+          pending += parsed.value;
+          i = parsed.end;
+          continue;
+        }
+      }
+      if (ch === '[') {
+        // Array TJ: strings com ajustes de espaçamento entre elas.
+        let j = i + 1;
+        let joined = '';
+        let depth = 1;
+        while (j < chunk.length && depth > 0) {
+          const c = chunk[j];
+          if (c === '(' || (c === '<' && chunk[j + 1] !== '<')) {
+            const parsed = parsePdfStringAt(chunk, j);
+            if (parsed) { joined += parsed.value; j = parsed.end; continue; }
+          }
+          if (c === '[') depth += 1;
+          if (c === ']') depth -= 1;
+          const num = /^-?\d+(?:\.\d+)?/.exec(chunk.slice(j, j + 16));
+          if (num && depth === 1) {
+            // Ajuste grande negativo = espaço entre palavras.
+            if (Number(num[0]) < -120 && joined && !joined.endsWith(' ')) joined += ' ';
+            j += num[0].length;
+            continue;
+          }
+          j += 1;
+        }
+        if (joined) {
+          if (!pending) pendingY = y;
+          pending += joined;
+        }
+        i = j;
+        continue;
+      }
+      const op = /^(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(Td|TD)\b/.exec(chunk.slice(i, i + 48));
+      if (op) {
+        flush();
+        x += Number(op[1]);
+        y = (y ?? 0) + Number(op[2]);
+        i += op[0].length;
+        continue;
+      }
+      const tm = /^(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+Tm\b/
+        .exec(chunk.slice(i, i + 96));
+      if (tm) {
+        flush();
+        x = Number(tm[5]);
+        y = Number(tm[6]);
+        i += tm[0].length;
+        continue;
+      }
+      if (/^T\*/.test(chunk.slice(i, i + 3)) || /^(?:Tj|TJ|'|")\b/.test(chunk.slice(i, i + 4))) {
+        flush();
+        i += 2;
+        continue;
+      }
+      if (/^ET\b/.test(chunk.slice(i, i + 3))) { flush(); i += 2; continue; }
+      i += 1;
+    }
+    flush();
+    void x;
+  }
+  // Sem operador de texto (PDF simples): strings literais soltas viram linhas.
+  if (!lines.length) {
+    for (const chunk of chunks) {
+      let i = 0;
+      while (i < chunk.length) {
+        if (chunk[i] === '(') {
+          const parsed = parseLiteralString(chunk, i);
+          if (parsed) {
+            const text = cleanLine(parsed.value);
+            if (text.length >= 2 && !/^(D:|Identity|Adobe|WinAnsi|MacRoman)/.test(text)) {
+              lines.push({ text, y: null, order: order++ });
+            }
+            i = parsed.end;
+            continue;
+          }
+        }
+        i += 1;
+      }
+    }
+  }
+  return lines;
+}
+
+interface UriAnnotation { url: string; rectY: number | null; contents: string; order: number }
+
+function extractUriAnnotations(chunks: string[]): UriAnnotation[] {
+  const out: UriAnnotation[] = [];
+  const seen = new Set<string>();
+  let order = 0;
+  for (const chunk of chunks) {
+    const uriRe = /\/URI\s*(?=\(|<)/g;
+    let m: RegExpExecArray | null;
+    while ((m = uriRe.exec(chunk))) {
+      const start = m.index + m[0].length;
+      const parsed = parsePdfStringAt(chunk, start);
+      if (!parsed) continue;
+      const url = parsed.value.trim();
+      if (!/^https?:\/\//i.test(url)) continue;
+      // Rect/Contents do mesmo dicionário de anotação, ao redor do /URI.
+      const aroundStart = Math.max(0, m.index - 900);
+      const around = chunk.slice(aroundStart, Math.min(chunk.length, parsed.end + 900));
+      // Rect/Contents mais perto deste /URI: anotação vizinha no mesmo
+      // chunk não pode emprestar posição/título para este link.
+      const uriAt = m.index - aroundStart;
+      const rect = [...around.matchAll(/\/Rect\s*\[\s*(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s*\]/g)]
+        .sort((a, b) => Math.abs((a.index || 0) - uriAt) - Math.abs((b.index || 0) - uriAt))[0];
+      const rectY = rect ? Math.max(Number(rect[2]), Number(rect[4])) : null;
+      let contents = '';
+      const contentsAt = [...around.matchAll(/\/(?:Contents|Alt)\s*(?=\(|<)/g)]
+        .sort((a, b) => Math.abs((a.index || 0) - uriAt) - Math.abs((b.index || 0) - uriAt))[0]?.index ?? -1;
+      if (contentsAt >= 0) {
+        const at = around.indexOf('(', contentsAt);
+        const atHex = around.indexOf('<', contentsAt);
+        const startAt = at >= 0 && (atHex < 0 || at < atHex) ? at : atHex;
+        if (startAt >= 0) contents = cleanLine(parsePdfStringAt(around, startAt)?.value || '');
+      }
+      const key = `${url}\u0000${rectY ?? ''}\u0000${order}`;
+      if (seen.has(url) && !contents) {
+        // Mesmo link repetido (cabeçalho/rodapé) não duplica a obra.
+        const previous = out.find((a) => a.url === url);
+        if (previous && rectY !== null && previous.rectY === null) previous.rectY = rectY;
+        continue;
+      }
+      seen.add(key);
+      seen.add(url);
+      out.push({ url, rectY, contents, order: order++ });
+    }
+  }
+  return out;
+}
+
+const GENERIC_LINE_RE =
+  /^(assistir|assista|play|ver agora|ver|abrir|download|baixar|clique aqui|clique|link|drive|google drive|video|vídeo|filme|serie|série|episodio|episódio|player|stream|watch|p[aá]gina \d+|\d+|▶|►)$/i;
+
+function isTitleLine(text: string): boolean {
+  const line = cleanLine(text);
+  return line.length >= 2 && !GENERIC_LINE_RE.test(line) && !/^https?:\/\//i.test(line)
+    && !/^(www\.|drive\.google|docs\.google)/i.test(line);
+}
+
+export function parsePdf(buffer: Buffer): PdfDocument {
+  const chunks = pdfChunks(buffer);
+  const lines = extractTextLines(chunks);
+  const annotations = extractUriAnnotations(chunks);
+
+  // Título do documento: /Title dos metadados ou primeira linha forte.
+  let docTitle = '';
+  for (const chunk of chunks) {
+    const at = chunk.search(/\/Title\s*(?=\(|<)/);
+    if (at < 0) continue;
+    const start = Math.min(
+      ...[chunk.indexOf('(', at), chunk.indexOf('<', at)].filter((n) => n >= 0),
+    );
+    if (Number.isFinite(start)) {
+      docTitle = cleanLine(parsePdfStringAt(chunk, start)?.value || '');
+      if (docTitle) break;
+    }
+  }
+  if (!docTitle) docTitle = lines.find((l) => isTitleLine(l.text))?.text || '';
+
+  const titleLines = lines.filter((l) => isTitleLine(l.text));
+  const usedTitleOrders = new Set<number>();
+  const links: PdfLink[] = [];
+  const byUrl = new Map<string, PdfLink>();
+
+  const addLink = (url: string, title: string, context: string) => {
+    const cleanUrl = url.replace(/[),.;]+$/, '');
+    if (!/^https?:\/\//i.test(cleanUrl)) return;
+    const cleanTitle = cleanLine(title).slice(0, 300);
+    const existing = byUrl.get(cleanUrl);
+    if (existing) {
+      if (!existing.title && cleanTitle) existing.title = cleanTitle;
+      if (context.length > existing.context.length) existing.context = context.slice(0, 600);
+      return;
+    }
+    const link = { url: cleanUrl, title: cleanTitle, context: cleanLine(context).slice(0, 600) };
+    byUrl.set(cleanUrl, link);
+    links.push(link);
+  };
+
+  // 1) Anotações /URI: título é o /Contents, a linha logo acima do Rect
+  //    (antes do link na página) ou, sem posição, a linha de título na
+  //    mesma ordem da lista.
+  annotations.forEach((annotation, index) => {
+    let title = isTitleLine(annotation.contents) ? annotation.contents : '';
+    if (!title && annotation.rectY !== null) {
+      const above = titleLines
+        .filter((l) => l.y !== null && !usedTitleOrders.has(l.order))
+        .map((l) => ({ line: l, dy: (l.y as number) - (annotation.rectY as number) }))
+        .filter(({ dy }) => dy >= -14 && dy <= 220)
+        .sort((a, b) => Math.abs(a.dy) - Math.abs(b.dy));
+      const sameRow = above.find(({ dy }) => Math.abs(dy) <= 14);
+      const chosen = sameRow || above.find(({ dy }) => dy > 0) || above[0];
+      if (chosen) {
+        title = chosen.line.text;
+        usedTitleOrders.add(chosen.line.order);
+      }
+    }
+    if (!title) {
+      // Ordem da lista: título i para o link i (catálogo título -> link).
+      const candidate = titleLines[index] && !usedTitleOrders.has(titleLines[index].order)
+        ? titleLines[index]
+        : titleLines.find((l) => !usedTitleOrders.has(l.order));
+      if (candidate) {
+        title = candidate.text;
+        usedTitleOrders.add(candidate.order);
+      }
+    }
+    addLink(annotation.url, title, `${docTitle} ${title}`.trim());
+  });
+
+  // 2) URL escrita no texto: título é o texto antes dela na linha ou a
+  //    linha anterior (título antes do link).
+  lines.forEach((line, index) => {
+    for (const m of line.text.matchAll(/https?:\/\/[^\s<>"']+/gi)) {
+      const before = cleanLine(line.text.slice(0, m.index || 0).replace(/[-–—:·|]+$/, ''));
+      let title = isTitleLine(before) ? before : '';
+      if (!title) {
+        for (let back = index - 1; back >= 0; back -= 1) {
+          if (isTitleLine(lines[back].text)) { title = lines[back].text; break; }
+          if (/^https?:\/\//i.test(lines[back].text)) break;
+        }
+      }
+      addLink(m[0], title, `${docTitle} ${title} ${line.text}`.trim());
+    }
+  });
+  // URL solta fora do texto extraído (script/objeto): entra sem título e
+  // só materializa se for Drive/vídeo com título achado em outro lugar.
+  for (const chunk of chunks) {
+    for (const m of chunk.matchAll(/https?:\/\/[^\s<>"'\\()]+/gi)) {
+      addLink(m[0], '', docTitle);
+    }
+  }
+
+  return { title: docTitle, links, textLines: lines.map((l) => l.text) };
+}
+
+export function isPdfBuffer(buffer: Buffer): boolean {
+  return buffer.subarray(0, 1024).toString('latin1').includes('%PDF-');
+}

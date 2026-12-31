@@ -2,6 +2,7 @@ import type { Request, Response } from 'express';
 import { Readable } from 'stream';
 import { cleanSeriesName, normalizeSeriesKey, parseCleanMediaTitle } from '../shared/titleParser.js';
 import type { TelegramSourceKind, VideoItem } from '../shared/types.js';
+import { hasNonVideoExtension, hasVideoExtension, isRealSourceWork, isWorkTitle } from '../shared/workFilter.js';
 
 // Fonte Google Drive: links publicos (qualquer pessoa com o link) postados
 // nos canais do Telegram que a pessoa segue. Sem login no Drive e sem chave:
@@ -39,8 +40,7 @@ export function extractDriveLinks(text: string): DriveLink[] {
   return out;
 }
 
-const VIDEO_EXT_RE = /\.(mp4|mkv|webm|mov|m4v|avi|flv|wmv|ts|m2ts|mts|m2v|mpg|mpeg|ogv|3gp|3gpp|asf|divx|vob|rm|rmvb|f4v|ismv|mxf|nut|swf|264|h264|265|h265|hevc|av1|vp8|vp9|qt|amr|gifv|m4p|mp4v|3g2|ogx|mjpg|mjpeg|iso|img|bin)$/i;
-const NON_VIDEO_EXT_RE = /\.(pdf|zip|rar|7z|tar|gz|mp3|ogg|wav|flac|aac|jpg|jpeg|png|gif|webp|svg|ico|srt|vtt|ass|txt|doc|docx|xls|xlsx|ppt|pptx|epub)$/i;
+const VIDEO_EXT_RE = /\.(mp4|mkv|webm|mov|m4v|avi|flv|wmv|ts|m2ts|mts|m2v|mpg|mpeg|mp4v|ogv|3gp|3gpp|3g2|asf|divx|vob|rm|rmvb|f4v|qt)$/i;
 const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
 
 interface DriveEntry { id: string; name: string; isFolder: boolean }
@@ -200,7 +200,10 @@ export async function driveItemsFromLinks(args: {
     const names = await Promise.all(batch.map((l) => getDriveFileName(l.id).catch(() => '')));
     batch.forEach((link, j) => {
       const name = names[j];
-      if (name && NON_VIDEO_EXT_RE.test(name)) return;
+      // Arquivo do Drive só entra com prova de vídeo: extensão de vídeo.
+      // PDF/imagem/áudio/zip/genérico sem extensão fica fora, mesmo com
+      // título bonito antes do link.
+      if (!name || !hasVideoExtension(name)) return;
       if (accept(name)) addFile(link.id, name, true);
     });
   }
@@ -224,7 +227,11 @@ export async function driveItemsFromLinks(args: {
       let folders = 0;
       while (queue.length && items.length < max) {
         const { entry, depth, season, seriesName } = queue.shift()!;
-        if (VIDEO_EXT_RE.test(entry.name) || !NON_VIDEO_EXT_RE.test(entry.name) && /\.[a-z0-9]{2,8}$/i.test(entry.name)) {
+        const entryIsVideo = hasVideoExtension(entry.name)
+          || (!hasNonVideoExtension(entry.name) && !/\.[a-z0-9]{2,8}$/i.test(entry.name)
+            && Boolean(seriesName) && (isWorkTitle(entry.name) || /^\d{1,4}$/.test(entry.name.trim())
+              || /(?:episodio|episódio|episode|capitulo|capítulo)\s*\d+/i.test(entry.name)));
+        if (entryIsVideo) {
           if (accept(entry.name) || (seriesName && accept(seriesName))) {
             const indexKey = `${normalizeSeriesKey(seriesName)}:${season || 1}`;
             const index = indexBySeason.get(indexKey) || 0;
@@ -232,7 +239,8 @@ export async function driveItemsFromLinks(args: {
             addFile(entry.id, entry.name, false,
               seriesName ? { id: link.id, name: seriesName, season, index } : undefined);
           }
-        } else if (!seenFolders.has(entry.id) && !/\.[a-z0-9]{2,5}$/i.test(entry.name)) {
+        } else if (!seenFolders.has(entry.id) && !hasNonVideoExtension(entry.name)
+          && !/\.[a-z0-9]{2,5}$/i.test(entry.name)) {
           seenFolders.add(entry.id);
           folders += 1;
           const sub = cleanFolderSeriesName(entry.name);
@@ -250,7 +258,7 @@ export async function driveItemsFromLinks(args: {
       }
     } catch { /* link privado/quebrado: ignora */ }
   }
-  return items;
+  return items.filter(isRealSourceWork);
 }
 
 // Capa: miniatura publica do Drive, com cache no servidor e deduplicacao.
