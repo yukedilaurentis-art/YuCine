@@ -141,7 +141,7 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
   };
 
   const aspectClass = aspect === 'hero' ? 'aspect-[16/10]' : 'aspect-[3/4]';
-  const showFallback = !effectiveSrc || !loaded;
+  const showFallback = aspect !== 'hero' && (!effectiveSrc || !loaded); // destaque: nunca titulo pequeno repetido
 
   return (
     <div
@@ -168,6 +168,7 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
           src={effectiveSrc}
           alt={title}
           loading={priority ? 'eager' : 'lazy'}
+          fetchPriority={priority ? 'high' : 'auto'}
           decoding="async"
           referrerPolicy="no-referrer"
           onLoad={(e) => {

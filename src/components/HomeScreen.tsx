@@ -244,7 +244,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         {/* Seus canais do Telegram */}
         {channels.length > 0 && (
           <HorizontalRow title="Seus canais">
-            {channels.map((ch) => (
+            {channels.map((ch, chIndex) => (
               <button
                 key={`home_ch_${ch.id}`}
                 type="button"
@@ -253,7 +253,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               >
                 <span className="flex h-16 w-16 items-center justify-center overflow-hidden rounded-full yc-surface">
                   {ch.photoUrl ? (
-                    <img src={ch.photoUrl} alt={ch.title} loading="lazy" referrerPolicy="no-referrer" className="h-full w-full object-cover" />
+                    <img src={ch.photoUrl} alt={ch.title} loading={chIndex < 10 ? "eager" : "lazy"} fetchPriority={chIndex < 10 ? "high" : "auto"} referrerPolicy="no-referrer" className="h-full w-full object-cover" />
                   ) : (
                     <span className="font-display text-[18px] font-semibold text-violet-300">{ch.title.slice(0, 1).toUpperCase()}</span>
                   )}
@@ -364,7 +364,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             actionLabel="Ver tudo"
             onAction={() => onOpenLibrary('continue')}
           >
-            {continueItems.map((entry) => {
+            {continueItems.map((entry, idx) => {
               const pct =
                 entry.durationSec > 0 ? Math.min(100, Math.round((entry.positionSec / entry.durationSec) * 100)) : 0;
               return (
@@ -380,6 +380,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                       title={entry.title}
                       year={entry.year}
                       aspect="poster"
+                      priority={idx < 8}
                       className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
                     />
                   </div>
@@ -403,7 +404,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         {/* Novelinhas (grouped per work in episode sequence from user's followed Telegram channels) */}
         {novelinhaGroups.length > 0 && activeFilter !== 'public' && (
           <HorizontalRow title="Novelinhas">
-            {novelinhaGroups.map((group) => (
+            {novelinhaGroups.map((group, idx) => (
               <button
                 key={`nov_${group.seriesKey}`}
                 type="button"
@@ -415,6 +416,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                     src={group.posterUrl}
                     title={group.title}
                     aspect="poster"
+                    priority={idx < 8}
                     className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
                   />
                   <span className="absolute bottom-2 right-2 rounded-lg bg-black/70 backdrop-blur-md px-1.5 py-0.5 text-[10.5px] text-white font-mono-num">
@@ -438,7 +440,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   <div className="yc-skeleton h-4 w-2/3 rounded" />
                 </div>
               ))
-            : filteredRecent.map((item) => (
+            : filteredRecent.map((item, idx) => (
                 <button
                   key={item.videoKey}
                   type="button"
@@ -451,6 +453,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                       title={item.title}
                       year={item.year}
                       aspect="poster"
+                      priority={idx < 8}
                       className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
                     />
                     {item.duration > 0 && (
@@ -470,7 +473,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         {/* Para você */}
         {filteredForYou.length > 0 && (
           <HorizontalRow title="Para você">
-            {filteredForYou.map((item) => (
+            {filteredForYou.map((item, idx) => (
               <button
                 key={`fy_${item.videoKey}`}
                 type="button"
@@ -483,6 +486,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                     title={item.title}
                     year={item.year}
                     aspect="poster"
+                    priority={idx < 8}
                     className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
                   />
                   {item.duration > 0 && (
@@ -505,7 +509,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         {/* Filmes e séries */}
         {filteredCatalog.length > 0 && (
           <HorizontalRow title="Filmes e séries">
-            {filteredCatalog.map((item) => (
+            {filteredCatalog.map((item, idx) => (
               <button
                 key={`cat_${item.videoKey}`}
                 type="button"
@@ -518,6 +522,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                     title={item.title}
                     year={item.year}
                     aspect="poster"
+                    priority={idx < 8}
                     className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
                   />
                   {item.duration > 0 && (
