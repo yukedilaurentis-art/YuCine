@@ -99,8 +99,6 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(video.duration || 0);
   const [controlsVisible, setControlsVisible] = useState(true);
-  const [locked, setLocked] = useState(false);
-  const [lockVisible, setLockVisible] = useState(false);
   const [speed, setSpeed] = useState(defaultSpeed);
   const [showOptions, setShowOptions] = useState(false);
   const [showListsModal, setShowListsModal] = useState(false);
@@ -133,6 +131,8 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   const appliedStartRef = useRef(false);
   const scrubTimerRef = useRef<number | null>(null);
   const userPausedRef = useRef(false);
+  const playPendingRef = useRef(false);
+  const formatErrorRef = useRef(false);
   const stallRef = useRef<{ at: number; pos: number }>({ at: Date.now(), pos: 0 });
   const [miniSide, setMiniSide] = useState<'left' | 'right'>(() => {
     try { return localStorage.getItem('yucine-mini-side') === 'left' ? 'left' : 'right'; } catch { return 'right'; }
@@ -290,6 +290,8 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     setForceDirect(false);
     setMutedAutoplay(false);
     userPausedRef.current = false;
+    playPendingRef.current = false;
+    formatErrorRef.current = false;
     stallRef.current = { at: Date.now(), pos: startAt || 0 };
     setTranscodeOffsetSec(initialStartsTranscode && startAt > 2 ? Math.floor(startAt) : 0);
     setCurrentTime(startAt || 0);
@@ -308,14 +310,19 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   // som for recusado, toca mudo na hora (nunca fica so no timestamp) e
   // o toque no play/volume devolve o som.
   const attemptPlay = (el: HTMLVideoElement | null = videoRef.current) => {
-    if (!el || userPausedRef.current) return;
+    if (!el || userPausedRef.current || !el.paused || playPendingRef.current) return;
     el.playsInline = true;
     el.controls = false;
-    void el.play().catch(() => {
-      el.muted = true;
-      setMutedAutoplay(true);
-      void el.play().catch(() => undefined);
-    });
+    playPendingRef.current = true;
+    void el.play()
+      .catch(() => {
+        // Gesto perdido na busca/token: toca mudo na hora, nunca
+        // fica só no timestamp; toque no play/volume devolve o som.
+        el.muted = true;
+        setMutedAutoplay(true);
+        return el.play().catch(() => undefined);
+      })
+      .finally(() => { playPendingRef.current = false; });
   };
 
   // Recuperacao automatica: redeploy do servidor, token vencido/invalido ou
@@ -360,13 +367,20 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
           pendingSeekRef.current = pos;
           appliedStartRef.current = false;
 
-          // Primeira recuperação em stream Telegram/site: formato pode
-          // ser incompatível, então entra o transcode com token novo.
-          if (attempt === 0 && (base.includes('/api/telegram/stream/') || base.includes('/api/web-source/stream')) && !useTranscodeMode) {
+          const isStreamBase = base.includes('/api/telegram/stream/') || base.includes('/api/web-source/stream');
+          if (attempt === 0 && isStreamBase && !useTranscodeMode && !formatErrorRef.current) {
+            // Primeira recuperação: mesmo stream, token novo. Antes
+            // caía direto no transcode com o stream ainda carregando
+            // e nenhum dos dois começava a reproduzir.
+            setForceDirect(true);
+            setTranscodeFallback(false);
+            setTranscodeOffsetSec(0);
+            pendingSeekRef.current = pos;
+          } else if ((attempt === 1 || formatErrorRef.current) && isStreamBase && !useTranscodeMode) {
             setForceDirect(false);
             setTranscodeOffsetSec(Math.floor(pos));
             setTranscodeFallback(true);
-          } else if (attempt === 2 && base.includes('/api/telegram/')) {
+          } else if (attempt === 2 && (base.includes('/api/telegram/') || base.includes('/api/web-source/'))) {
             // Transcode tambem travou: volta ao stream direto com token novo.
             setTranscodeFallback(false);
             setForceDirect(true);
@@ -379,6 +393,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
           } else if (useTranscodeMode) {
             setTranscodeOffsetSec(Math.floor(pos));
           }
+          formatErrorRef.current = false;
           setSrcOverride(retryUrl);
           setMediaError(false);
           setLoadingMedia(true);
@@ -405,7 +420,11 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
       }
       const stuckMs = Date.now() - stallRef.current.at;
       const notStarted = pos < 0.25 && el.readyState < 3;
-      if ((notStarted && stuckMs > 3500) || (!el.paused && stuckMs > 7000)) {
+      // Início pelo Telegram leva segundos até o primeiro trecho:
+      // interromper em 3,5s e trocar a fonte reiniciava o download
+      // em ciclo e nada reproduzia. Graça de 15s no início, 10s
+      // travado no meio; erro de verdade entra pelo onError.
+      if ((notStarted && stuckMs > 15000) || (!el.paused && pos >= 0.25 && stuckMs > 10000)) {
         stallRef.current = { at: Date.now(), pos };
         if (el.paused && el.readyState >= 2) attemptPlay(el);
         else scheduleRecovery(true);
@@ -443,10 +462,10 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
 
   // Auto-hide controls while playing
   useEffect(() => {
-    if (!playing || loadingMedia || mediaError || currentTime < 1 || !controlsVisible || locked || showOptions || showListsModal || showRatingModal || showChannelModal) return;
+    if (!playing || loadingMedia || mediaError || currentTime < 1 || !controlsVisible || showOptions || showListsModal || showRatingModal || showChannelModal) return;
     const t = setTimeout(() => setControlsVisible(false), 3200);
     return () => clearTimeout(t);
-  }, [playing, loadingMedia, mediaError, currentTime, controlsVisible, locked, showOptions, showListsModal, showRatingModal, showChannelModal]);
+  }, [playing, loadingMedia, mediaError, currentTime, controlsVisible, showOptions, showListsModal, showRatingModal, showChannelModal]);
 
   // Media Session API for background playback & lock-screen controls
   useEffect(() => {
@@ -634,7 +653,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
                 transition: miniDragging ? 'none' : 'left 220ms ease, top 220ms ease',
               }
         }
-        onClick={() => { if (!isExpanded) return; if (locked) setLockVisible((v) => !v); else setControlsVisible((v) => !v); }}
+        onClick={() => { if (isExpanded) setControlsVisible((v) => !v); }}
         onPointerDown={handleMiniPointerDown}
         onPointerMove={handleMiniPointerMove}
         onPointerUp={handleMiniPointerEnd}
@@ -727,7 +746,10 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
               }}
               onEnded={handleEnded}
               onError={(e) => {
-                if (e.currentTarget.error) scheduleRecovery();
+                const code = e.currentTarget.error?.code;
+                if (!code) return;
+                if (code === 4) formatErrorRef.current = true; // formato: transcode
+                if (code !== 1) scheduleRecovery(true); // 1 = abortado pela troca de fonte
               }}
             >
               {video.subtitleUrl && subtitlesOn && (
@@ -823,8 +845,6 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
               currentTime={currentTime}
               duration={duration}
               visible={controlsVisible}
-              locked={locked}
-              lockVisible={lockVisible}
               hasNext={Boolean(related[0])}
               onTogglePlay={togglePlay}
               onSeekBy={seekBy}
@@ -832,11 +852,8 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
               onNext={() => related[0] && onSelectVideo(related[0])}
               onMinimize={onMinimize}
               onCast={handleCast}
-              onToggleLock={() => { setLocked((value) => !value); setLockVisible(true); setControlsVisible(true); }}
               onFullscreen={handleFullscreen}
-              onToggleControls={() => locked ? setLockVisible((value) => !value) : setControlsVisible((value) => !value)}
-              title={displayTitle}
-              subtitle={video.channelName}
+              onToggleControls={() => setControlsVisible((value) => !value)}
               extraRight={(
                 <span className="no-scrollbar flex max-w-[52vw] items-center overflow-x-auto">
                   {video.subtitleUrl && (

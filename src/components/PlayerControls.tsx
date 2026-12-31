@@ -1,5 +1,6 @@
 import React from 'react';
-import { Cast, ChevronDown, Lock, Maximize, Pause, Play, RotateCcw, RotateCw, SkipForward, Unlock } from 'lucide-react';
+import { Cast, ChevronDown, Maximize, Pause, Play, RotateCcw, RotateCw, SkipForward } from 'lucide-react';
+import { YuCineLogo } from './YuCineLogo';
 import { formatDuration } from '../lib/format';
 
 interface PlayerControlsProps {
@@ -7,8 +8,6 @@ interface PlayerControlsProps {
   currentTime: number;
   duration: number;
   visible: boolean;
-  locked: boolean;
-  lockVisible: boolean;
   hasNext?: boolean;
   onTogglePlay: () => void;
   onSeekBy: (seconds: number) => void;
@@ -16,12 +15,9 @@ interface PlayerControlsProps {
   onNext?: () => void;
   onMinimize: () => void;
   onCast: () => void;
-  onToggleLock: () => void;
   onFullscreen: () => void;
   onToggleControls?: () => void;
   extraRight?: React.ReactNode;
-  title?: string;
-  subtitle?: string;
 }
 
 const glass = 'flex items-center justify-center text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)] transition active:scale-95';
@@ -31,8 +27,6 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
   currentTime,
   duration,
   visible,
-  locked,
-  lockVisible,
   hasNext,
   onTogglePlay,
   onSeekBy,
@@ -40,28 +34,10 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
   onNext,
   onMinimize,
   onCast,
-  onToggleLock,
   onFullscreen,
   onToggleControls,
   extraRight,
-  title,
-  subtitle,
 }) => {
-  if (locked) {
-    return lockVisible ? (
-      <div className="absolute inset-0 z-30" onClick={(e) => { e.stopPropagation(); if (!(e.target as HTMLElement).closest('button,input')) onToggleControls?.(); }}>
-        <button
-          type="button"
-          aria-label="Desbloquear player"
-          onClick={onToggleLock}
-          className={`${glass} absolute left-1/2 top-3 h-10 w-10 -translate-x-1/2`}
-        >
-          <Lock className="h-4.5 w-4.5" />
-        </button>
-      </div>
-    ) : null;
-  }
-
   return (
     <div
       className={`absolute inset-0 z-30 flex flex-col justify-between transition-opacity duration-200 ${visible || !playing ? 'opacity-100' : 'pointer-events-none opacity-0'}`}
@@ -72,17 +48,8 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
         <button type="button" aria-label="Minimizar" onClick={onMinimize} className={`${glass} h-11 w-11`}>
           <ChevronDown className="h-5 w-5" />
         </button>
-        <button
-          type="button"
-          aria-label="Bloquear player"
-          onClick={onToggleLock}
-          className={`${glass} absolute left-1/2 top-3 h-10 w-10 -translate-x-1/2`}
-        >
-          <Unlock className="h-4.5 w-4.5" />
-        </button>
-        <div className="pointer-events-none absolute left-16 right-16 top-4 min-w-0 text-center">
-          {title && <p className="truncate text-[15px] font-bold text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)]">{title}</p>}
-          {subtitle && <p className="truncate text-[11.5px] font-medium text-white/75 drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)]">{subtitle}</p>}
+        <div className="pointer-events-none absolute left-1/2 top-3 -translate-x-1/2 drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)]">
+          <YuCineLogo size="sm" wordmarkTone="light" />
         </div>
         <button type="button" aria-label="Transmitir para TV" onClick={onCast} className={`${glass} h-11 w-11`}>
           <Cast className="h-5 w-5" />
