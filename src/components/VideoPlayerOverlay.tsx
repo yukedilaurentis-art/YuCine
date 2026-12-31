@@ -36,6 +36,7 @@ interface VideoPlayerOverlayProps {
   startAt?: number;
   isExpanded: boolean;
   onMinimize: () => void;
+  onExpand: () => void;
   onClose: () => void;
   onToggleFavorite: () => void;
   onToggleListVideo: (listId: string, video: VideoItem) => Promise<void>;
@@ -45,10 +46,25 @@ interface VideoPlayerOverlayProps {
   onSelectVideo: (video: VideoItem) => void;
   onProgress: (posSec: number, durSec: number) => void;
   onPlayStateChange: (playing: boolean, progressPct: number) => void;
-  toggleSignal?: number;
 }
 
 const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2];
+
+// Mini player quadradinho com o video passando (mesmo elemento <video>)
+const MINI_W = 176;
+const MINI_H = 110;
+const MINI_MARGIN = 12;
+const MINI_TOP_MIN = 52;
+const MINI_BOTTOM_CLEAR = 96; // respiro acima da barra de navegacao
+
+function clampMiniPos(x: number, y: number) {
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 390;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 844;
+  return {
+    x: Math.min(Math.max(MINI_MARGIN, x), Math.max(MINI_MARGIN, vw - MINI_W - MINI_MARGIN)),
+    y: Math.min(Math.max(MINI_TOP_MIN, y), Math.max(MINI_TOP_MIN, vh - MINI_H - MINI_BOTTOM_CLEAR)),
+  };
+}
 
 export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   video,
@@ -62,6 +78,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   startAt = 0,
   isExpanded,
   onMinimize,
+  onExpand,
   onClose,
   onToggleFavorite,
   onToggleListVideo,
@@ -71,7 +88,6 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   onSelectVideo,
   onProgress,
   onPlayStateChange,
-  toggleSignal,
 }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
   const playerBoxRef = useRef<HTMLDivElement>(null);
@@ -94,8 +110,65 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   const [loadingMedia, setLoadingMedia] = useState(true);
   const lastReportRef = useRef(0);
   const appliedStartRef = useRef(false);
-  const prevToggleSignalRef = useRef(toggleSignal);
   const scrubTimerRef = useRef<number | null>(null);
+  const [miniSide, setMiniSide] = useState<'left' | 'right'>(() => {
+    try { return localStorage.getItem('yucine-mini-side') === 'left' ? 'left' : 'right'; } catch { return 'right'; }
+  });
+  const [miniSavedY, setMiniSavedY] = useState<number | null>(() => {
+    try { const v = Number(localStorage.getItem('yucine-mini-y')); return Number.isFinite(v) && v > 0 ? v : null; } catch { return null; }
+  });
+  const [miniPos, setMiniPos] = useState<{ x: number; y: number } | null>(null);
+  const [miniDragging, setMiniDragging] = useState(false);
+  const miniDragRef = useRef<{ pointerId: number; startX: number; startY: number; origX: number; origY: number; moved: boolean } | null>(null);
+
+  const miniDefaultPos = () => {
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 390;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 844;
+    return clampMiniPos(
+      miniSide === 'left' ? MINI_MARGIN : vw - MINI_W - MINI_MARGIN,
+      miniSavedY ?? vh - MINI_H - MINI_BOTTOM_CLEAR,
+    );
+  };
+  const currentMiniPos = miniPos ? clampMiniPos(miniPos.x, miniPos.y) : miniDefaultPos();
+
+  const handleMiniPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (isExpanded) return;
+    if ((e.target as HTMLElement).closest('button')) return;
+    const pos = currentMiniPos;
+    miniDragRef.current = { pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, origX: pos.x, origY: pos.y, moved: false };
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+  };
+  const handleMiniPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = miniDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const dx = e.clientX - drag.startX;
+    const dy = e.clientY - drag.startY;
+    if (!drag.moved && Math.hypot(dx, dy) < 7) return;
+    drag.moved = true;
+    setMiniDragging(true);
+    setMiniPos(clampMiniPos(drag.origX + dx, drag.origY + dy));
+  };
+  const handleMiniPointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = miniDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    miniDragRef.current = null;
+    setMiniDragging(false);
+    if (!drag.moved) {
+      onExpand();
+      return;
+    }
+    const pos = clampMiniPos(drag.origX + (e.clientX - drag.startX), drag.origY + (e.clientY - drag.startY));
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 390;
+    const side: 'left' | 'right' = pos.x + MINI_W / 2 < vw / 2 ? 'left' : 'right';
+    const snapped = clampMiniPos(side === 'left' ? MINI_MARGIN : vw - MINI_W - MINI_MARGIN, pos.y);
+    setMiniSide(side);
+    setMiniSavedY(snapped.y);
+    setMiniPos(snapped);
+    try {
+      localStorage.setItem('yucine-mini-side', side);
+      localStorage.setItem('yucine-mini-y', String(Math.round(snapped.y)));
+    } catch { /* ignore */ }
+  };
 
   const rawBaseSrc = selectedQualityUrl || resolvedSrc;
   const isNativeTranscode = rawBaseSrc.includes('/api/telegram/transcode/');
@@ -151,21 +224,6 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
       videoRef.current.playbackRate = speed;
     }
   }, [speed, activeSrc]);
-
-  // Handle toggle play triggered from MiniPlayer
-  useEffect(() => {
-    if (toggleSignal !== prevToggleSignalRef.current) {
-      prevToggleSignalRef.current = toggleSignal;
-      const el = videoRef.current;
-      if (el) {
-        if (el.paused) {
-          void el.play().catch(() => undefined);
-        } else {
-          el.pause();
-        }
-      }
-    }
-  }, [toggleSignal]);
 
   // Auto-hide controls while playing
   useEffect(() => {
@@ -371,17 +429,46 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
 
   return (
     <div
-      className={`fixed inset-0 z-50 yc-bg-fixed flex flex-col overflow-hidden transition-transform duration-200 ${
-        isExpanded ? 'translate-y-0 opacity-100 pointer-events-auto' : 'translate-y-full opacity-0 pointer-events-none'
-      }`}
+      className={
+        isExpanded
+          ? 'fixed inset-0 z-50 yc-bg-fixed flex flex-col overflow-hidden'
+          : 'fixed inset-0 z-[70] pointer-events-none'
+      }
     >
-      {/* Top 16:9 Video Player */}
+      {/* Player: o mesmo elemento <video> vira o quadradinho ao minimizar,
+          sem remontar nem reiniciar a reproducao */}
       <div
         ref={playerBoxRef}
-        className="relative z-20 w-full shrink-0 bg-black pt-safe"
-        onClick={() => setControlsVisible((v) => !v)}
+        className={
+          isExpanded
+            ? 'relative z-20 w-full shrink-0 bg-black pt-safe'
+            : 'pointer-events-auto absolute select-none'
+        }
+        style={
+          isExpanded
+            ? undefined
+            : {
+                left: currentMiniPos.x,
+                top: currentMiniPos.y,
+                width: MINI_W,
+                height: MINI_H,
+                touchAction: 'none',
+                transition: miniDragging ? 'none' : 'left 220ms ease, top 220ms ease',
+              }
+        }
+        onClick={() => { if (isExpanded) setControlsVisible((v) => !v); }}
+        onPointerDown={handleMiniPointerDown}
+        onPointerMove={handleMiniPointerMove}
+        onPointerUp={handleMiniPointerEnd}
+        onPointerCancel={handleMiniPointerEnd}
       >
-        <div className="relative mx-auto aspect-video w-full max-w-5xl bg-black overflow-hidden">
+        <div
+          className={
+            isExpanded
+              ? 'relative mx-auto aspect-video w-full max-w-5xl bg-black overflow-hidden'
+              : 'relative h-full w-full overflow-hidden rounded-2xl border border-white/20 bg-black shadow-2xl shadow-black/60'
+          }
+        >
           {activeSrc && (
             <video
               key={activeSrc}
@@ -392,7 +479,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
               // @ts-expect-error autoPictureInPicture ainda nao esta nos tipos
               autoPictureInPicture
               preload="auto"
-              className="h-full w-full object-contain bg-black"
+              className={`h-full w-full bg-black ${isExpanded ? 'object-contain' : 'object-cover'}`}
               onLoadedMetadata={(e) => {
                 const el = e.currentTarget;
                 const metaDur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
@@ -472,7 +559,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
           )}
 
           {/* Error state with Retry + Alternative Channel Fallback */}
-          {mediaError && (
+          {isExpanded && mediaError && (
             <div
               onClick={(e) => e.stopPropagation()}
               className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-black/85 px-6 text-center"
@@ -508,7 +595,51 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
             </div>
           )}
 
+          {/* Mini player: quadradinho com o video passando, arrastar
+              para esquerda/direita e para cima/baixo, gruda no lado,
+              tocar volta para o player grande */}
+          {!isExpanded && (
+            <div className="absolute inset-0 z-20">
+              <div className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/75 to-transparent" />
+              {!playing && !loadingMedia && (
+                <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                  <span className="flex h-11 w-11 items-center justify-center rounded-full bg-black/55 text-white">
+                    <Play className="h-5 w-5 fill-current ml-0.5" />
+                  </span>
+                </div>
+              )}
+              <button
+                type="button"
+                aria-label="Fechar mini player"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => { e.stopPropagation(); onClose(); }}
+                className="absolute right-1.5 top-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-black/60 text-white active:scale-90 transition"
+              >
+                <X className="h-4 w-4" />
+              </button>
+              <div className="absolute inset-x-2 bottom-2 flex items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-label={playing ? 'Pausar' : 'Reproduzir'}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => { e.stopPropagation(); togglePlay(); }}
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white text-black shadow active:scale-90 transition"
+                >
+                  {playing ? <Pause className="h-4 w-4 fill-current" /> : <Play className="h-4 w-4 fill-current ml-0.5" />}
+                </button>
+                <p className="min-w-0 flex-1 truncate text-[11px] font-semibold leading-tight text-white">{video.title}</p>
+              </div>
+              <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[3px] bg-white/20">
+                <div
+                  className="h-full bg-gradient-to-r from-blue-400 to-violet-400 transition-[width] duration-200"
+                  style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
+                />
+              </div>
+            </div>
+          )}
+
           {/* Controls Overlay */}
+          {isExpanded && (
           <div
             className={`absolute inset-0 z-20 flex flex-col justify-between transition-opacity duration-200 ${
               controlsVisible || !playing ? 'opacity-100' : 'opacity-0 pointer-events-none'
@@ -642,9 +773,11 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
               </div>
             </div>
           </div>
+          )}
         </div>
       </div>
 
+      {isExpanded && (<>
       {/* Details & Related Episodes */}
       <div className="mx-auto w-full max-w-4xl flex-1 overflow-y-auto px-5 sm:px-7 py-5 pb-24 space-y-5">
         <div>
@@ -1020,6 +1153,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
           </div>
         </div>
       )}
+      </>)}
     </div>
   );
 };
