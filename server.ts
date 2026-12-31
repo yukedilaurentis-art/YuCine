@@ -266,7 +266,7 @@ async function bootstrap() {
   });
 
   app.post('/api/web-source/find', requireFirebaseAuth, async (req: AuthedRequest, res) => {
-    await handleWebSourceFind(req, res);
+    await handleWebSourceFind(req, res, issueMediaToken(req.user!.uid));
   });
 
   app.get('/api/trailer/dailymotion/:id', async (req, res) => {
