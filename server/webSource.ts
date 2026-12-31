@@ -1029,10 +1029,13 @@ function deepSeedUrls(rootUrl: string): string[] {
 
 interface DriveIndexState {
   entries: Map<string, DriveIndexEntry>;
+  items: Map<string, VideoItem>;
+  resolved: Set<string>;
   updatedAt: number;
   complete: boolean;
   pages: number;
   promise: Promise<void> | null;
+  materializePromise: Promise<void> | null;
 }
 const driveIndexCache = new Map<string, DriveIndexState>();
 
@@ -1043,7 +1046,7 @@ function driveIndexState(rawUrl: string): DriveIndexState {
   const key = driveIndexKey(rawUrl);
   let state = driveIndexCache.get(key);
   if (!state) {
-    state = { entries: new Map(), updatedAt: 0, complete: false, pages: 0, promise: null };
+    state = { entries: new Map(), items: new Map(), resolved: new Set(), updatedAt: 0, complete: false, pages: 0, promise: null, materializePromise: null };
     driveIndexCache.set(key, state);
   }
   return state;
@@ -1123,6 +1126,57 @@ async function driveIndexWait(rawUrl: string, waitMs: number): Promise<DriveInde
     await Promise.race([state.promise, new Promise((r) => setTimeout(r, waitMs))]);
   }
   return [...state.entries.values()];
+}
+
+export function startDriveMaterialize(rawUrl: string, mediaToken: string, force = false): Promise<void> {
+  const state = driveIndexState(rawUrl);
+  if (!mediaToken) return Promise.resolve();
+  if (state.materializePromise) return state.materializePromise;
+  if (force) state.resolved.clear();
+  const host = (() => { try { return new URL(rawUrl).hostname.toLowerCase().replace(/^www\./, ''); } catch { return rawUrl; } })();
+  const sourceId = `web_${hash16(`${host}\n${driveIndexKey(rawUrl)}`)}`;
+  const run = (async () => {
+    for (;;) {
+      const pending = [...state.entries.values()].filter((e) => !state.resolved.has(`${e.kind}:${e.id}`));
+      if (!pending.length) {
+        if (state.promise) { await state.promise.catch(() => undefined); continue; }
+        break;
+      }
+      for (let i = 0; i < pending.length; i += 16) {
+        const batch = pending.slice(i, i + 16);
+        const lists = await Promise.all(batch.map((entry) => driveItemsFromLinks({
+          links: [{ kind: entry.kind, id: entry.id }],
+          caption: entry.title || entry.context || '',
+          channelId: sourceId, channelName: host, mediaToken,
+          date: entry.foundAt || Date.now(), messageId: 0,
+          maxItems: Number.POSITIVE_INFINITY,
+        }).catch(() => [] as VideoItem[])));
+        batch.forEach((entry, j) => {
+          state.resolved.add(`${entry.kind}:${entry.id}`);
+          for (const item of lists[j]) {
+            // Titulo antes do link manda quando o arquivo/pasta vem generico.
+            const titled = entry.title && (!item.seriesTitle || item.seriesTitle === host)
+              ? { ...item, seriesTitle: entry.title, rawTitle: item.rawTitle || entry.title }
+              : item;
+            state.items.set(titled.videoKey, titled);
+          }
+        });
+        state.updatedAt = Date.now();
+      }
+    }
+  })().catch(() => undefined).finally(() => { state.materializePromise = null; });
+  state.materializePromise = run;
+  return run;
+}
+export function driveMaterializedSnapshot(rawUrl: string) {
+  const state = driveIndexState(rawUrl);
+  return {
+    items: [...state.items.values()],
+    hasVideos: state.items.size > 0,
+    materializedComplete: state.complete && !state.promise && !state.materializePromise
+      && [...state.entries.keys()].every((key) => state.resolved.has(key)),
+    indexing: Boolean(state.promise || state.materializePromise),
+  };
 }
 
 export async function scanWebSource(rawUrl: string, quick = false): Promise<WebSource> {
@@ -1859,7 +1913,7 @@ export async function handleWebSourceScan(req: Request, res: Response, uid: stri
   }
 }
 
-export async function handleWebSourceIndex(req: Request, res: Response): Promise<void> {
+export async function handleWebSourceIndex(req: Request, res: Response, mediaToken = ''): Promise<void> {
   const body = (req.body || {}) as { sources?: unknown; waitMs?: unknown; force?: unknown };
   const sources: Array<{ url: string; driveIndex: DriveIndexEntry[] }> = [];
   if (Array.isArray(body.sources)) for (const value of body.sources) {
@@ -1871,7 +1925,11 @@ export async function handleWebSourceIndex(req: Request, res: Response): Promise
     try { parsePublicUrl(source.url); } catch { return; }
     if (source.driveIndex.length) mergeDriveIndexEntries(source.url, source.driveIndex);
     void startDriveIndex(source.url, null, body.force === true);
+    void startDriveMaterialize(source.url, mediaToken, body.force === true);
     await driveIndexWait(source.url, waitMs);
+    const state = driveIndexState(source.url);
+    if (state.materializePromise) await Promise.race([state.materializePromise, new Promise((r) => setTimeout(r, waitMs))]);
+    void startDriveMaterialize(source.url, mediaToken);
   }));
-  res.json({ ok: true, driveIndexes: sources.map((source)=>({url:source.url,...driveIndexSnapshot(source.url),driveLinkCount:driveIndexSnapshot(source.url).entries.length,indexing:Boolean(driveIndexState(source.url).promise)})) });
+  res.json({ ok: true, driveIndexes: sources.map((source)=>({url:source.url,...driveIndexSnapshot(source.url),...driveMaterializedSnapshot(source.url),driveLinkCount:driveIndexSnapshot(source.url).entries.length})) });
 }
