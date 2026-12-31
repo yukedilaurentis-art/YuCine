@@ -70,10 +70,22 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
     };
   }, [selectedChannel]);
 
+  // Nome/capa automaticos chegando: reagrupa para trocar na hora.
+  const [autoArtNonce, setAutoArtNonce] = useState(0);
+  useEffect(() => {
+    let timer = 0;
+    const onArt = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setAutoArtNonce((n) => n + 1), 700);
+    };
+    window.addEventListener('yucine-nome-auto', onArt);
+    return () => { window.clearTimeout(timer); window.removeEventListener('yucine-nome-auto', onArt); };
+  }, []);
+
   // Serie do canal vira um card so, com os episodios dentro.
   const groupedVideos = useMemo(
     () => groupDuplicateVideos(videos),
-    [videos, seriesOverrides]
+    [videos, seriesOverrides, autoArtNonce]
   );
 
   // Canal de serie com muita temporada: a primeira pagina pode comecar na
