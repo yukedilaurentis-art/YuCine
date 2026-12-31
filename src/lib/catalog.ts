@@ -1358,6 +1358,15 @@ async function fetchDefaultTrailer(item: VideoItem): Promise<string | undefined>
   return best?.url;
 }
 
+async function translatePt(text: string): Promise<string> {
+  const clean = text.trim();
+  if (!clean || /[ãõçáéíóúâêô]/i.test(clean)) return clean;
+  try {
+    const data = await fetchJson(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(clean.slice(0, 450))}&langpair=en|pt-BR`, 6000) as { responseData?: { translatedText?: string } } | null;
+    return data?.responseData?.translatedText || clean;
+  } catch { return clean; }
+}
+
 // Trailer e sinopse do item do catálogo: iTunes traz trailer; sem
 // sinopse ou capa, a Wikipedia completa. Só entra candidato do mesmo
 // título (e ano compatível): capa de outra obra nunca é colada aqui.
@@ -1381,12 +1390,14 @@ export async function enrichCatalogItem(item: VideoItem): Promise<VideoItem> {
     && (!item.year || !candidate.year || candidate.year === item.year);
   const match = found.find(strictMatch);
   const wiki = [...wikiPt, ...wikiEn].find(strictMatch);
-  const wikiPtMatch = wikiPt.find(strictMatch);
+  const wikiPtMatch = wikiPt.find(strictMatch) || wikiPt.find((c) => c.catalogKind === kind && (!item.year || !c.year || Math.abs(Number(c.year)-Number(item.year)) <= 1));
+  const ptTitle = wikiPtMatch?.title || match?.title || await translatePt(item.title);
+  const ptOverview = wikiPtMatch?.overview || match?.overview || await translatePt(wiki?.overview || item.overview || '');
   return {
     ...item,
-    title: wikiPtMatch?.title || match?.title || item.title,
+    title: ptTitle,
     trailerUrl: usableTrailer || match?.trailerUrl || defaultTrailer,
-    overview: wikiPtMatch?.overview || match?.overview || wiki?.overview || item.overview,
+    overview: ptOverview,
     genre: item.genre || match?.genre,
     duration: item.duration || match?.duration || 0,
     year: item.year || match?.year || wiki?.year || '',
