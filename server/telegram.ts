@@ -429,9 +429,8 @@ function extractVideoMeta(
   const duration = videoAttr?.duration ? Math.round(videoAttr.duration) : 0;
   const sizeBytes = doc.size ? Number(doc.size.toString()) : 0;
   const safeKey = `tg_${channelId.replace(/[^a-zA-Z0-9_-]/g, '')}_${msg.id}`;
-  const hasThumbs = Array.isArray(doc.thumbs) && doc.thumbs.length > 0;
   const encodedToken = encodeURIComponent(mediaToken);
-  const posterMsgId = pairedPosterMsgId || (hasThumbs ? msg.id : 0);
+  const posterMsgId = pairedPosterMsgId || msg.id; // sempre tenta a miniatura do proprio video
 
   const needsRemuxContainer =
     /\.(mkv|avi|flv|wmv|ts|mpg|mpeg)$/i.test(fileName) ||
@@ -549,11 +548,25 @@ export async function getVideoPosterBuffer(uid: string, channelId: string, messa
       buf = await entry.client.downloadMedia(msg, {});
     } else if (msg.media instanceof Api.MessageMediaDocument && msg.media.document instanceof Api.Document) {
       const thumbs = msg.media.document.thumbs || [];
-      // Pick the highest-resolution non-stripped photo size when available
-      const validThumbs = thumbs.filter((t) => !(t instanceof Api.PhotoStrippedSize) && !(t instanceof Api.PhotoSizeEmpty));
-      const targetThumb = validThumbs.length > 0 ? validThumbs[validThumbs.length - 1] : thumbs[thumbs.length - 1];
-      if (targetThumb) {
-        buf = await entry.client.downloadMedia(msg, { thumb: targetThumb });
+      // Tenta da maior miniatura do video para a menor ate vir imagem de verdade.
+      const ordered = [...thumbs]
+        .filter((t) => !(t instanceof Api.PhotoSizeEmpty))
+        .sort((a, b) => {
+          const area = (x: Api.TypePhotoSize) => ('w' in x && 'h' in x ? Number(x.w || 0) * Number(x.h || 0) : 0);
+          return area(b) - area(a);
+        });
+      for (const thumb of ordered) {
+        try {
+          const candidate = await entry.client.downloadMedia(msg, { thumb });
+          if (candidate && typeof candidate !== 'string' && candidate.length > 1200) { buf = candidate; break; }
+          if (candidate && typeof candidate !== 'string' && candidate.length > 0 && !buf) buf = candidate;
+        } catch { /* tenta a proxima */ }
+      }
+      if (!buf) {
+        try {
+          const candidate = await entry.client.downloadMedia(msg, { thumb: 0 });
+          if (candidate && typeof candidate !== 'string' && candidate.length > 0) buf = candidate;
+        } catch { /* sem miniatura: frontend usa capa da internet/gradiente */ }
       }
     }
 
