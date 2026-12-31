@@ -123,7 +123,7 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
       return;
     }
     // Uma unica nova tentativa, so se o token renovado for diferente.
-    if (src?.startsWith('/api/telegram/') && !retriedRef.current) {
+    if ((src?.startsWith('/api/telegram/') || src?.startsWith('/api/drive/')) && !retriedRef.current) {
       retriedRef.current = true;
       void refreshMediaToken(true).then((token) => {
         const next = token ? withFreshMediaToken(src, token) : '';

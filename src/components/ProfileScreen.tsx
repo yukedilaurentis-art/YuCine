@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   BadgeCheck,
   BookOpen,
@@ -9,6 +9,7 @@ import {
   ExternalLink,
   GraduationCap,
   Heart,
+  ImagePlus,
   ListVideo,
   Loader2,
   Lock,
@@ -24,7 +25,6 @@ import {
   UtensilsCrossed,
   Wallet,
 } from 'lucide-react';
-import appIconImg from '../assets/images/yucine_app_icon_1798662221626.jpg';
 import loginBg from '../assets/images/yucine_login_bg_1798662221304.jpg';
 import type {
   ThemeMode,
@@ -50,6 +50,7 @@ export type ProfileSubpage =
 interface ProfileScreenProps {
   userName: string;
   userEmail?: string;
+  username?: string;
   userPhoto?: string;
   isGuest: boolean;
   hasPasswordProvider: boolean;
@@ -119,15 +120,10 @@ const YUAPPS_CATALOG = [
   },
 ];
 
-const AVATAR_PRESETS = [
-  { label: 'Padrão', url: '' },
-  { label: 'Gato Cinema', url: loginBg },
-  { label: 'YuCine', url: appIconImg },
-];
-
 export const ProfileScreen: React.FC<ProfileScreenProps> = ({
   userName,
   userEmail,
+  username,
   userPhoto,
   isGuest,
   hasPasswordProvider,
@@ -155,6 +151,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
   const [editName, setEditName] = useState(userName);
   const [editPhoto, setEditPhoto] = useState(userPhoto || '');
   const [editBusy, setEditBusy] = useState(false);
+  const photoInputRef = useRef<HTMLInputElement>(null);
   const [editMsg, setEditMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Password form
@@ -176,9 +173,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
   const isLight = theme === 'light';
   const ratingEntries = Object.values(ratings);
   const continueEntries = history.filter((h) => !h.completed && h.positionSec > 5);
-  const handleHandle = userEmail
-    ? `@${userEmail.split('@')[0].toLowerCase().replace(/[^a-z0-9._-]/g, '')}`
-    : '@convidado';
+  const handleHandle = username ? `@${username}` : '@convidado';
 
   const handleShare = async () => {
     const shareUrl = window.location.origin;
@@ -199,6 +194,44 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
     setEditMsg(null);
     setPwdMsg(null);
     setSubpage(next);
+  };
+
+  const handleGalleryPhoto = async (file?: File) => {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setEditMsg({ ok: false, text: 'Escolha uma imagem da galeria.' });
+      return;
+    }
+    setEditBusy(true);
+    setEditMsg(null);
+    try {
+      const bitmap = await createImageBitmap(file);
+      const side = Math.min(bitmap.width, bitmap.height);
+      const sx = Math.floor((bitmap.width - side) / 2);
+      const sy = Math.floor((bitmap.height - side) / 2);
+      let dataUrl = '';
+      for (const size of [512, 384, 320, 256]) {
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('canvas');
+        ctx.drawImage(bitmap, sx, sy, side, side, 0, 0, size, size);
+        for (const quality of [0.86, 0.76, 0.66, 0.56]) {
+          dataUrl = canvas.toDataURL('image/jpeg', quality);
+          if (dataUrl.length <= 190000) break;
+        }
+        if (dataUrl.length <= 190000) break;
+      }
+      bitmap.close();
+      if (!dataUrl || dataUrl.length > 240000) throw new Error('large');
+      setEditPhoto(dataUrl);
+    } catch {
+      setEditMsg({ ok: false, text: 'Não foi possível usar essa foto. Tente outra imagem.' });
+    } finally {
+      setEditBusy(false);
+      if (photoInputRef.current) photoInputRef.current.value = '';
+    }
   };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
@@ -539,21 +572,33 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
                   )}
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  {AVATAR_PRESETS.map((preset) => {
-                    const selected = editPhoto === preset.url;
-                    return (
-                      <button
-                        key={preset.label}
-                        type="button"
-                        onClick={() => setEditPhoto(preset.url)}
-                        className={`h-9 rounded-full px-3.5 text-[12.5px] font-medium transition ${
-                          selected ? 'bg-violet-600 text-white' : 'yc-surface text-[var(--yc-text)]'
-                        }`}
-                      >
-                        {preset.label}
-                      </button>
-                    );
-                  })}
+                  <input
+                    ref={photoInputRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => void handleGalleryPhoto(e.target.files?.[0])}
+                  />
+                  <button
+                    type="button"
+                    disabled={editBusy}
+                    onClick={() => photoInputRef.current?.click()}
+                    className="flex h-10 items-center gap-2 rounded-full bg-gradient-to-r from-blue-600 to-violet-600 px-4 text-[13px] font-semibold text-white disabled:opacity-60"
+                  >
+                    <ImagePlus className="h-4 w-4" />
+                    Galeria
+                  </button>
+                  {editPhoto && (
+                    <button
+                      type="button"
+                      disabled={editBusy}
+                      onClick={() => setEditPhoto('')}
+                      className="flex h-10 items-center gap-2 rounded-full yc-surface px-4 text-[13px] font-medium text-rose-400 disabled:opacity-60"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                      Remover foto
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -567,18 +612,6 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
                   onChange={(e) => setEditName(e.target.value)}
                   placeholder="Seu nome"
                   className="h-12 w-full rounded-2xl yc-surface px-4 text-[15px] text-[var(--yc-text)] focus:outline-none focus:border-violet-500"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="block text-[13px] font-medium yc-muted">Link da foto (opcional)</label>
-                <input
-                  type="url"
-                  maxLength={500}
-                  value={editPhoto}
-                  onChange={(e) => setEditPhoto(e.target.value)}
-                  placeholder="https://..."
-                  className="h-12 w-full rounded-2xl yc-surface px-4 text-[14px] text-[var(--yc-text)] placeholder:text-[var(--yc-text-muted)] focus:outline-none focus:border-violet-500"
                 />
               </div>
 
@@ -658,7 +691,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
   }
 
   // Perfil Root View matching Reference Image 1 (image_fedba44c.webp)
-  const avatarSrc = userPhoto || loginBg;
+  const avatarSrc = userPhoto || '';
 
   const menuRows: Array<{
     id: string;
@@ -716,12 +749,11 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
         {/* Profile Avatar + Identity + Edit Profile Button */}
         <div className="flex items-end gap-3.5">
           <div className="flex h-[84px] w-[84px] shrink-0 items-center justify-center overflow-hidden rounded-full border-2 border-white/30 bg-black/50 shadow-2xl">
-            <img
-              src={avatarSrc}
-              alt={userName}
-              referrerPolicy="no-referrer"
-              className="h-full w-full object-cover"
-            />
+            {avatarSrc ? (
+              <img src={avatarSrc} alt={userName} referrerPolicy="no-referrer" className="h-full w-full object-cover" />
+            ) : (
+              <span className="text-3xl font-bold text-white">{(userName || 'Y').slice(0, 1).toUpperCase()}</span>
+            )}
           </div>
 
           <div className="min-w-0 flex-1 pb-1">

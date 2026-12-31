@@ -3,7 +3,8 @@ import { Eye, EyeOff, Mail, User as UserIcon, X } from 'lucide-react';
 import loginBg from '../assets/images/yucine_login_bg_1798662221304.jpg';
 import {
   loginAsGuest,
-  loginWithEmail,
+  loginWithIdentifier,
+  resolveUsernameEmail,
   loginWithGoogle,
   registerWithEmail,
   resetPassword,
@@ -69,13 +70,15 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onSuccess, onGuestFall
     setNotice('');
     try {
       if (mode === 'login') {
-        await loginWithEmail(email, password);
+        await loginWithIdentifier(email, password);
         onSuccess?.();
       } else if (mode === 'register') {
         await registerWithEmail(name, email, password);
         onSuccess?.();
       } else {
-        await resetPassword(email);
+        const resetEmail = email.includes('@') && !email.trim().startsWith('@') ? email : await resolveUsernameEmail(email);
+        if (!resetEmail) throw Object.assign(new Error('not-found'), { code: 'auth/invalid-credential' });
+        await resetPassword(resetEmail);
         setNotice('Link de recuperação enviado para seu e-mail.');
       }
     } catch (err: unknown) {
@@ -166,7 +169,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onSuccess, onGuestFall
               className="yc-login-btn-glass flex h-[54px] w-full items-center justify-center gap-3 rounded-full text-[15px] font-semibold text-white transition hover:bg-white/15 disabled:opacity-60 whitespace-nowrap"
             >
               <Mail className="h-[19px] w-[19px] text-white/90" />
-              <span>Continuar com e-mail</span>
+              <span>Continuar com e-mail ou usuário</span>
             </button>
 
             <button
@@ -249,12 +252,15 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onSuccess, onGuestFall
               )}
 
               <input
-                type="email"
+                type={mode === 'register' ? 'email' : 'text'}
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="E-mail"
-                autoComplete="email"
+                placeholder={mode === 'register' ? 'E-mail' : 'E-mail ou nome de usuário'}
+                autoComplete={mode === 'register' ? 'email' : 'username'}
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
                 className="h-12 w-full rounded-2xl bg-white/8 px-4 text-[15px] text-white placeholder:text-white/45 border border-white/12 focus:outline-none focus:border-violet-400"
               />
 

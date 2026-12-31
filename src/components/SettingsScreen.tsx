@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Check,
   ChevronLeft,
@@ -68,7 +68,9 @@ interface SettingsScreenProps {
   onDisconnectTelegram: () => Promise<void>;
   hasPasswordProvider?: boolean;
   onUpdatePassword?: (newPassword: string, currentPassword?: string) => Promise<{ ok: boolean; error?: string }>;
-  onUpdateName?: (name: string) => Promise<{ ok: boolean; error?: string }>;
+  username?: string;
+  onCheckUsername?: (username: string) => Promise<{ available: boolean; error?: string }>;
+  onUpdateUsername?: (username: string) => Promise<{ ok: boolean; username?: string; error?: string }>;
 }
 
 const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2];
@@ -95,7 +97,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onDisconnectTelegram,
   hasPasswordProvider = false,
   onUpdatePassword,
-  onUpdateName,
+  username = '',
+  onCheckUsername,
+  onUpdateUsername,
 }) => {
   const [page, setPage] = useState<SettingsPage>(initialPage);
   const [openedTgFromAccount, setOpenedTgFromAccount] = useState(false);
@@ -116,18 +120,34 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [pwdBusy, setPwdBusy] = useState(false);
   const [pwdMsg, setPwdMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [pwdOpen, setPwdOpen] = useState(false);
-  const [nameOpen, setNameOpen] = useState(false);
-  const [editName, setEditName] = useState(userName);
-  const [nameBusy, setNameBusy] = useState(false);
-  const [nameMsg, setNameMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const handleSaveName = async (e: React.FormEvent) => {
+  const [usernameOpen, setUsernameOpen] = useState(false);
+  const [editUsername, setEditUsername] = useState(username);
+  const [usernameBusy, setUsernameBusy] = useState(false);
+  const [usernameMsg, setUsernameMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [usernameAvailable, setUsernameAvailable] = useState<boolean | null>(null);
+  useEffect(() => { if (!usernameOpen) setEditUsername(username); }, [username, usernameOpen]);
+  useEffect(() => {
+    if (!usernameOpen || !onCheckUsername) return;
+    const value = editUsername.trim().replace(/^@+/, '').toLowerCase();
+    if (!value || value === username) { setUsernameAvailable(value === username ? true : null); return; }
+    setUsernameAvailable(null);
+    const timer = window.setTimeout(() => {
+      void onCheckUsername(value).then((res) => {
+        setUsernameAvailable(res.available);
+        if (!res.available && res.error) setUsernameMsg({ ok: false, text: res.error });
+        else setUsernameMsg(null);
+      });
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [editUsername, username, usernameOpen, onCheckUsername]);
+  const handleSaveUsername = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!onUpdateName || !editName.trim()) return;
-    setNameBusy(true); setNameMsg(null);
-    const res = await onUpdateName(editName.trim());
-    setNameBusy(false);
-    if (res.ok) { setNameMsg({ ok: true, text: 'Nome salvo.' }); setNameOpen(false); }
-    else setNameMsg({ ok: false, text: res.error || 'Não foi possível salvar o nome.' });
+    if (!onUpdateUsername || !editUsername.trim()) return;
+    setUsernameBusy(true); setUsernameMsg(null);
+    const res = await onUpdateUsername(editUsername.trim());
+    setUsernameBusy(false);
+    if (res.ok) { setUsernameMsg({ ok: true, text: 'Nome de usuário salvo.' }); setUsernameOpen(false); }
+    else setUsernameMsg({ ok: false, text: res.error || 'Não foi possível salvar o nome de usuário.' });
   };
 
   const handleSavePassword = async (e: React.FormEvent) => {
@@ -335,28 +355,37 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             </div>
 
             <div className="overflow-hidden rounded-[26px] yc-glass-panel yc-divide-y">
-              {!isGuest && onUpdateName && !nameOpen ? (
-                <button type="button" onClick={() => { setEditName(userName); setNameOpen(true); }} className="flex w-full items-center justify-between px-4 py-4 text-left hover:bg-white/[0.04] transition">
+              <div className="flex items-center justify-between px-4 py-4">
+                <span className="text-[14px] yc-muted">Nome</span>
+                <span className="text-[14.5px] font-medium text-[var(--yc-text)]">{userName}</span>
+              </div>
+              {!isGuest && onUpdateUsername && !usernameOpen ? (
+                <button type="button" onClick={() => { setEditUsername(username); setUsernameMsg(null); setUsernameOpen(true); }} className="flex w-full items-center justify-between px-4 py-4 text-left hover:bg-white/[0.04] transition">
                   <span className="text-[14px] yc-muted">Nome de usuário</span>
-                  <span className="flex items-center gap-1.5 text-[14.5px] font-medium text-[var(--yc-text)]">{userName}<ChevronRight className="h-4 w-4 yc-muted" /></span>
+                  <span className="flex items-center gap-1.5 text-[14.5px] font-medium text-[var(--yc-text)]">{username ? `@${username}` : 'Definir'}<ChevronRight className="h-4 w-4 yc-muted" /></span>
                 </button>
-              ) : (
+              ) : !isGuest && (
                 <div className="flex items-center justify-between px-4 py-4">
-                  <span className="text-[14px] yc-muted">Nome</span>
-                  <span className="text-[14.5px] font-medium text-[var(--yc-text)]">{userName}</span>
+                  <span className="text-[14px] yc-muted">Nome de usuário</span>
+                  <span className="text-[14.5px] font-medium text-[var(--yc-text)]">{username ? `@${username}` : 'Não definido'}</span>
                 </div>
               )}
-              {nameOpen && (
-                <form onSubmit={handleSaveName} className="px-4 py-4 space-y-3">
-                  <input value={editName} onChange={(e) => setEditName(e.target.value)} maxLength={80} autoFocus placeholder="Seu nome de usuário" className="h-12 w-full rounded-2xl yc-surface px-4 text-[15px] text-[var(--yc-text)] focus:outline-none focus:border-violet-500" />
-                  {nameMsg && <p className={`text-[13.5px] ${nameMsg.ok ? 'text-emerald-400' : 'text-rose-400'}`}>{nameMsg.text}</p>}
+              {usernameOpen && (
+                <form onSubmit={handleSaveUsername} className="px-4 py-4 space-y-3">
+                  <div className="relative">
+                    <span className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-[15px] yc-muted">@</span>
+                    <input value={editUsername} onChange={(e) => setEditUsername(e.target.value.replace(/^@+/, '').toLowerCase())} maxLength={24} autoFocus autoCapitalize="none" autoCorrect="off" spellCheck={false} placeholder="nome.de.usuario" className="h-12 w-full rounded-2xl yc-surface pl-9 pr-11 text-[15px] text-[var(--yc-text)] focus:outline-none focus:border-violet-500" />
+                    {usernameAvailable === true && editUsername.trim() && <Check className="absolute right-4 top-1/2 h-4.5 w-4.5 -translate-y-1/2 text-emerald-400" />}
+                    {usernameAvailable === false && <X className="absolute right-4 top-1/2 h-4.5 w-4.5 -translate-y-1/2 text-rose-400" />}
+                  </div>
+                  {usernameMsg && <p className={`text-[13.5px] ${usernameMsg.ok ? 'text-emerald-400' : 'text-rose-400'}`}>{usernameMsg.text}</p>}
                   <div className="flex gap-2">
-                    <button type="button" onClick={() => setNameOpen(false)} className="flex h-11 flex-1 items-center justify-center rounded-full yc-surface text-[14px] font-medium text-[var(--yc-text)]">Cancelar</button>
-                    <button type="submit" disabled={nameBusy || !editName.trim()} className="flex h-11 flex-1 items-center justify-center gap-2 rounded-full bg-gradient-to-r from-blue-600 to-violet-600 text-[14px] font-semibold text-white disabled:opacity-60">{nameBusy && <Loader2 className="h-4 w-4 animate-spin" />}Salvar nome</button>
+                    <button type="button" onClick={() => setUsernameOpen(false)} className="flex h-11 flex-1 items-center justify-center rounded-full yc-surface text-[14px] font-medium text-[var(--yc-text)]">Cancelar</button>
+                    <button type="submit" disabled={usernameBusy || !editUsername.trim() || usernameAvailable === false} className="flex h-11 flex-1 items-center justify-center gap-2 rounded-full bg-gradient-to-r from-blue-600 to-violet-600 text-[14px] font-semibold text-white disabled:opacity-60">{usernameBusy && <Loader2 className="h-4 w-4 animate-spin" />}Salvar</button>
                   </div>
                 </form>
               )}
-              {nameMsg?.ok && !nameOpen && <p className="px-4 pb-3 text-[13.5px] text-emerald-400">{nameMsg.text}</p>}
+              {usernameMsg?.ok && !usernameOpen && <p className="px-4 pb-3 text-[13.5px] text-emerald-400">{usernameMsg.text}</p>}
               {userEmail && (
                 <div className="flex items-center justify-between px-4 py-4">
                   <span className="text-[14px] yc-muted">E-mail</span>
