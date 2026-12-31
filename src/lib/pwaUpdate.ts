@@ -31,9 +31,12 @@ export function startPwaAutoUpdate() {
   started = true;
   let registration: ServiceWorkerRegistration | null = null;
   let checking = false;
+  let lastCheckAt = 0;
 
-  const checkLatest = async () => {
+  const checkLatest = async (force = false) => {
     if (checking || document.visibilityState !== 'visible') return;
+    if (!force && Date.now() - lastCheckAt < 5 * 60_000) return;
+    lastCheckAt = Date.now();
     checking = true;
     try {
       await registration?.update().catch(() => undefined);
@@ -57,7 +60,7 @@ export function startPwaAutoUpdate() {
   };
 
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    void checkLatest();
+    void checkLatest(true);
   });
 
   void navigator.serviceWorker
@@ -73,5 +76,5 @@ export function startPwaAutoUpdate() {
   window.addEventListener('focus', onVisible);
   window.addEventListener('pageshow', onVisible);
   window.addEventListener('online', onVisible);
-  window.setInterval(() => void checkLatest(), 60_000);
+  window.setInterval(() => void checkLatest(), 5 * 60_000);
 }

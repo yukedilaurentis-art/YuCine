@@ -23,8 +23,19 @@ export function isPlaybackActive(): boolean {
   return activeCount > 0;
 }
 
-export async function waitForPlaybackIdle(): Promise<void> {
-  while (activeCount > 0) {
-    await new Promise<void>((resolve) => waiters.add(resolve));
+export async function waitForPlaybackIdle(maxWaitMs = 15_000): Promise<void> {
+  // Prioridade no começo da reprodução, sem travar a fonte para sempre:
+  // mini player aberto não pode impedir atualização/materialização.
+  const deadline = Date.now() + Math.max(0, maxWaitMs);
+  while (activeCount > 0 && Date.now() < deadline) {
+    await new Promise<void>((resolve) => {
+      const wake = () => {
+        window.clearTimeout(timer);
+        waiters.delete(wake);
+        resolve();
+      };
+      const timer = window.setTimeout(wake, Math.max(0, deadline - Date.now()));
+      waiters.add(wake);
+    });
   }
 }

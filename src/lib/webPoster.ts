@@ -18,6 +18,25 @@ export interface WebArt {
 
 const EMPTY_ART: WebArt = { poster: '', name: '', year: '' };
 const webArtCache = new Map<string, Promise<WebArt>>();
+const webArtMemory = new Map<string, WebArt>();
+// Fila curta: capa nunca disputa com toque, navegação ou player.
+// Antes cada card disparava 2-5 pesquisas ao mesmo tempo.
+let posterActive = 0;
+const posterQueue: Array<{ priority: number; run: () => void }> = [];
+function schedulePoster<T>(priority: number, task: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const run = () => {
+      posterActive += 1;
+      task().then(resolve, reject).finally(() => {
+        posterActive = Math.max(0, posterActive - 1);
+        posterQueue.sort((a, b) => b.priority - a.priority);
+        while (posterActive < 3 && posterQueue.length) posterQueue.shift()!.run();
+      });
+    };
+    if (posterActive < 3) run();
+    else posterQueue.push({ priority, run });
+  });
+}
 const FAIL_COOLDOWN_MS = 10 * 1000;
 // Avisa a tela quando um nome novo chega, para o card trocar na hora.
 export const WEB_ART_EVENT = 'yucine-nome-auto';
@@ -93,6 +112,8 @@ function cacheKeyFor(cleanTitle: string, year?: string, kind: PosterKind = 'movi
 }
 
 function readCachedArt(cleanTitle: string, year?: string, kind: PosterKind = 'movie'): WebArt | null {
+  const memory = webArtMemory.get(cacheKeyFor(cleanTitle, year, kind));
+  if (memory) return memory;
   try {
     // v9: capas antigas podiam ser de outra obra (primeira que chegava).
     // Não reaproveita cache anterior; só capa estrita entra aqui.
@@ -100,7 +121,9 @@ function readCachedArt(cleanTitle: string, year?: string, kind: PosterKind = 'mo
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<WebArt>;
       if (parsed && (parsed.poster || parsed.name)) {
-        return { poster: parsed.poster || '', name: parsed.name || '', year: parsed.year || '' };
+        const art = { poster: parsed.poster || '', name: parsed.name || '', year: parsed.year || '' };
+        webArtMemory.set(cacheKeyFor(cleanTitle, year, kind), art);
+        return art;
       }
     }
   } catch { /* sem cache */ }
@@ -271,11 +294,13 @@ async function searchWikipedia(term: string, searchedTitle: string, year: string
     });
 }
 
-export function fetchWebArt(cleanTitle: string, year?: string, kind: PosterKind = 'movie'): Promise<WebArt> {
+export function fetchWebArt(cleanTitle: string, year?: string, kind: PosterKind = 'movie', priority = 0): Promise<WebArt> {
   const cacheKey = cacheKeyFor(cleanTitle, year, kind);
   const existing = webArtCache.get(cacheKey);
   if (existing) return existing;
-  const promise = (async (): Promise<WebArt> => {
+  const cachedNow = readCachedArt(cleanTitle, year, kind);
+  if (cachedNow) return Promise.resolve(cachedNow);
+  const promise = schedulePoster(priority, async (): Promise<WebArt> => {
     const cached = readCachedArt(cleanTitle, year, kind);
     if (cached) return cached;
     const searchedYear = year || '';
@@ -298,13 +323,14 @@ export function fetchWebArt(cleanTitle: string, year?: string, kind: PosterKind 
       if (wikiArt.poster) art = wikiArt;
     }
     if (art.poster) {
+      webArtMemory.set(cacheKey, art);
       try { localStorage.setItem(cacheKey, JSON.stringify(art)); } catch { /* ignore */ }
       if (art.name) {
         try { window.dispatchEvent(new CustomEvent(WEB_ART_EVENT)); } catch { /* ignore */ }
       }
     }
     return art;
-  })();
+  });
   webArtCache.set(cacheKey, promise);
   void promise.then((art) => {
     if (!art.poster) setTimeout(() => webArtCache.delete(cacheKey), FAIL_COOLDOWN_MS);
@@ -312,8 +338,8 @@ export function fetchWebArt(cleanTitle: string, year?: string, kind: PosterKind 
   return promise;
 }
 
-export function fetchWebPoster(cleanTitle: string, year?: string, series = false): Promise<string> {
-  return fetchWebArt(cleanTitle, year, series ? 'series' : 'movie').then((art) => art.poster);
+export function fetchWebPoster(cleanTitle: string, year?: string, series = false, priority = 0): Promise<string> {
+  return fetchWebArt(cleanTitle, year, series ? 'series' : 'movie', priority).then((art) => art.poster);
 }
 
 // Link da capa ja achado antes (sincrono, para o card nascer com ela).

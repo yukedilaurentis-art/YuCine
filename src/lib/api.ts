@@ -525,7 +525,7 @@ export async function importPdfSource(
         source,
         stats: {
           pdfLinkCount: Number(d.pdfLinkCount || source.pdfLinkCount || 0),
-          mediaLinkCount: Number(d.mediaLinkCount || source.linkCount || 0),
+          mediaLinkCount: Number(source.driveLinkCount ?? source.driveIndex?.length ?? 0),
           videoCount: Number(d.videoCount || source.items.length || 0),
           indexing: Boolean(d.indexing),
         },

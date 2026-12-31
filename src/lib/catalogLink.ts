@@ -13,7 +13,8 @@
 import { cleanSeriesName, parseCleanMediaTitle, parseEpisodeMetadata } from '../../shared/titleParser';
 import type { MediaKind, SeriesOverride, VideoItem } from '../../shared/types';
 import { cleanPtOverview, officialPtTitle, titleAliases } from '../../shared/ptTitles';
-import { asSingleLongMovie, getAllSeriesOverrides, isSingleLongMovie, normalizeMediaKey, parseManualEpisodeTitle, seriesBaseTitle } from './dedupe';
+import { asSingleLongMovie, getAllSeriesOverrides, isDisplayableSourceItem, isSingleLongMovie, normalizeMediaKey, parseManualEpisodeTitle, seriesBaseTitle } from './dedupe';
+import { isCodeJunkTitle, isWorkTitle } from '../../shared/workFilter';
 import { cleanWorkTitle } from '../../shared/titleParser';
 
 export function mediaKindOf(item: VideoItem): MediaKind {
@@ -26,10 +27,22 @@ export function mediaKindOf(item: VideoItem): MediaKind {
 }
 
 function baseTitleOf(item: VideoItem): string {
-  if (item.source === 'catalog') return item.posterSearchTitle || item.title || '';
-  return item.seriesTitle && item.seriesTitle !== item.channelName
-    ? item.seriesTitle
-    : item.title || item.seriesTitle || '';
+  const candidates = item.source === 'catalog'
+    ? [item.posterSearchTitle, item.title, item.rawTitle]
+    : [
+        item.seriesTitle && item.seriesTitle !== item.channelName ? item.seriesTitle : '',
+        item.title, item.folderName, item.rawTitle, item.posterSearchTitle,
+        (item.description || '').split('\n')[0] || '', item.seriesTitle,
+      ];
+  return candidates.find((candidate) => candidate && !isCodeJunkTitle(candidate)
+    && (item.titleIsCustom || item.source === 'catalog' || isWorkTitle(cleanWorkTitle(candidate)))) || '';
+}
+
+function hasSpecificSourceIdentity(item: VideoItem, overrides: SeriesOverride[]): boolean {
+  if (isDisplayableSourceItem(item)) return true;
+  if (item.duration && item.duration < 120) return false;
+  return overridesFor(item, overrides).some((override) =>
+    Boolean(override.title && !isCodeJunkTitle(override.title) && isWorkTitle(cleanWorkTitle(override.title))));
 }
 
 export function canonicalCatalogKey(item: VideoItem): string {
@@ -51,9 +64,12 @@ const TOKEN_STOPWORDS = new Set([
   'episodio', 'dublado', 'legendado', 'completo', 'completa',
 ]);
 
+const aliasKeyCache = new Map<string, string>();
 function aliasKey(raw: string): string {
   const text = (raw || '').trim();
   if (!text) return '';
+  const cached = aliasKeyCache.get(text);
+  if (cached !== undefined) return cached;
   const manual = parseManualEpisodeTitle(text);
   const parsed = parseEpisodeMetadata(text);
   const candidate = manual?.seriesTitle
@@ -65,8 +81,10 @@ function aliasKey(raw: string): string {
   const words = key.split('_').filter(Boolean);
   while (words.length > 1 && ARTICLE_WORDS.has(words[0])) words.shift();
   const clean = words.join('_');
-  if (clean.length < 2 || GENERIC_ALIASES.has(clean)) return '';
-  return clean;
+  const result = clean.length < 2 || GENERIC_ALIASES.has(clean) ? '' : clean;
+  if (aliasKeyCache.size > 6000) aliasKeyCache.clear();
+  aliasKeyCache.set(text, result);
+  return result;
 }
 
 function aliasVariants(raw: string): string[] {
@@ -122,7 +140,18 @@ function overridesFor(item: VideoItem, overrides: SeriesOverride[]): SeriesOverr
   });
 }
 
+const prepareCache = new WeakMap<VideoItem, WeakMap<SeriesOverride[], Prepared>>();
 function prepare(item: VideoItem, overrides: SeriesOverride[]): Prepared {
+  const byOverrides = prepareCache.get(item);
+  const cached = byOverrides?.get(overrides);
+  if (cached) return cached;
+  const prepared = prepareUncached(item, overrides);
+  if (byOverrides) byOverrides.set(overrides, prepared);
+  else prepareCache.set(item, new WeakMap([[overrides, prepared]]));
+  return prepared;
+}
+
+function prepareUncached(item: VideoItem, overrides: SeriesOverride[]): Prepared {
   const aliases = new Set<string>();
   const customAliases = new Set<string>();
   const channelAliases = new Set<string>();
@@ -133,7 +162,7 @@ function prepare(item: VideoItem, overrides: SeriesOverride[]): Prepared {
   const kind = itemOverrides.find((override) => override.kind)?.kind || mediaKindOf(item);
 
   const addAlias = (raw?: string, custom = false, channel = false) => {
-    if (!raw) return;
+    if (!raw || isCodeJunkTitle(raw)) return;
     const year = parseCleanMediaTitle(raw).year || cleanSeriesName(raw).year;
     if (year) years.add(year);
     for (const alias of titleAliases(raw)) {
@@ -308,8 +337,24 @@ function assignSources(catalogs: VideoItem[], sources: VideoItem[], overrides: S
     const candidates = new Set<number>();
     catalog.aliases.forEach((alias) => {
       sourceIndex.get(`alias:${alias}`)?.forEach((index) => candidates.add(index));
-      tokenSet(alias).forEach((token) => sourceIndex.get(`token:${token}`)?.forEach((index) => candidates.add(index)));
     });
+    // Token comum ("filme", "numero", "amor") ligava cada card a centenas
+    // de fontes. Fuzzy só por token raro e só sem casamento exato.
+    if (!candidates.size) {
+      const rareLimit = Math.max(8, Math.floor(preparedSources.length * 0.02));
+      const tokenPostings: Array<Set<number>> = [];
+      catalog.aliases.forEach((alias) => {
+        tokenSet(alias).forEach((token) => {
+          const posting = sourceIndex.get(`token:${token}`);
+          if (posting && posting.size <= rareLimit) tokenPostings.push(posting);
+        });
+      });
+      tokenPostings.sort((a, b) => a.size - b.size);
+      for (const posting of tokenPostings) {
+        posting.forEach((index) => candidates.add(index));
+        if (candidates.size >= 80) break;
+      }
+    }
     catalog.posters.forEach((poster) => sourceIndex.get(`poster:${poster}`)?.forEach((index) => candidates.add(index)));
     sourceIndex.get(`catalog:${catalog.catalogKey}`)?.forEach((index) => candidates.add(index));
     (catalog.item.episodes || []).forEach((episode) =>
@@ -363,7 +408,7 @@ function alternativeOf(item: VideoItem, primary: VideoItem) {
 // viram uma fonte so dentro do card: episodios juntados e ordenados,
 // copias do mesmo episodio como alternativas no player.
 export function mergeSourceCards(sources: VideoItem[]): VideoItem | null {
-  const list = sources.filter(Boolean).map(asSingleLongMovie);
+  const list = sources.filter(Boolean).map(asSingleLongMovie).filter(isDisplayableSourceItem);
   if (!list.length) return null;
   if (list.length === 1) return list[0];
   const kind = list.some((item) => mediaKindOf(item) === 'series') ? 'series' : 'movie';
@@ -497,7 +542,9 @@ function applyCatalogOverrides(item: VideoItem, overrides: SeriesOverride[]): Vi
 export function linkCatalogCard(catalog: VideoItem, sources: VideoItem[], overrides: SeriesOverride[] = getAllSeriesOverrides()): VideoItem {
   const withOverrides = applyCatalogOverrides(catalog, overrides);
   const implicit = linkedSourceOf(catalog);
-  const merged = mergeSourceCards(sources.length ? sources : implicit ? [implicit] : []);
+  const usableSources = (sources.length ? sources : implicit ? [implicit] : [])
+    .filter((source) => hasSpecificSourceIdentity(source, overrides));
+  const merged = mergeSourceCards(usableSources);
   const catalogKey = canonicalCatalogKey(withOverrides);
   if (!merged) {
     return { ...withOverrides, catalogKey, hasSource: false, linkedSource: undefined };
@@ -515,9 +562,12 @@ export function linkCatalogCard(catalog: VideoItem, sources: VideoItem[], overri
         : merged.titleLanguage === 'pt'
           ? merged.title
           : withOverrides.title;
-  const title = (withOverrides.titleIsCustom || merged.titleIsCustom)
-    ? rawTitle
-    : officialPtTitle(cleanWorkTitle(rawTitle) || rawTitle);
+  const specificRawTitle = rawTitle && !isCodeJunkTitle(rawTitle) ? rawTitle
+    : [withOverrides.title, merged.title, merged.rawTitle, merged.folderName, merged.posterSearchTitle]
+      .find((candidate) => candidate && !isCodeJunkTitle(candidate) && isWorkTitle(cleanWorkTitle(candidate))) || rawTitle;
+  const title = (withOverrides.titleIsCustom || merged.titleIsCustom) && !isCodeJunkTitle(specificRawTitle)
+    ? specificRawTitle
+    : officialPtTitle(cleanWorkTitle(specificRawTitle) || specificRawTitle);
   const posterUrl = withOverrides.posterIsCustom
     ? withOverrides.posterUrl
     : merged.posterIsCustom
@@ -533,7 +583,7 @@ export function linkCatalogCard(catalog: VideoItem, sources: VideoItem[], overri
         seriesTitle: title,
         posterUrl,
         posterIsCustom,
-        posterSearchTitle: withOverrides.posterSearchTitle || withOverrides.title,
+        posterSearchTitle: withOverrides.posterSearchTitle && !isCodeJunkTitle(withOverrides.posterSearchTitle) ? withOverrides.posterSearchTitle : title,
       }))
     : undefined;
   const linkedSource = kind === 'series' && episodes
@@ -551,7 +601,7 @@ export function linkCatalogCard(catalog: VideoItem, sources: VideoItem[], overri
     titleIsCustom: Boolean(withOverrides.titleIsCustom || merged.titleIsCustom),
     posterUrl,
     posterIsCustom,
-    posterSearchTitle: withOverrides.posterSearchTitle || withOverrides.title,
+    posterSearchTitle: withOverrides.posterSearchTitle && !isCodeJunkTitle(withOverrides.posterSearchTitle) ? withOverrides.posterSearchTitle : title,
     year: withOverrides.year || merged.year,
     genre: withOverrides.genre || merged.genre,
     overview: cleanPtOverview(withOverrides.overview || merged.description || '', title, withOverrides.rawTitle || withOverrides.posterSearchTitle || '') || undefined,
@@ -570,10 +620,9 @@ export function linkCatalogCard(catalog: VideoItem, sources: VideoItem[], overri
 export function wrapSourceAsCatalog(rawSource: VideoItem, overrides: SeriesOverride[] = getAllSeriesOverrides()): VideoItem {
   const source = asSingleLongMovie(rawSource);
   const kind = mediaKindOf(source);
-  const rawDisplayTitle = source.seriesTitle && source.seriesTitle !== source.channelName
-    ? source.seriesTitle
-    : source.title;
-  const title = source.titleIsCustom ? rawDisplayTitle : officialPtTitle(cleanWorkTitle(rawDisplayTitle) || rawDisplayTitle);
+  const rawDisplayTitle = baseTitleOf(source) || source.title;
+  const title = source.titleIsCustom && !isCodeJunkTitle(rawDisplayTitle)
+    ? rawDisplayTitle : officialPtTitle(cleanWorkTitle(rawDisplayTitle) || rawDisplayTitle);
   const catalogKey = canonicalCatalogKey({ ...source, title });
   const wrapped: VideoItem = {
     ...source,
@@ -588,7 +637,7 @@ export function wrapSourceAsCatalog(rawSource: VideoItem, overrides: SeriesOverr
     catalogKey,
     hasSource: true,
     linkedSource: source,
-    posterSearchTitle: source.posterSearchTitle || title,
+    posterSearchTitle: source.posterSearchTitle && !isCodeJunkTitle(source.posterSearchTitle) ? source.posterSearchTitle : title,
     overview: cleanPtOverview(source.description || '', title, source.rawTitle || source.posterSearchTitle || '') || undefined,
     streamUrl: kind === 'movie' ? source.streamUrl : '',
     episodes: kind === 'series' ? (source.episodes?.length ? source.episodes : [source]) : undefined,
@@ -618,9 +667,10 @@ export function linkCatalogItems(
     }
     return index;
   });
-  const assignment = assignSources(representatives, sources, overrides);
+  const usableSources = sources.filter((source) => hasSpecificSourceIdentity(source, overrides));
+  const assignment = assignSources(representatives, usableSources, overrides);
   return catalogs.map((catalog, index) => {
-    const assigned = (assignment.byCatalog.get(groupOf[index]) || []).map((sourceIndex) => sources[sourceIndex]);
+    const assigned = (assignment.byCatalog.get(groupOf[index]) || []).map((sourceIndex) => usableSources[sourceIndex]);
     return linkCatalogCard(catalog, assigned, overrides);
   });
 }
@@ -633,10 +683,11 @@ export function linkSourceItems(
   catalogs: VideoItem[],
   overrides: SeriesOverride[] = getAllSeriesOverrides()
 ): VideoItem[] {
-  const assignment = assignSources(catalogs, sources, overrides);
+  const usableSources = sources.filter((source) => hasSpecificSourceIdentity(source, overrides));
+  const assignment = assignSources(catalogs, usableSources, overrides);
   const emittedCatalogs = new Set<number>();
   const out: VideoItem[] = [];
-  sources.forEach((source, sourceIndex) => {
+  usableSources.forEach((source, sourceIndex) => {
     const catalogIndex = assignment.bySource.get(sourceIndex);
     if (catalogIndex === undefined) {
       out.push(wrapSourceAsCatalog(source, overrides));
@@ -644,7 +695,7 @@ export function linkSourceItems(
     }
     if (emittedCatalogs.has(catalogIndex)) return;
     emittedCatalogs.add(catalogIndex);
-    const assigned = (assignment.byCatalog.get(catalogIndex) || []).map((index) => sources[index]);
+    const assigned = (assignment.byCatalog.get(catalogIndex) || []).map((index) => usableSources[index]);
     out.push(linkCatalogCard(catalogs[catalogIndex], assigned, overrides));
   });
   return out;
@@ -682,7 +733,8 @@ export function sameWork(a: VideoItem, b: VideoItem, overrides: SeriesOverride[]
 export function catalogSearchTerms(item: VideoItem, overrides: SeriesOverride[] = getAllSeriesOverrides()): string[] {
   const terms = new Set<string>();
   const add = (raw?: string) => {
-    const title = raw ? seriesBaseTitle(raw) || raw.trim() : '';
+    if (!raw || isCodeJunkTitle(raw)) return;
+    const title = seriesBaseTitle(raw) || raw.trim();
     if (title.length >= 2) titleAliases(title).forEach((alias) => terms.add(alias));
   };
   add(item.title);
@@ -717,8 +769,8 @@ export function sourceCardsFromLibraryItems(items: VideoItem[]): VideoItem[] {
   const out: VideoItem[] = [];
   for (const item of items) {
     const source = linkedSourceOf(item);
-    if (source && source.source !== 'catalog') out.push(source);
-    else if (item.source !== 'catalog') out.push(item);
+    if (source && source.source !== 'catalog' && isDisplayableSourceItem(source)) out.push(source);
+    else if (item.source !== 'catalog' && isDisplayableSourceItem(item)) out.push(item);
   }
   return out;
 }

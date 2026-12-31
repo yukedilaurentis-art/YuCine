@@ -1,9 +1,9 @@
 import { cleanSeriesName, normalizeSeriesKey, parseCleanMediaTitle, parseEpisodeMetadata } from '../../shared/titleParser';
 import type { SeriesOverride, VideoItem, VideoSourceOption } from '../../shared/types';
-import { cleanEpisodeLabel, episodeDisplayTitle } from '../../shared/displayTitle';
+import { cleanEpisodeLabel, episodeDisplayTitle, workDisplayTitle } from '../../shared/displayTitle';
 export { episodeDisplayTitle };
 import { officialPtTitle } from '../../shared/ptTitles';
-import { isRealSourceWork } from '../../shared/workFilter';
+import { isCodeJunkTitle, isRealSourceWork, isWorkTitle } from '../../shared/workFilter';
 import { getCachedSeriesPoster, getCachedWebName, getCachedWebPoster, prefetchSeriesPoster, prefetchWebPoster, prettyMediaTitle } from './webPoster';
 
 // Videos conhecidos com menos de 2 minutos ficam ocultos em todo o app.
@@ -55,8 +55,25 @@ export function longEnoughVideo(item: VideoItem): boolean {
 export function isDisplayableSourceItem(item: VideoItem): boolean {
   if (!item) return false;
   if (item.episodes?.length) return item.episodes.some(isDisplayableSourceItem);
-  if (item.source === 'catalog' && !(item.videoKey || '').includes('_fonte_')) return true;
+  if (item.source === 'catalog' && !(item.videoKey || '').includes('_fonte_')) {
+    return Boolean(workDisplayTitle(item));
+  }
   return isRealSourceWork(enrichEpisodeItem(item));
+}
+
+function displayCopy(item: VideoItem): VideoItem {
+  const title = workDisplayTitle(item);
+  return {
+    ...item,
+    ...(title ? { title } : {}),
+    rawTitle: item.rawTitle && !isCodeJunkTitle(item.rawTitle) ? item.rawTitle : undefined,
+    folderName: item.folderName && !isCodeJunkTitle(item.folderName) ? item.folderName : undefined,
+    posterSearchTitle: item.posterSearchTitle && !isCodeJunkTitle(item.posterSearchTitle)
+      ? item.posterSearchTitle : title || undefined,
+    seriesTitle: item.seriesTitle && !isCodeJunkTitle(item.seriesTitle)
+      ? item.seriesTitle : (item.episodeNumber && title ? title : undefined),
+    description: item.description && !isCodeJunkTitle(item.description) ? item.description : undefined,
+  };
 }
 
 export interface WithoutTooShortOptions {
@@ -77,7 +94,8 @@ export function withoutTooShortVideos(
   options: WithoutTooShortOptions = {}
 ): VideoItem[] {
   const out: VideoItem[] = [];
-  for (const item of items) {
+  for (const rawItem of items) {
+    const item = displayCopy(rawItem);
     const alternatives = item.alternatives?.filter((alt) => !isKnownTooShortDuration(alt.duration) && isRealSourceWork({ ...item, ...alt, title: item.title, rawTitle: item.rawTitle, seriesTitle: item.seriesTitle, folderName: item.folderName, episodeNumber: item.episodeNumber }));
     const visibleAlternative = alternatives?.[0];
     const linkedSource = item.linkedSource
@@ -85,6 +103,9 @@ export function withoutTooShortVideos(
       : undefined;
     const sourceOnlyCard = (item.videoKey || '').includes('_fonte_');
     const genuineCatalog = (item.source === 'catalog' || item.catalogOnly) && !sourceOnlyCard;
+    // Card cujo nome salvo é código lixo e nenhum outro campo/fonte
+    // guarda o nome real não aparece em Home/busca/fonte/detalhe/listas.
+    if (!workDisplayTitle(item) && !item.episodes?.length && !linkedSource) continue;
     // Purga de exibição: fonte que não é vídeo real de filme/série não
     // aparece em Home/busca/detalhe/listas, mesmo vinda de cache antigo.
     // Catálogo genuíno continua, só perde a fonte aleatória vinculada.
@@ -94,8 +115,12 @@ export function withoutTooShortVideos(
     if (item.episodes?.length) {
       const episodes = withoutTooShortVideos(item.episodes);
       if (episodes.length) {
+        const title = workDisplayTitle(item) || workDisplayTitle(episodes[0])
+          || (linkedSource ? workDisplayTitle(linkedSource) : '');
+        if (!title) continue;
         out.push({
           ...item,
+          title,
           episodes,
           alternatives,
           linkedSource,
@@ -104,7 +129,7 @@ export function withoutTooShortVideos(
       } else if (genuineCatalog && !options.requireVisibleSource
         && !(options.hideShortCatalog && itemTooShort)) {
         // Obra da biblioteca continua; so a fonte curta fica oculta.
-        out.push({ ...item, episodes: undefined, alternatives, linkedSource: undefined, hasSource: false });
+        out.push({ ...item, episodes: undefined, alternatives, linkedSource: undefined, hasSource: false, streamUrl: '' });
       }
       continue;
     }
@@ -119,7 +144,7 @@ export function withoutTooShortVideos(
 
     if (itemTooShort && !visibleAlternative) {
       if (genuineCatalog && !options.hideShortCatalog) {
-        out.push({ ...item, alternatives, linkedSource: undefined, hasSource: false });
+        out.push({ ...item, alternatives, linkedSource: undefined, hasSource: false, streamUrl: '' });
       }
       continue;
     }
@@ -129,6 +154,7 @@ export function withoutTooShortVideos(
     const useAlternative = itemTooShort && visibleAlternative;
     out.push({
       ...item,
+      title: workDisplayTitle(item) || (linkedSource ? workDisplayTitle(linkedSource) : item.title),
       ...(useAlternative ? {
         ...(genuineCatalog ? {} : {
           videoKey: visibleAlternative.videoKey,
@@ -145,6 +171,10 @@ export function withoutTooShortVideos(
       } : {}),
       alternatives,
       linkedSource,
+      // Fonte vinculada purgada (código/sem nome/curta) não deixa play
+      // escondido no card do catálogo.
+      ...(genuineCatalog && item.linkedSource && !linkedSource && !visibleAlternative
+        ? { streamUrl: '' } : {}),
       hasSource: item.linkedSource || visibleAlternative
         ? Boolean(linkedSource || visibleAlternative)
         : item.hasSource,
@@ -234,7 +264,7 @@ export function channelSeriesKey(channelId: string, _seasonNumber?: number): str
 export function enrichEpisodeItem(item: VideoItem): VideoItem {
   if (item.episodes?.length) return item;
   const manualOverride = getSeriesOverride(episodeOverrideId(item.videoKey), item.channelId);
-  const manualTitle = manualOverride?.title;
+  const manualTitle = manualOverride?.title && !isCodeJunkTitle(manualOverride.title) ? manualOverride.title : undefined;
   const manual = manualTitle ? parseManualEpisodeTitle(manualTitle) : null;
   const manualPoster = manualOverride?.posterUrl
     ? { posterUrl: manualOverride.posterUrl, posterIsCustom: true }
@@ -394,8 +424,16 @@ export function episodeLabel(v: VideoItem): string {
 // Identidade da serie pelo nome limpo: pasta "Show Dublado Temporada 1" e
 // "Show Temporada 2" sao a mesma serie, venham da pasta/canal que vierem.
 export function canonicalSeriesTitle(item: VideoItem): string {
-  const raw = item.folderName || item.seriesTitle || item.title || '';
-  return cleanSeriesName(raw).title || raw.trim();
+  const candidates = [
+    item.folderName, item.seriesTitle, item.title, item.rawTitle,
+    item.posterSearchTitle, (item.description || '').split('\n')[0],
+  ];
+  for (const candidate of candidates) {
+    if (!candidate || isCodeJunkTitle(candidate)) continue;
+    const clean = cleanSeriesName(candidate).title;
+    if (clean && (item.titleIsCustom || clean === item.channelName || isWorkTitle(clean))) return clean;
+  }
+  return '';
 }
 
 export function canonicalSeriesKey(item: VideoItem): string {
@@ -553,15 +591,19 @@ export function groupSeriesVideos(items: VideoItem[], preserveTooShort = false):
     // recursivamente e reagrupa; episodio solto dentro nao vira serie nova.
     const flatten = (entry: VideoItem) => {
       if (entry.episodes?.length) entry.episodes.forEach(flatten);
-      else if (preserveTooShort || !isKnownTooShortDuration(entry.duration)) addCandidate(entry, index);
+      else if ((preserveTooShort || !isKnownTooShortDuration(entry.duration))
+        && isDisplayableSourceItem(enrichEpisodeItem(entry))) addCandidate(entry, index);
     };
     flatten(item);
   });
 
   // ---- Fusao de grupos que sao a mesma serie ----
   const groupOverride = (group: SeriesGroup) => overrideForSeriesKey(group.key, [...channelsOf(group)]);
-  const effectiveTitle = (group: SeriesGroup) =>
-    groupOverride(group)?.title?.trim() || canonicalSeriesTitle(group.items[0]);
+  const effectiveTitle = (group: SeriesGroup) => {
+    const overrideTitle = groupOverride(group)?.title?.trim();
+    return overrideTitle && !isCodeJunkTitle(overrideTitle)
+      ? overrideTitle : canonicalSeriesTitle(group.items[0]);
+  };
   const seasonsOf = (group: SeriesGroup) =>
     new Set(group.items.map((i) => i.seasonNumber || 1));
   const channelsOf = (group: SeriesGroup) =>
@@ -720,7 +762,7 @@ export function groupSeriesVideos(items: VideoItem[], preserveTooShort = false):
     const key = group.merged ? (seriesBaseKey(title) || group.key) : group.key;
     // Editar a serie ja fundida salva pelo nome fundido: vale nas proximas.
     const mergedOverride = key !== group.key ? overrideForSeriesKey(key, [...channelsOf(group)]) : undefined;
-    if (mergedOverride?.title) title = seriesBaseTitle(mergedOverride.title) || title;
+    if (mergedOverride?.title && !isCodeJunkTitle(mergedOverride.title)) title = seriesBaseTitle(mergedOverride.title) || title;
     const customPoster = override?.posterUrl || mergedOverride?.posterUrl || group.mergedPoster || '';
     // Capa: manual da pessoa manda; senao pesquisa o nome na internet e
     // cola o link da capa em tudo, sem distinguir nem analisar. Vale ate
@@ -783,16 +825,18 @@ export function applyAutoArt(rawItem: VideoItem): VideoItem {
   const isSeries = item.kindOverride
     ? item.kindOverride === 'series'
     : Boolean(item.episodes?.length || item.episodeNumber || item.seriesKey);
-  const searchTitle = item.posterSearchTitle || item.seriesTitle || item.title;
+  const searchTitle = workDisplayTitle(item)
+    || [item.posterSearchTitle, item.seriesTitle, item.title].find((candidate) => candidate && !isCodeJunkTitle(candidate)) || '';
+  if (!searchTitle) return item;
   const cached = item.posterIsCustom ? '' : getCachedWebPoster(searchTitle, item.year, isSeries);
   const webName = item.titleIsCustom ? { name: '', year: '' } : getCachedWebName(searchTitle, item.year, isSeries);
   if (!item.titleIsCustom && (!cached && !item.posterIsCustom || !webName.name)) {
     prefetchWebPoster(searchTitle, item.year, isSeries);
   }
-  const pretty = item.titleIsCustom
+  const pretty = item.titleIsCustom && !isCodeJunkTitle(item.title)
     ? { title: item.title, year: item.year }
     : prettyNameFor(searchTitle, item.title, item.year, webName);
-  const displayTitle = item.titleIsCustom ? pretty.title : officialPtTitle(pretty.title);
+  const displayTitle = item.titleIsCustom && !isCodeJunkTitle(pretty.title) ? pretty.title : officialPtTitle(pretty.title);
   return {
     ...item,
     title: displayTitle,
@@ -829,7 +873,8 @@ function prettyNameFor(
   currentYear: string,
   webName: { name: string; year: string }
 ): { title: string; year: string } {
-  const local = prettyMediaTitle(searchTitle) || prettyMediaTitle(currentTitle) || currentTitle;
+  const local = prettyMediaTitle(searchTitle) || prettyMediaTitle(currentTitle)
+    || (isCodeJunkTitle(currentTitle) ? searchTitle : currentTitle);
   const official = webName.name ? prettyMediaTitle(webName.name) : '';
   if (official.length >= 2) {
     const searched = new Set(nameWords(searchTitle));

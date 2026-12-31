@@ -37,7 +37,7 @@ import firebaseConfig from '../../firebase-applet-config.json';
 import { DEFAULT_TELEGRAM_SOURCES } from '../../shared/types';
 import { episodeDisplayTitle } from '../../shared/displayTitle';
 import { cleanPtOverview, officialPtTitle } from '../../shared/ptTitles';
-import { isRealSourceWork, isWorkTitle } from '../../shared/workFilter';
+import { isCodeJunkTitle, isRealSourceWork, isWorkTitle } from '../../shared/workFilter';
 import { cleanWorkTitle, parseCleanMediaTitle } from '../../shared/titleParser';
 import type {
   TelegramSourcePrefs,
@@ -331,9 +331,21 @@ function localTelegramSourcePrefs(): TelegramSourcePrefs | null {
 function cleanSavedTitle(raw: string, fallbackRaw = ''): string {
   const clean = cleanWorkTitle(raw);
   if (clean && isWorkTitle(clean)) return officialPtTitle(clean);
-  const fallback = cleanWorkTitle(fallbackRaw);
-  if (fallback && isWorkTitle(fallback)) return officialPtTitle(fallback);
+  for (const candidate of String(fallbackRaw || '').split('\n')) {
+    const fallback = cleanWorkTitle(candidate);
+    if (fallback && isWorkTitle(fallback)) return officialPtTitle(fallback);
+  }
   return clean && !/^(19|20)\d{2}$/.test(clean) ? 'Filme' : clean || 'Filme';
+}
+
+function sanitizeSavedContext(raw: string, max = 600): string {
+  const original = String(raw || '').trim().slice(0, max);
+  const text = original.replace(/\s+/g, ' ').trim();
+  if (!text || !isCodeJunkTitle(text)) return original;
+  return text.split(/(?<=[.!?])\s+|[;|]/)
+    .map((chunk) => chunk.trim())
+    .filter((chunk) => chunk.length >= 2 && chunk.length <= 220 && !isCodeJunkTitle(chunk))
+    .join(' ').slice(0, max).trim();
 }
 
 export function normalizeWebSources(raw: unknown): WebSource[] {
@@ -349,7 +361,8 @@ export function normalizeWebSources(raw: unknown): WebSource[] {
     seen.add(id);
     let host = String(e.host || '').slice(0, 160);
     if (!host) { try { host = new URL(url).hostname; } catch { host = ''; } }
-    const title = String(e.title || host || 'Site').trim().slice(0, 120) || host || 'Site';
+    const rawSourceTitle = String(e.title || '').trim().slice(0, 120);
+    const title = rawSourceTitle && !isCodeJunkTitle(rawSourceTitle) ? rawSourceTitle : host || 'Site';
     const items: VideoItem[] = [];
     const seenItems = new Set<string>();
     if (Array.isArray(e.items)) {
@@ -362,15 +375,23 @@ export function normalizeWebSources(raw: unknown): WebSource[] {
         if (!videoKey || videoKey === 'item' || !streamUrl || !itemTitle || seenItems.has(videoKey)) continue;
         seenItems.add(videoKey);
         const titleIsCustom = item.titleIsCustom === true;
+        const rawTitle = isCodeJunkTitle(String(item.rawTitle || ''))
+          ? '' : String(item.rawTitle || '').slice(0, 300);
+        const folderName = isCodeJunkTitle(String(item.folderName || ''))
+          ? '' : String(item.folderName || '').slice(0, 200);
+        const posterSearchTitle = cleanWorkTitle(String(item.posterSearchTitle || '').slice(0, 200));
+        const description = sanitizeSavedContext(String(item.description || ''), 600);
+        const fallbackTitle = [rawTitle, folderName, posterSearchTitle, description.split('\n')[0] || ''].join('\n');
         items.push({
           videoKey,
           source: item.source === 'drive' ? 'drive' : 'website',
-          title: titleIsCustom ? itemTitle : cleanSavedTitle(itemTitle, String(item.rawTitle || item.folderName || '')),
+          title: titleIsCustom && !isCodeJunkTitle(itemTitle) ? itemTitle : cleanSavedTitle(itemTitle, fallbackTitle),
           titleIsCustom: titleIsCustom || undefined,
           documentLink: item.documentLink === true || undefined,
+          provenVideo: item.provenVideo === true || undefined,
           posterIsCustom: item.posterIsCustom === true || undefined,
-          rawTitle: String(item.rawTitle || itemTitle).slice(0, 300),
-          description: String(item.description || '').slice(0, 600) || undefined,
+          rawTitle: rawTitle || (isCodeJunkTitle(itemTitle) ? '' : itemTitle),
+          description: description || undefined,
           channelId: id,
           channelName: title,
           posterUrl: safeUrl(String(item.posterUrl || '')).slice(0, 8192),
@@ -380,12 +401,12 @@ export function normalizeWebSources(raw: unknown): WebSource[] {
           year: String(item.year || parseCleanMediaTitle(itemTitle, String(item.rawTitle || '')).year || '').slice(0, 12),
           date: clamp(Math.round(Number(item.date || 0)), 0, 4102444800) || undefined,
           mimeType: String(item.mimeType || '').slice(0, 80) || undefined,
-          seriesTitle: String(item.seriesTitle || '').trim() ? (titleIsCustom ? String(item.seriesTitle).slice(0, 200) : cleanSavedTitle(String(item.seriesTitle).slice(0, 200), String(item.folderName || item.rawTitle || ''))) : undefined,
+          seriesTitle: String(item.seriesTitle || '').trim() ? (titleIsCustom && !isCodeJunkTitle(String(item.seriesTitle)) ? String(item.seriesTitle).slice(0, 200) : cleanSavedTitle(String(item.seriesTitle).slice(0, 200), fallbackTitle)) : undefined,
           seriesKey: String(item.seriesKey || '').slice(0, 140) || undefined,
           seasonNumber: clamp(Math.round(Number(item.seasonNumber || 0)), 0, 1000) || undefined,
           episodeNumber: clamp(Math.round(Number(item.episodeNumber || 0)), 0, 100000) || undefined,
-          folderName: String(item.folderName || '').slice(0, 200) || undefined,
-          posterSearchTitle: cleanWorkTitle(String(item.posterSearchTitle || itemTitle).slice(0, 200)) || undefined,
+          folderName: folderName || undefined,
+          posterSearchTitle: (isWorkTitle(posterSearchTitle) ? posterSearchTitle : cleanWorkTitle(itemTitle)) || undefined,
           genre: String(item.genre || '').slice(0, 80) || undefined,
         });
       }
@@ -406,8 +427,8 @@ export function normalizeWebSources(raw: unknown): WebSource[] {
             : `https://drive.google.com/file/d/${driveId}/view`),
           id: driveId,
           kind,
-          title: String(d.title || '').trim().slice(0, 300),
-          context: String(d.context || '').trim().slice(0, 600),
+          title: isCodeJunkTitle(String(d.title || '')) || !isWorkTitle(cleanWorkTitle(String(d.title || ''))) ? '' : String(d.title || '').trim().slice(0, 300),
+          context: sanitizeSavedContext(String(d.context || ''), 600),
           pageUrl: safeUrl(String(d.pageUrl || '')).slice(0, 8192),
           foundAt: clamp(Math.round(Number(d.foundAt || Date.now())), 0, 4102444800000),
         });
@@ -429,10 +450,7 @@ export function normalizeWebSources(raw: unknown): WebSource[] {
       items: realItems,
       driveIndex,
       driveLinkCount: driveIndex.length,
-      linkCount: Math.max(
-        clamp(Math.round(Number(e.linkCount || 0)), 0, 100000000),
-        driveIndex.length + realItems.filter((item) => item.source === 'website').length,
-      ),
+      linkCount: driveIndex.length,
       driveIndexUpdatedAt: clamp(Math.round(Number(e.driveIndexUpdatedAt || now)), 0, 4102444800000),
       driveIndexComplete: e.driveIndexComplete === true,
       addedAt: clamp(Math.round(Number(e.addedAt || now)), 0, 4102444800000),
@@ -451,7 +469,8 @@ export function normalizeSeriesOverrides(raw: unknown, max = 300): SeriesOverrid
     const id = String(e.id || '').slice(0, 140);
     if (!id) continue;
     const channelId = typeof e.channelId === 'string' ? e.channelId.trim().slice(0, 80) : '';
-    const title = typeof e.title === 'string' ? e.title.trim().slice(0, 90) : '';
+    const rawOverrideTitle = typeof e.title === 'string' ? e.title.trim().slice(0, 90) : '';
+    const title = isCodeJunkTitle(rawOverrideTitle) ? '' : rawOverrideTitle;
     const posterUrl = safeUrl(typeof e.posterUrl === 'string' ? e.posterUrl : '');
     const kind = e.kind === 'movie' || e.kind === 'series' ? e.kind : undefined;
     const updatedAt = clamp(Math.round(Number(e.updatedAt || e.updatedAtMs || 0)), 0, 4102444800000);
