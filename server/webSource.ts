@@ -1069,11 +1069,11 @@ export function driveIndexSnapshot(rawUrl: string): { entries: DriveIndexEntry[]
   return { entries: [...state.entries.values()], complete: state.complete, updatedAt: state.updatedAt };
 }
 
-export function startDriveIndex(rawUrl: string, seedPage?: PageResult | null): Promise<void> {
+export function startDriveIndex(rawUrl: string, seedPage?: PageResult | null, force = false): Promise<void> {
   const state = driveIndexState(rawUrl);
   if (seedPage?.drive?.length) mergeDriveIndexEntries(rawUrl, seedPage.drive);
   if (state.promise) return state.promise;
-  if (state.complete && Date.now() - state.updatedAt < 30 * 60 * 1000) return Promise.resolve();
+  if (!force && state.complete && Date.now() - state.updatedAt < 30 * 60 * 1000) return Promise.resolve();
   state.complete = false;
   const rootUrl = seedPage?.finalUrl || rawUrl;
   const deadline = Date.now() + 6 * 60 * 60 * 1000; // fundo: sem pressa, sem travar resposta
@@ -1860,7 +1860,7 @@ export async function handleWebSourceScan(req: Request, res: Response, uid: stri
 }
 
 export async function handleWebSourceIndex(req: Request, res: Response): Promise<void> {
-  const body = (req.body || {}) as { sources?: unknown; waitMs?: unknown };
+  const body = (req.body || {}) as { sources?: unknown; waitMs?: unknown; force?: unknown };
   const sources: Array<{ url: string; driveIndex: DriveIndexEntry[] }> = [];
   if (Array.isArray(body.sources)) for (const value of body.sources) {
     if (typeof value === 'string') sources.push({ url: value, driveIndex: [] });
@@ -1870,7 +1870,7 @@ export async function handleWebSourceIndex(req: Request, res: Response): Promise
   await Promise.all(sources.map(async (source) => {
     try { parsePublicUrl(source.url); } catch { return; }
     if (source.driveIndex.length) mergeDriveIndexEntries(source.url, source.driveIndex);
-    void startDriveIndex(source.url);
+    void startDriveIndex(source.url, null, body.force === true);
     await driveIndexWait(source.url, waitMs);
   }));
   res.json({ ok: true, driveIndexes: sources.map((source)=>({url:source.url,...driveIndexSnapshot(source.url),driveLinkCount:driveIndexSnapshot(source.url).entries.length,indexing:Boolean(driveIndexState(source.url).promise)})) });

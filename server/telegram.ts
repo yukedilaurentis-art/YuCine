@@ -351,7 +351,16 @@ async function getActiveClient(uid: string): Promise<ActiveClientEntry | null> {
   if (existing) {
     existing.lastUsedAt = Date.now();
     if (!existing.client.connected) {
-      await existing.client.connect().catch(() => undefined);
+      const ok = await existing.client.connect().then(() => true).catch(() => false);
+      if (!ok) {
+        // Cliente morto nao pode fingir conectado e devolver vazio:
+        // descarta e restaura da sessao guardada.
+        activeClients.delete(uid);
+        await existing.client.disconnect().catch(() => undefined);
+        const stored = getStoredTelegram(uid);
+        if (stored) return restoreClientFromEnvelope(uid, stored.encryptedSession, stored);
+        return null;
+      }
     }
     return existing;
   }
@@ -719,7 +728,8 @@ async function scanChannelDriveItems(
   uid: string, client: TelegramClient, entity: any,
   channelId: string, channelName: string, mediaToken: string,
   telegramKind: TelegramSourceKind = kindForChannelId(channelId),
-  fast = false
+  fast = false,
+  force = false
 ): Promise<VideoItem[]> {
   const key = `${uid}:${channelId}`;
   const cached = driveScanCache.get(key);
@@ -748,11 +758,21 @@ async function scanChannelDriveItems(
     void promise.finally(() => driveScanInFlight.delete(key));
     return promise;
   };
-  if (cached) {
+  if (cached && !force) {
     // Cache velho volta na hora; a varredura nova roda em segundo plano
     // e so entra na proxima leitura. Nada de home esperando 2000 mensagens.
     if (Date.now() - cached.at >= DRIVE_SCAN_TTL_MS) void startScan();
     return retokenizeDriveItems(cached.items, mediaToken);
+  }
+  if (cached && force) {
+    // Atualizacao pedida: varre de novo sem apagar o que ja tinha;
+    // espera so um pouco e o resto entra na proxima leitura.
+    const promise = startScan();
+    const items = await Promise.race([
+      promise,
+      new Promise<VideoItem[]>((resolve) => setTimeout(() => resolve(cached.items), fast ? 2500 : 8000)),
+    ]);
+    return retokenizeDriveItems(items.length ? items : cached.items, mediaToken);
   }
   const promise = startScan();
   if (!fast) return retokenizeDriveItems(await promise, mediaToken);
@@ -774,7 +794,8 @@ function filterDriveByQuery(items: VideoItem[], query?: string): VideoItem[] {
 export async function listFollowedChannels(
   uid: string,
   mediaToken: string,
-  rawSources?: Partial<TelegramSourcePrefs> | string | null
+  rawSources?: Partial<TelegramSourcePrefs> | string | null,
+  force = false
 ): Promise<ChannelItem[]> {
   const entry = await getActiveClient(uid);
   if (!entry) return [];
@@ -799,11 +820,18 @@ export async function listFollowedChannels(
   };
 
   const cached = channelCaches.get(uid);
-  if (cached && Date.now() - cached.fetchedAt < CHANNEL_CACHE_TTL_MS) {
+  if (cached && !force && Date.now() - cached.fetchedAt < CHANNEL_CACHE_TTL_MS) {
     return finish(cached.items);
   }
 
-  const dialogs = await entry.client.getDialogs({ limit: 1000 });
+  let dialogs;
+  try {
+    dialogs = await entry.client.getDialogs({ limit: 1000 });
+  } catch (err) {
+    // Falha passageira nao apaga a lista: devolve o cache mesmo velho.
+    if (cached?.items.length) return finish(cached.items);
+    throw err;
+  }
   const channels: ChannelItem[] = [];
 
   for (const dialog of dialogs) {
@@ -1033,7 +1061,8 @@ export async function getChannelVideos(
   mediaToken: string,
   offsetId = 0,
   limit = 24,
-  fast = false
+  fast = false,
+  force = false
 ): Promise<{ items: VideoItem[]; nextOffsetId: number; channel?: ChannelItem; error?: boolean }> {
   const entry = await getActiveClient(uid);
   if (!entry) return { items: [], nextOffsetId: 0, error: true };
@@ -1096,7 +1125,7 @@ export async function getChannelVideos(
     try {
       driveItems = offsetId
         ? await driveItemsInMessages(msgList, channelId, channelName, mediaToken, undefined, 1000, telegramKind)
-        : await scanChannelDriveItems(uid, entry.client, entity, channelId, channelName, mediaToken, telegramKind, fast);
+        : await scanChannelDriveItems(uid, entry.client, entity, channelId, channelName, mediaToken, telegramKind, fast, force);
     } catch {
       driveItems = [];
     }
@@ -1132,15 +1161,16 @@ export async function searchTelegramVideos(
   mediaToken: string,
   channelId?: string,
   limitPerChannel = 12,
-  rawSources?: Partial<TelegramSourcePrefs> | string | null
+  rawSources?: Partial<TelegramSourcePrefs> | string | null,
+  force = false
 ): Promise<VideoItem[]> {
   const entry = await getActiveClient(uid);
   if (!entry) return [];
 
   const channels = channelId
-    ? (await listFollowedChannels(uid, mediaToken, { channels: true, groups: true, saved: true }))
+    ? (await listFollowedChannels(uid, mediaToken, { channels: true, groups: true, saved: true }, force))
         .filter((c) => c.id === channelId)
-    : await listFollowedChannels(uid, mediaToken, rawSources);
+    : await listFollowedChannels(uid, mediaToken, rawSources, force);
 
   if (!channels.length) return [];
 
@@ -1177,7 +1207,7 @@ export async function searchTelegramVideos(
           }
           // Drive: todos os links do canal (varredura profunda com cache),
           // filtrados pela busca. Sem corte por canal.
-          const allDrive = await scanChannelDriveItems(uid, entry.client, entity, ch.id, ch.title, mediaToken, ch.kind || 'channel');
+          const allDrive = await scanChannelDriveItems(uid, entry.client, entity, ch.id, ch.title, mediaToken, ch.kind || 'channel', false, force);
           const driveItems = filterDriveByQuery(allDrive, queryText || undefined);
           const seenKeys = new Set<string>();
           return [...local.slice(0, limitPerChannel), ...driveItems]
