@@ -24,6 +24,7 @@ import { cancelPrefetchVideoStart, notifyPlaybackActive, prefetchVideoStart, ref
 import { beginPlaybackActivity } from '../lib/playbackActivity';
 import { PlayerControls } from './PlayerControls';
 import { episodeDisplayTitle, workDisplayTitle } from '../../shared/displayTitle';
+import { needsTranscodeForIphone } from '../../shared/playbackFormat';
 
 interface VideoPlayerOverlayProps {
   video: VideoItem;
@@ -115,11 +116,11 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   const [forceDirect, setForceDirect] = useState(false);
   const [mutedAutoplay, setMutedAutoplay] = useState(false);
   const [transcodeOffsetSec, setTranscodeOffsetSec] = useState(0);
-  const [mediaError, setMediaError] = useState(false);
   const [loadingMedia, setLoadingMedia] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [srcOverride, setSrcOverride] = useState('');
   const recoveryAttemptsRef = useRef(0);
+  const recoveryRoundRef = useRef(0);
   const hlsRef = useRef<{ destroy: () => void } | null>(null);
   const recoveryTimerRef = useRef<number | null>(null);
   const recoveryInFlightRef = useRef(false);
@@ -208,20 +209,22 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
 
   const rawBaseSrc = srcOverride || selectedQualityUrl || resolvedSrc;
   const isNativeTranscode = rawBaseSrc.includes('/api/telegram/transcode/')
+    || rawBaseSrc.includes('/api/drive/transcode/')
     || rawBaseSrc.includes('/api/web-source/transcode');
-  const decodedSrc = (() => {
-    try { return decodeURIComponent(rawBaseSrc).toLowerCase(); }
-    catch { return rawBaseSrc.toLowerCase(); }
-  })();
-  const webNeedsTranscode = rawBaseSrc.includes('/api/web-source/stream')
-    && (video.mimeType?.includes('dash+xml')
-      || /\.(?:mpd|mkv|avi|ts|m2ts|flv|wmv|mpg|mpeg|3gp)(?:[?&#]|$)/.test(decodedSrc));
-  const useTranscodeMode = !forceDirect && (isNativeTranscode || transcodeFallback || webNeedsTranscode);
+  // Drive/site/Telegram antigo salvo com MKV/AVI/etc. já abre convertido,
+  // sem esperar o iPhone recusar o formato primeiro.
+  const sourceNeedsTranscode = /\/api\/(?:telegram|drive|web-source)\/stream\b/.test(rawBaseSrc)
+    && needsTranscodeForIphone({ url: rawBaseSrc, mimeType: video.mimeType, fileName: video.rawTitle });
+  const useTranscodeMode = !forceDirect && (isNativeTranscode || transcodeFallback || sourceNeedsTranscode);
   const activeSrc = React.useMemo(() => {
     if (!rawBaseSrc) return '';
-    if (!useTranscodeMode) return rawBaseSrc.replace('/api/telegram/transcode/', '/api/telegram/stream/');
+    if (!useTranscodeMode) return rawBaseSrc
+      .replace('/api/telegram/transcode/', '/api/telegram/stream/')
+      .replace('/api/drive/transcode/', '/api/drive/stream/')
+      .replace('/api/web-source/transcode', '/api/web-source/stream');
     const upgraded = rawBaseSrc
       .replace('/api/telegram/stream/', '/api/telegram/transcode/')
+      .replace('/api/drive/stream/', '/api/drive/transcode/')
       .replace('/api/web-source/stream', '/api/web-source/transcode');
     if (transcodeOffsetSec <= 0) return upgraded;
     const sep = upgraded.includes('?') ? '&' : '?';
@@ -259,7 +262,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
         else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) instance.recoverMediaError();
         else scheduleRecovery(true);
       });
-    }).catch(() => { if (!cancelled) setMediaError(true); });
+    }).catch(() => { if (!cancelled) scheduleRecovery(true); });
     return () => {
       cancelled = true;
       try { hls?.destroy(); } catch { /* ignore */ }
@@ -284,7 +287,6 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
 
   useEffect(() => {
     appliedStartRef.current = false;
-    setMediaError(false);
     setLoadingMedia(true);
     setSelectedQualityUrl('');
     setSrcOverride('');
@@ -295,9 +297,12 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     recoveryPositionRef.current = startAt || 0;
     pendingSeekRef.current = null;
     stableSinceRef.current = 0;
-    if (!recoverySwitchRef.current) triedAlternativeKeysRef.current = new Set([video.videoKey]);
+    if (!recoverySwitchRef.current) {
+      triedAlternativeKeysRef.current = new Set([video.videoKey]);
+      recoveryRoundRef.current = 0;
+    }
     recoverySwitchRef.current = false;
-    const initialStartsTranscode = resolvedSrc.includes('/api/telegram/transcode/') || resolvedSrc.includes('/api/web-source/transcode') || webNeedsTranscode;
+    const initialStartsTranscode = resolvedSrc.includes('/transcode') || sourceNeedsTranscode;
     setTranscodeFallback(false);
     setForceDirect(false);
     setMutedAutoplay(false);
@@ -346,11 +351,16 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     const pos = playbackPosition();
     recoveryPositionRef.current = pos;
     stableSinceRef.current = 0;
-    setMediaError(false);
     setLoadingMedia(true);
 
-    const delays = [700, 1800, 4000, 8000, 12000];
-    if (attempt >= delays.length) {
+    // Recuperação invisível: mesmo modo com token novo, outro modo,
+    // fonte alternativa e, se tudo falhar agora, nova rodada sozinho
+    // com espera crescente. Nunca tela de erro nem pedir para tentar
+    // de novo; só o carregando aparece até reproduzir.
+    const baseForMode = selectedQualityUrl || resolvedSrc;
+    const canTranscode = /\/api\/(?:telegram|drive|web-source)\/(?:stream|transcode)\b/.test(baseForMode);
+    const maxAttempts = canTranscode ? 2 : 1;
+    if (attempt >= maxAttempts) {
       const nextAlternative = otherSources.find((alt) => !triedAlternativeKeysRef.current.has(alt.videoKey));
       if (nextAlternative) {
         triedAlternativeKeysRef.current.add(nextAlternative.videoKey);
@@ -359,12 +369,22 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
         onSwitchSource(nextAlternative, pos);
         return;
       }
-      setLoadingMedia(false);
-      setMediaError(true);
+      const round = recoveryRoundRef.current;
+      recoveryRoundRef.current = round + 1;
+      const waitMs = Math.min(20000, 1000 * 2 ** Math.min(round, 4));
+      setLoadingMedia(true);
+      recoveryTimerRef.current = window.setTimeout(() => {
+        recoveryTimerRef.current = null;
+        recoveryAttemptsRef.current = 0;
+        triedAlternativeKeysRef.current = new Set([video.videoKey]);
+        formatErrorRef.current = false;
+        scheduleRecovery(true);
+      }, waitMs);
       return;
     }
 
     recoveryAttemptsRef.current = attempt + 1;
+    const delays = [0, 600];
     recoveryTimerRef.current = window.setTimeout(() => {
       recoveryTimerRef.current = null;
       recoveryInFlightRef.current = true;
@@ -379,52 +399,38 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
           pendingSeekRef.current = pos;
           appliedStartRef.current = false;
 
-          const isStreamBase = base.includes('/api/telegram/stream/') || base.includes('/api/web-source/stream');
-          if (attempt === 0 && isStreamBase && !useTranscodeMode && !formatErrorRef.current) {
-            // Primeira recuperação: mesmo stream, token novo. Antes
-            // caía direto no transcode com o stream ainda carregando
-            // e nenhum dos dois começava a reproduzir.
-            setForceDirect(true);
-            setTranscodeFallback(false);
-            setTranscodeOffsetSec(0);
-            pendingSeekRef.current = pos;
-          } else if ((attempt === 1 || formatErrorRef.current) && isStreamBase && !useTranscodeMode) {
+          const switchMode = canTranscode && (attempt === 1 || formatErrorRef.current);
+          if (switchMode && !useTranscodeMode) {
             setForceDirect(false);
             setTranscodeOffsetSec(Math.floor(pos));
             setTranscodeFallback(true);
-          } else if (attempt === 2 && (base.includes('/api/telegram/') || base.includes('/api/web-source/'))) {
-            // Transcode tambem travou: volta ao stream direto com token novo.
+          } else if (switchMode && useTranscodeMode) {
             setTranscodeFallback(false);
             setForceDirect(true);
             setTranscodeOffsetSec(0);
             pendingSeekRef.current = pos;
-          } else if (attempt >= 3 && base.includes('/api/telegram/')) {
-            setForceDirect(false);
-            setTranscodeOffsetSec(Math.floor(pos));
-            setTranscodeFallback(true);
           } else if (useTranscodeMode) {
             setTranscodeOffsetSec(Math.floor(pos));
           }
           formatErrorRef.current = false;
           setSrcOverride(retryUrl);
-          setMediaError(false);
           setLoadingMedia(true);
         } finally {
           recoveryInFlightRef.current = false;
         }
       })();
-    }, immediate ? 0 : delays[attempt]);
+    }, immediate ? 0 : delays[attempt] || 600);
   };
 
   // Watchdog: nao comecou ou travou no mesmo segundo = recuperacao
   // automatica (token novo -> transcode -> direto), sem esperar e sem
   // mostrar erro de primeira. Pausa do usuario nao entra.
   useEffect(() => {
-    if (mediaError || !activeSrc) return;
+    if (!activeSrc) return;
     stallRef.current = { at: Date.now(), pos: currentTime };
     const timer = window.setInterval(() => {
       const el = videoRef.current;
-      if (!el || userPausedRef.current || mediaError) return;
+      if (!el || userPausedRef.current) return;
       const pos = useTranscodeMode ? transcodeOffsetSec + (el.currentTime || 0) : el.currentTime || 0;
       if (pos > stallRef.current.pos + 0.25) {
         stallRef.current = { at: Date.now(), pos };
@@ -436,7 +442,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
       // interromper em 3,5s e trocar a fonte reiniciava o download
       // em ciclo e nada reproduzia. Graça de 15s no início, 10s
       // travado no meio; erro de verdade entra pelo onError.
-      if ((notStarted && stuckMs > 15000) || (!el.paused && pos >= 0.25 && stuckMs > 10000)) {
+      if ((notStarted && stuckMs > 15000) || (!el.paused && pos >= 0.25 && stuckMs > 8000)) {
         stallRef.current = { at: Date.now(), pos };
         if (el.paused && el.readyState >= 2) attemptPlay(el);
         else scheduleRecovery(true);
@@ -444,7 +450,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     }, 1000);
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeSrc, mediaError, useTranscodeMode, transcodeOffsetSec]);
+  }, [activeSrc, useTranscodeMode, transcodeOffsetSec]);
 
   useEffect(() => {
     const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
@@ -475,10 +481,10 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
 
   // Auto-hide controls while playing
   useEffect(() => {
-    if (!playing || loadingMedia || mediaError || currentTime < 1 || !controlsVisible || showOptions || showListsModal || showRatingModal || showChannelModal) return;
+    if (!playing || loadingMedia || currentTime < 1 || !controlsVisible || showOptions || showListsModal || showRatingModal || showChannelModal) return;
     const t = setTimeout(() => setControlsVisible(false), 3200);
     return () => clearTimeout(t);
-  }, [playing, loadingMedia, mediaError, currentTime, controlsVisible, showOptions, showListsModal, showRatingModal, showChannelModal]);
+  }, [playing, loadingMedia, currentTime, controlsVisible, showOptions, showListsModal, showRatingModal, showChannelModal]);
 
   // Media Session API for background playback & lock-screen controls
   useEffect(() => {
@@ -503,12 +509,6 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
 
   const togglePlay = () => {
     const el = videoRef.current;
-    if (mediaError) {
-      recoveryAttemptsRef.current = 0;
-      scheduleRecovery(true);
-      setControlsVisible(true);
-      return;
-    }
     if (!el) return;
     if (el.paused || mutedAutoplay) {
       userPausedRef.current = false;
@@ -600,20 +600,12 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     }
   };
 
-  const handleRetry = () => {
-    // Manual tambem renova token e muda a URL; recarregar a mesma URL
-    // repetia o mesmo 401/502 do redeploy.
-    recoveryAttemptsRef.current = 0;
-    triedAlternativeKeysRef.current = new Set([video.videoKey]);
-    scheduleRecovery(true);
-  };
 
   const handleSelectChannelOption = (option: VideoSourceOption) => {
     const pos = useTranscodeMode
       ? transcodeOffsetSec + (videoRef.current?.currentTime || 0)
       : videoRef.current?.currentTime || currentTime || 0;
     setShowChannelModal(false);
-    setMediaError(false);
     onSwitchSource(option, pos);
   };
 
@@ -717,12 +709,10 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
               onWaiting={() => setLoadingMedia(true)}
               onPlaying={() => {
                 setLoadingMedia(false);
-                setMediaError(false);
                 if (!stableSinceRef.current) stableSinceRef.current = Date.now();
               }}
               onPlay={() => {
                 setLoadingMedia(false);
-                setMediaError(false);
                 setPlaying(true);
                 onPlayStateChange(true, pct);
               }}
@@ -748,6 +738,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
                 recoveryPositionRef.current = ct;
                 if (stableSinceRef.current && Date.now() - stableSinceRef.current > 8000) {
                   recoveryAttemptsRef.current = 0;
+                  recoveryRoundRef.current = 0;
                 }
                 if (dur > 0) setDuration(dur);
                 onPlayStateChange(!el.paused, dur > 0 ? (ct / dur) * 100 : 0);
@@ -771,38 +762,8 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
             </video>
           )}
 
-          {/* Error state with Retry + Alternative Channel Fallback */}
-          {isExpanded && mediaError && (
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-black/85 px-6 text-center"
-            >
-              <p className="font-display text-[17px] font-medium text-white">
-                Não foi possível reproduzir este vídeo
-              </p>
-              <div className="flex flex-wrap items-center justify-center gap-2.5">
-                <button
-                  type="button"
-                  onClick={handleRetry}
-                  className="h-10 rounded-full bg-violet-600 px-5 text-[14px] font-semibold text-white hover:bg-violet-500 transition"
-                >
-                  Tentar de novo
-                </button>
-                {otherSources.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => handleSelectChannelOption(otherSources[0])}
-                    className="h-10 rounded-full yc-surface px-5 text-[14px] font-semibold text-white hover:bg-white/15 transition"
-                  >
-                    Reproduzir por {otherSources[0].channelName}
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
-
           {/* Subtle buffering spinner when active playback stalls */}
-          {loadingMedia && !mediaError && (
+          {loadingMedia && (
             <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-black/35">
               <span className="h-10 w-10 animate-spin rounded-full border-[3px] border-white/25 border-t-white" />
               <span className="text-[13px] font-semibold text-white">Carregando…</span>
