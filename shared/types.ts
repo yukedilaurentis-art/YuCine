@@ -84,6 +84,13 @@ export interface VideoItem {
   // Resultado do catalogo que a pessoa ja tem na fonte: mesmo card, sem
   // duplicar; a fonte so serve para assistir dentro da tela dele.
   hasSource?: boolean;
+  // Identidade estavel da obra na biblioteca (filme/serie + nome + ano),
+  // igual mesmo quando o catalogo traz a mesma obra de lugares diferentes.
+  catalogKey?: string;
+  // Fonte vinculada a este card da biblioteca: Telegram/Drive reconhecido
+  // pelo nome original, nome editado, capa editada, ano e tipo. E daqui
+  // que sai o Assistir; o card continua sendo um so.
+  linkedSource?: VideoItem;
   // Nome que a pessoa editou na mao: nome automatico nunca troca.
   titleIsCustom?: boolean;
   // Nome limpo da serie para pesquisar a capa real na internet ao agrupar.
