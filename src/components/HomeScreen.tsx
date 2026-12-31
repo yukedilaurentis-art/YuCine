@@ -40,6 +40,8 @@ interface HomeScreenProps {
   catalogSeries?: VideoItem[];
   // Fileiras de genero do catalogo: terror, suspense, romance, LGBT...
   catalogGenres?: CatalogGenreRow[];
+  // Fonte interna nativa: só filmes completos do YouTube, mais abaixo.
+  youtubeMovies?: VideoItem[];
   loading: boolean;
   onPlay: (video: VideoItem, queue?: VideoItem[], startAt?: number) => void;
   onToggleFavorite: (video: VideoItem) => void;
@@ -243,6 +245,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   catalogMovies = [],
   catalogSeries = [],
   catalogGenres = [],
+  youtubeMovies = [],
   loading,
   onPlay,
   onToggleFavorite,
@@ -352,6 +355,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     const lancamentos = take(filterList(catalogReleases));
     const series = take(filterList(catalogSeries));
     const filmes = take(filterList(catalogMovies));
+    // Mais pra baixo, depois de Filmes: fonte interna do YouTube. O
+    // take usa as mesmas chaves, então obra já mostrada não duplica.
+    const filmesYoutube = take(filterList(youtubeMovies), 24);
     const genreRows = catalogGenres
       .filter((row) => activeFilter === 'all' || activeFilter === 'movies'
         || activeFilter === 'series' || row.id === activeFilter)
@@ -362,8 +368,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       }))
       .filter((row) => row.items.length > 0);
 
-    return { paraVoce, novidades, lancamentos, series, filmes, genreRows };
-  }, [activeFilter, catalogGenres, catalogMovies, catalogNews, catalogReleases, catalogSeries, filterList, filteredContinue, heroItems]);
+    return { paraVoce, novidades, lancamentos, series, filmes, filmesYoutube, genreRows };
+  }, [activeFilter, catalogGenres, catalogMovies, catalogNews, catalogReleases, catalogSeries, filterList, filteredContinue, heroItems, youtubeMovies]);
 
   const renderRow = (title: string, items: VideoItem[], priorityCount = 0, compact = false) => (
     items.length > 0 && (
@@ -570,6 +576,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
         {/* 6. Filmes (fonte e catálogo) */}
         {renderRow('Filmes', homeRows.filmes)}
+
+        {/* Fonte interna nativa, mais pra baixo na Home */}
+        {renderRow('Filmes do YouTube', homeRows.filmesYoutube)}
 
         {/* 7. Generos rolando para baixo: terror, suspense, romance,
             LGBT, acao, drama e bastante coisa */}

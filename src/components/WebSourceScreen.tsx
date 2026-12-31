@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { workDisplayTitle } from '../../shared/displayTitle';
 import { isRealSourceWork } from '../../shared/workFilter';
-import { ChevronLeft, FileText, Globe, Loader2, Play, Search, Youtube } from 'lucide-react';
+import { ChevronLeft, FileText, Globe, Loader2, Play, Search } from 'lucide-react';
 import type { SeriesOverride, VideoItem, WebSource } from '../../shared/types';
 import { groupDuplicateVideos, withoutTooShortVideos } from '../lib/dedupe';
 import { linkSourceItems } from '../lib/catalogLink';
@@ -90,7 +90,7 @@ export const WebSourceScreen: React.FC<WebSourceScreenProps> = ({
             <ChevronLeft className="h-5 w-5" />
           </button>
           <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl yc-icon-ring text-[var(--yc-text)]">
-            {source.sourceKind === 'youtube' ? <Youtube className="h-5 w-5" /> : source.sourceKind?.startsWith('pdf') ? <FileText className="h-5 w-5" /> : <Globe className="h-5 w-5" />}
+            {source.sourceKind?.startsWith('pdf') ? <FileText className="h-5 w-5" /> : <Globe className="h-5 w-5" />}
           </span>
           <div className="min-w-0 flex-1">
             <h1 className="truncate font-display text-[19px] font-semibold text-[var(--yc-text)]">
@@ -103,9 +103,7 @@ export const WebSourceScreen: React.FC<WebSourceScreenProps> = ({
                 <span className="font-semibold text-emerald-400">Procurando vídeos</span>
               )}
               {' · '}
-              {source.sourceKind === 'youtube'
-                ? 'Reprodução pelo YouTube · o YuCine não hospeda'
-                : `${linkCount} ${linkCount === 1 ? 'link' : 'links'}`}
+              {`${linkCount} ${linkCount === 1 ? 'link' : 'links'}`}
               {indexing && hasVideos ? ' · procurando mais…' : ''}
             </p>
           </div>

@@ -313,7 +313,7 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
           ? <p className="text-[12px] yc-muted">Procurando nas suas fontes</p>
           : effectiveSource?.channelName
             ? <p className="text-[12px] yc-muted">{effectiveSource.source === 'youtube' || effectiveSource.episodes?.some((episode) => episode.source === 'youtube')
-              ? `${effectiveSource.channelName} · reprodução pelo YouTube, o YuCine não hospeda`
+              ? 'YouTube'
               : effectiveSource.channelName}</p>
             : null}
 
