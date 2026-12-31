@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Bookmark, ChevronLeft, Clock, ListVideo, Play, Plus, Trash2 } from 'lucide-react';
 import type { UserWatchList, VideoItem, WatchProgress } from '../../shared/types';
 import { formatDuration, formatRemaining } from '../lib/format';
@@ -9,6 +9,7 @@ export type LibraryTab = 'favorites' | 'lists' | 'continue' | 'history';
 
 interface LibraryScreenProps {
   initialTab?: LibraryTab;
+  tabNonce?: number;
   favorites: VideoItem[];
   lists: UserWatchList[];
   history: WatchProgress[];
@@ -30,6 +31,7 @@ const TABS: Array<{ id: LibraryTab; label: string }> = [
 
 export const LibraryScreen: React.FC<LibraryScreenProps> = ({
   initialTab = 'favorites',
+  tabNonce = 0,
   favorites,
   lists,
   history,
@@ -42,6 +44,8 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
   onClearHistory,
 }) => {
   const [tab, setTab] = useState<LibraryTab>(initialTab);
+  // Tela fica montada escondida: pedido novo de secao troca a aba interna.
+  useEffect(() => { if (tabNonce) setTab(initialTab); }, [tabNonce, initialTab]);
   const [activeListId, setActiveListId] = useState<string | null>(null);
   const [newListName, setNewListName] = useState('');
   const [creating, setCreating] = useState(false);

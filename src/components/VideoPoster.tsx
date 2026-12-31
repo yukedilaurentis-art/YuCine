@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { isSafeMediaUrl, posterGradientFor } from '../lib/format';
 import { getCachedMediaToken, refreshMediaToken, withFreshMediaToken } from '../lib/api';
-import { cleanPosterSearchTitle, fetchWebPoster } from '../lib/webPoster';
+import { cleanPosterSearchTitle, fetchWebPoster, getCachedSeriesPoster } from '../lib/webPoster';
 
 interface VideoPosterProps {
   src?: string;
@@ -17,17 +17,47 @@ interface VideoPosterProps {
   webPosterTitle?: string;
 }
 
-// Capa NUNCA vazia: embaixo de tudo sempre existe um fundo bonito com o
-// titulo. A imagem (Telegram/Drive ou internet) so aparece por cima quando
-// carrega de verdade; se falhar, o fundo continua visivel e tenta de novo
-// com esperas cada vez maiores, passando do tempo em que o servidor lembra
-// a falha, ate a capa entrar.
-const loadedKeys = new Set<string>();
+// Capa NUNCA vazia: embaixo sempre existe fundo bonito com o titulo.
+// Capa ja carregada fica guardada em memoria (blob) pela sessao inteira:
+// sair da Home e voltar mostra a mesma capa na hora, sem baixar de novo,
+// mesmo se a tela remontar ou o token da URL mudar.
+const blobCache = new Map<string, string>();
+const blobInFlight = new Map<string, Promise<string>>();
+const BLOB_CACHE_MAX = 600;
 const RETRY_DELAYS_MS = [600, 1400, 3000, 6000, 12000, 25000];
 
 function normalizeKey(url?: string): string {
   if (!url) return '';
-  return url.split('?')[0];
+  // URL da nossa API: token muda, capa e a mesma. Externa: URL inteira.
+  return url.startsWith('/api/') || url.includes('/api/telegram/') || url.includes('/api/drive/')
+    ? url.split('?')[0]
+    : url;
+}
+
+function isSameOrigin(url: string): boolean {
+  return url.startsWith('/') || url.startsWith(window.location.origin);
+}
+
+function loadPosterBlob(url: string, key: string): Promise<string> {
+  const cached = blobCache.get(key);
+  if (cached) return Promise.resolve(cached);
+  const existing = blobInFlight.get(key);
+  if (existing) return existing;
+  const promise = (async (): Promise<string> => {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`poster ${res.status}`);
+    const blob = await res.blob();
+    if (!blob.size || (blob.type && !blob.type.startsWith('image/'))) throw new Error('poster invalido');
+    const objectUrl = URL.createObjectURL(blob);
+    if (blobCache.size >= BLOB_CACHE_MAX) {
+      const oldest = blobCache.keys().next().value;
+      if (oldest) blobCache.delete(oldest); // sem revogar: pode estar na tela
+    }
+    blobCache.set(key, objectUrl);
+    return objectUrl;
+  })().finally(() => blobInFlight.delete(key));
+  blobInFlight.set(key, promise);
+  return promise;
 }
 
 function isNearBlack(img: HTMLImageElement): boolean {
@@ -46,7 +76,7 @@ function isNearBlack(img: HTMLImageElement): boolean {
     }
     return sum / (px.length / 4) < 7 && max < 24;
   } catch {
-    return false; // imagem externa sem leitura: mantem
+    return false;
   }
 }
 
@@ -62,23 +92,25 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
   webPosterTitle,
 }) => {
   const srcKey = normalizeKey(src);
-  const [displaySrc, setDisplaySrc] = useState<string>(() =>
-    src && isSafeMediaUrl(src) ? withFreshMediaToken(src, getCachedMediaToken()) : ''
-  );
-  // Qual URL carregou de verdade (token novo nao conta como carregada).
-  const [loadedSrc, setLoadedSrc] = useState<string>(() =>
-    srcKey && loadedKeys.has(srcKey) && src && isSafeMediaUrl(src)
-      ? withFreshMediaToken(src, getCachedMediaToken())
-      : ''
-  );
-  const [webPoster, setWebPoster] = useState('');
-  const [webLoaded, setWebLoaded] = useState(false);
+  const searchTitle = webPosterTitle || title;
+  const cachedWeb = preferWebPoster ? getCachedSeriesPoster(searchTitle, year) : '';
+
+  const directSrc = src && (src.startsWith('data:image/') || src.startsWith('blob:')) ? src : '';
+  const [tgSrc, setTgSrc] = useState<string>(() => directSrc || blobCache.get(srcKey) || '');
+  const [tgLoaded, setTgLoaded] = useState<boolean>(() => Boolean(directSrc || blobCache.get(srcKey)));
+  const [webPoster, setWebPoster] = useState<string>(cachedWeb);
+  const [webSrc, setWebSrc] = useState<string>(() => (cachedWeb ? blobCache.get(cachedWeb) || '' : ''));
+  const [webLoaded, setWebLoaded] = useState<boolean>(() => Boolean(cachedWeb && blobCache.get(cachedWeb)));
+  const [webResolved, setWebResolved] = useState<boolean>(Boolean(cachedWeb));
   const [webWanted, setWebWanted] = useState(false);
   const [exhausted, setExhausted] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const attemptsRef = useRef(0);
   const timersRef = useRef<number[]>([]);
-  const lastKeyRef = useRef(srcKey);
   const mountedRef = useRef(true);
+  const lastKeyRef = useRef(srcKey);
+  const webTitleKey = `${preferWebPoster ? 'series' : 'movie'}:${searchTitle}:${year || ''}`;
+  const lastWebTitleRef = useRef(webTitleKey);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -89,8 +121,6 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
     };
   }, []);
 
-  // So troca quando a capa muda de verdade. O fundo bonito fica sempre
-  // embaixo, entao trocar/falhar nunca deixa o card vazio.
   useEffect(() => {
     if (lastKeyRef.current === srcKey) return;
     lastKeyRef.current = srcKey;
@@ -98,53 +128,28 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
     timersRef.current.forEach((t) => window.clearTimeout(t));
     timersRef.current = [];
     setExhausted(false);
-    setWebPoster('');
-    setWebLoaded(false);
-    setWebWanted(false);
-    if (src && isSafeMediaUrl(src)) {
-      const fresh = withFreshMediaToken(src, getCachedMediaToken());
-      setDisplaySrc(fresh);
-      setLoadedSrc(loadedKeys.has(srcKey) ? fresh : '');
-    } else {
-      setDisplaySrc('');
-      setLoadedSrc('');
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    setAttempt(0);
+    const cached = directSrc || blobCache.get(srcKey) || '';
+    setTgSrc(cached);
+    setTgLoaded(Boolean(cached));
   }, [srcKey]);
 
-  const tgLoaded = Boolean(displaySrc) && loadedSrc === displaySrc;
-  const webTitleKey = `${preferWebPoster ? 'series' : 'movie'}:${webPosterTitle || title}:${year || ''}`;
-  const lastWebTitleRef = useRef(webTitleKey);
   useEffect(() => {
     if (lastWebTitleRef.current === webTitleKey) return;
     lastWebTitleRef.current = webTitleKey;
-    setWebPoster('');
-    setWebLoaded(false);
+    const cached = preferWebPoster ? getCachedSeriesPoster(searchTitle, year) : '';
+    setWebPoster(cached);
+    setWebSrc(cached ? blobCache.get(cached) || '' : '');
+    setWebLoaded(Boolean(cached && blobCache.get(cached)));
+    setWebResolved(Boolean(cached));
+    setWebWanted(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [webTitleKey]);
-
-  // Capa da internet: entra quando nao ha capa da fonte, ou depois de
-  // 2 falhas dela (sem esperar esgotar todas as tentativas).
-  useEffect(() => {
-    // Serie: busca a capa real ja na abertura, sem esperar a miniatura falhar.
-    if (webPoster || (tgLoaded && !preferWebPoster)) return;
-    if (!preferWebPoster && !webWanted && displaySrc) return;
-    const searchTitle = webPosterTitle || title;
-    if (!searchTitle.trim()) return;
-    const cleanTitle = cleanPosterSearchTitle(searchTitle);
-    if (cleanTitle.length < 2) return;
-    let active = true;
-    void fetchWebPoster(cleanTitle, year, preferWebPoster).then((art) => {
-      if (active && art) setWebPoster(art);
-    });
-    return () => { active = false; };
-  }, [webWanted, displaySrc, webPoster, tgLoaded, title, webPosterTitle, preferWebPoster, year]);
 
   const scheduleRetry = () => {
     if (!src) { setExhausted(true); return; }
     if (attemptsRef.current >= 1) setWebWanted(true);
     if (attemptsRef.current >= RETRY_DELAYS_MS.length) {
-      // Esgotou a rodada: fundo/internet ficam, e bem depois tenta outra
-      // rodada (com variacao por capa para nao sincronizar todo mundo).
       setExhausted(true);
       let hash = 0;
       for (let i = 0; i < srcKey.length; i++) hash = (hash * 31 + srcKey.charCodeAt(i)) | 0;
@@ -152,10 +157,8 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
         if (!mountedRef.current) return;
         attemptsRef.current = 0;
         setExhausted(false);
-        void refreshMediaToken(true).then((token) => {
-          if (!mountedRef.current) return;
-          const base = withFreshMediaToken(src, token || getCachedMediaToken());
-          setDisplaySrc(`${base}${base.includes('?') ? '&' : '?'}r=${Date.now()}`);
+        void refreshMediaToken(true).then(() => {
+          if (mountedRef.current) setAttempt((a) => a + 1);
         });
       }, 45000 + (Math.abs(hash) % 30000));
       timersRef.current.push(timer);
@@ -163,35 +166,89 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
     }
     const delay = RETRY_DELAYS_MS[attemptsRef.current];
     attemptsRef.current += 1;
-    const attempt = attemptsRef.current;
+    const currentAttempt = attemptsRef.current;
     const timer = window.setTimeout(() => {
       if (!mountedRef.current) return;
-      void refreshMediaToken(attempt > 1).then((token) => {
-        if (!mountedRef.current) return;
-        const base = withFreshMediaToken(src, token || getCachedMediaToken());
-        setDisplaySrc(`${base}${base.includes('?') ? '&' : '?'}r=${attempt}`);
+      void refreshMediaToken(currentAttempt > 1).then(() => {
+        if (mountedRef.current) setAttempt((a) => a + 1);
       });
     }, delay);
     timersRef.current.push(timer);
   };
+  const scheduleRetryRef = useRef(scheduleRetry);
+  scheduleRetryRef.current = scheduleRetry;
 
-  const handleTgError = () => {
-    setLoadedSrc('');
-    if (srcKey) loadedKeys.delete(srcKey);
-    scheduleRetry();
-  };
+  // Capa da internet: serie busca ja na abertura; filme so sem capa da
+  // fonte ou depois de falha dela.
+  useEffect(() => {
+    if (webPoster || (tgLoaded && !preferWebPoster)) { setWebResolved(true); return; }
+    if (!preferWebPoster && !webWanted && src) return;
+    const cleanTitle = cleanPosterSearchTitle(searchTitle || '');
+    if (cleanTitle.length < 2) { setWebResolved(true); return; }
+    let active = true;
+    void fetchWebPoster(cleanTitle, year, preferWebPoster).then((art) => {
+      if (!active) return;
+      if (art) setWebPoster(art);
+      setWebResolved(true);
+    });
+    return () => { active = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [webWanted, webPoster, tgLoaded, preferWebPoster, webTitleKey]);
+
+  // Baixa a capa da internet uma vez e guarda o blob: voltar a tela nao
+  // baixa de novo. Externa sem CORS cai para a URL direta (img exibe igual).
+  useEffect(() => {
+    if (!webPoster) return;
+    const cached = blobCache.get(webPoster);
+    if (cached) { setWebSrc(cached); setWebLoaded(true); return; }
+    let active = true;
+    loadPosterBlob(webPoster, webPoster)
+      .then((objectUrl) => { if (active) { setWebSrc(objectUrl); setWebLoaded(true); } })
+      .catch(() => { if (active) setWebSrc(webPoster); });
+    return () => { active = false; };
+  }, [webPoster]);
+
+  // Miniatura da fonte. Serie com capa da internet nao baixa a miniatura
+  // junto (disputava banda e atrasava as duas): so busca se a capa da
+  // internet nao vier, ou demorar mais de 1,2s.
+  const [tgDelayPassed, setTgDelayPassed] = useState(false);
+  useEffect(() => {
+    setTgDelayPassed(false);
+    if (!preferWebPoster || webPoster) return;
+    const timer = window.setTimeout(() => setTgDelayPassed(true), 1200);
+    return () => window.clearTimeout(timer);
+  }, [preferWebPoster, webPoster, srcKey]);
+
+  const tgWanted = !preferWebPoster || webResolved && !webPoster || tgDelayPassed;
+  useEffect(() => {
+    if (!src || directSrc || !isSafeMediaUrl(src) || exhausted || !tgWanted) return;
+    const cached = blobCache.get(srcKey);
+    if (cached) { setTgSrc(cached); setTgLoaded(true); return; }
+    let active = true;
+    const base = withFreshMediaToken(src, getCachedMediaToken());
+    const url = attempt ? `${base}${base.includes('?') ? '&' : '?'}r=${attempt}` : base;
+    loadPosterBlob(url, srcKey)
+      .then((objectUrl) => { if (active) { setTgSrc(objectUrl); setTgLoaded(true); } })
+      .catch(() => {
+        if (!active) return;
+        if (!isSameOrigin(url)) { setTgSrc(url); return; } // img direta decide
+        scheduleRetryRef.current();
+      });
+    return () => { active = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [srcKey, attempt, exhausted, tgWanted]);
 
   const aspectClass = aspect === 'hero' ? 'aspect-[16/10]' : 'aspect-[3/4]';
   const fallbackTitle = (title || channelName || 'YuCine').trim();
   const initial = fallbackTitle.replace(/^[^A-Za-zÀ-ÿ0-9]+/, '').charAt(0).toUpperCase() || 'Y';
+  const showWeb = Boolean(webSrc) && (!tgLoaded || preferWebPoster);
+  const showTg = Boolean(tgSrc) && !(preferWebPoster && webLoaded);
 
   return (
     <div
       className={`relative overflow-hidden ${aspectClass} ${className}`}
       style={{ background: posterGradientFor(fallbackTitle) }}
     >
-      {/* Fundo sempre presente: gradiente bonito + inicial + titulo.
-          Destaque (hero) nao repete o titulo pequeno, so o desenho. */}
       <div className="absolute inset-0 select-none" aria-hidden="true">
         <div
           className="absolute inset-0"
@@ -217,43 +274,55 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
         )}
       </div>
 
-      {/* Capa da internet por baixo da capa da fonte: a que carregar
-          primeiro aparece; a da fonte, se entrar depois, cobre. */}
-      {webPoster && (!tgLoaded || preferWebPoster) && (
+      {showWeb && (
         <img
-          src={webPoster}
-          alt={title}
-          loading="lazy"
-          decoding="async"
-          referrerPolicy="no-referrer"
-          onLoad={(e) => {
-            if (isNearBlack(e.currentTarget)) { setWebPoster(''); setWebLoaded(false); return; }
-            setWebLoaded(true);
-          }}
-          onError={() => { setWebPoster(''); setWebLoaded(false); }}
-          className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-200 ${preferWebPoster ? 'z-10' : ''} ${
-            webLoaded ? 'opacity-100' : 'opacity-0'
-          }`}
-        />
-      )}
-
-      {displaySrc && !exhausted && (
-        <img
-          src={displaySrc}
+          src={webSrc}
           alt={title}
           loading={priority ? 'eager' : 'lazy'}
           fetchPriority={priority ? 'high' : 'auto'}
           decoding="async"
           referrerPolicy="no-referrer"
           onLoad={(e) => {
-            if (isNearBlack(e.currentTarget)) { handleTgError(); return; }
-            if (srcKey) loadedKeys.add(srcKey);
-            setLoadedSrc(displaySrc);
+            if (isNearBlack(e.currentTarget)) {
+              blobCache.delete(webPoster);
+              setWebPoster(''); setWebSrc(''); setWebLoaded(false); setWebResolved(true);
+              return;
+            }
+            setWebLoaded(true);
           }}
-          onError={handleTgError}
-          className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-200 ${
-            tgLoaded ? 'opacity-100' : 'opacity-0'
+          onError={() => {
+            blobCache.delete(webPoster);
+            setWebPoster(''); setWebSrc(''); setWebLoaded(false); setWebResolved(true);
+          }}
+          className={`absolute inset-0 h-full w-full object-cover ${preferWebPoster ? 'z-10' : ''} ${
+            webLoaded ? 'opacity-100' : 'opacity-0'
           }`}
+        />
+      )}
+
+      {showTg && (
+        <img
+          src={tgSrc}
+          alt={title}
+          loading={priority ? 'eager' : 'lazy'}
+          fetchPriority={priority ? 'high' : 'auto'}
+          decoding="async"
+          referrerPolicy="no-referrer"
+          onLoad={(e) => {
+            if (isNearBlack(e.currentTarget)) {
+              blobCache.delete(srcKey);
+              setTgSrc(''); setTgLoaded(false);
+              scheduleRetryRef.current();
+              return;
+            }
+            setTgLoaded(true);
+          }}
+          onError={() => {
+            blobCache.delete(srcKey);
+            setTgSrc(''); setTgLoaded(false);
+            scheduleRetryRef.current();
+          }}
+          className={`absolute inset-0 h-full w-full object-cover ${tgLoaded ? 'opacity-100' : 'opacity-0'}`}
         />
       )}
     </div>
