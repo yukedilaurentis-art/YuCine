@@ -68,7 +68,11 @@ async function bootstrap() {
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({
+    limit: '2mb',
+    type: (req) => !(req.url?.startsWith('/api/web-source/import-pdf') && req.headers['x-file-name'])
+      && String(req.headers['content-type'] || '').includes('json'),
+  }));
 
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -273,10 +277,22 @@ async function bootstrap() {
 
   // Importar PDF: arquivo do aparelho (só processa em memória, não
   // guarda) ou link do PDF. Um PDF = uma fonte só.
+  const importFileBody = express.raw({
+    // Qualquer arquivo do aparelho, qualquer tipo que o sistema mandar.
+    // Link continua JSON. Arquivo só processa em memória, não guarda.
+    type: (req) => Boolean(req.headers['x-file-name'])
+      || !String(req.headers['content-type'] || '').includes('json'),
+    limit: '512mb',
+  });
   app.post(
     '/api/web-source/import-pdf',
     requireFirebaseAuth,
-    express.raw({ type: ['application/pdf', 'application/octet-stream'], limit: '128mb' }),
+    (req, res, next) => {
+      importFileBody(req, res, () => {
+        if (!Buffer.isBuffer(req.body) && req.headers['x-file-name']) req.body = Buffer.alloc(0);
+        next();
+      });
+    },
     async (req: AuthedRequest, res) => {
       await handlePdfImport(req, res, issueMediaToken(req.user!.uid));
     },
