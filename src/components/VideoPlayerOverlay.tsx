@@ -20,7 +20,7 @@ import { formatDuration } from '../lib/format';
 import { episodeLabel, withoutTooShortVideos } from '../lib/dedupe';
 import { VideoPoster } from './VideoPoster';
 import { EpisodeEditButton } from './EpisodeEdit';
-import { notifyPlaybackActive, prefetchVideoStart, refreshMediaToken, withFreshMediaToken } from '../lib/api';
+import { cancelPrefetchVideoStart, notifyPlaybackActive, prefetchVideoStart, refreshMediaToken, withFreshMediaToken } from '../lib/api';
 import { beginPlaybackActivity } from '../lib/playbackActivity';
 import { PlayerControls } from './PlayerControls';
 import { episodeDisplayTitle, workDisplayTitle } from '../../shared/displayTitle';
@@ -460,6 +460,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   // no iPhone quando o gesto se perde na busca do token).
   useEffect(() => {
     if (!activeSrc || needsHlsJs) return;
+    cancelPrefetchVideoStart(activeSrc);
     const t = window.setTimeout(() => attemptPlay(), 60);
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
