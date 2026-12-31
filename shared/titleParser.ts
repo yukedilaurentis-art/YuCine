@@ -35,7 +35,25 @@ const ORDINAL_WORDS: Record<string, number> = {
   quarta: 4, quarto: 4, quinta: 5, quinto: 5, sexta: 6, sexto: 6,
   setima: 7, setimo: 7, oitava: 8, oitavo: 8, nona: 9, nono: 9,
   decima: 10, decimo: 10, undecima: 11, duodecima: 12,
+  first: 1, second: 2, third: 3, fourth: 4, fifth: 5, sixth: 6,
+  seventh: 7, eighth: 8, ninth: 9, tenth: 10, eleventh: 11, twelfth: 12,
+  thirteenth: 13, fourteenth: 14, fifteenth: 15, sixteenth: 16,
+  seventeenth: 17, eighteenth: 18, nineteenth: 19, twentieth: 20,
 };
+
+const CARDINAL_WORDS: Record<string, number> = {
+  um: 1, uma: 1, dois: 2, duas: 2, tres: 3, quatro: 4, cinco: 5,
+  seis: 6, sete: 7, oito: 8, nove: 9, dez: 10, onze: 11, doze: 12,
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7,
+  eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13,
+  fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18,
+  nineteen: 19, twenty: 20,
+};
+
+function wordNumber(word: string): number | undefined {
+  const key = word.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  return ORDINAL_WORDS[key] || CARDINAL_WORDS[key];
+}
 
 function romanToNumber(roman: string): number {
   const values: Record<string, number> = { I: 1, V: 5, X: 10, L: 50 };
@@ -56,6 +74,21 @@ function romanToNumber(roman: string): number {
 export function normalizeSeasonText(raw: string): string {
   let text = (raw || '').normalize('NFKC');
   text = text.replace(/(season|temporada|temp)(\d{1,3})(episode|episodio|ep)(\d{1,5})/gi, '$1 $2 $3 $4');
+  // Ingles: "1st season", "season 1st", "2nd episode", "episode 2nd".
+  text = text.replace(/\b(\d{1,3})(?:st|nd|rd|th)\s+(season|temporada|episode|epis[oó]dio)\b/gi, '$2 $1');
+  text = text.replace(/\b(season|temporada|episode|epis[oó]dio)\s+(\d{1,5})(?:st|nd|rd|th)\b/gi, '$1 $2');
+  // Palavra antes ou depois: "first season", "season one", "temporada um",
+  // "second episode", "episode two", "episodio um" (edicao manual tambem).
+  const cardinalWords = Object.keys(CARDINAL_WORDS).join('|');
+  const ordinalWords = Object.keys(ORDINAL_WORDS).join('|');
+  text = text.replace(
+    new RegExp(`\\b(season|temporada|episode|epis[oó]dio)\\s+(${cardinalWords})\\b`, 'gi'),
+    (_m, label: string, word: string) => `${label} ${wordNumber(word) || 1}`
+  );
+  text = text.replace(
+    new RegExp(`\\b(${ordinalWords})\\s+(season|temporada|episode|epis[oó]dio)\\b`, 'gi'),
+    (_m, word: string, label: string) => `${label} ${wordNumber(word) || 1}`
+  );
   text = text.replace(/\b(\d{1,3})\s*[ªº°a]\s+(temporada|season)\b/gi, 'temporada $1');
   text = text.replace(/\b(\d{1,5})\s*[º°o]\s+(epis[oó]dio|cap[ií]tulo)\b/gi, 'episodio $1');
   text = text.replace(
@@ -158,7 +191,7 @@ export function parseEpisodeMetadata(rawText: string): {
 
   // Patterns ordered from most explicit to general:
   // S01E02, T01E02, S1 E2, 1x02
-  const seMatch = source.match(/\b(?:[st]\s*:?\s*(\d{1,3})[\s._\-–—:|]*(?:ep|e|x)\s*:?\s*(\d{1,5})|(\d{1,3})\s*x\s*(\d{1,5}))\b/i);
+  const seMatch = source.match(/(?:^|[\s[\]():|\-–—#])(?:[st]\s*:?\s*(\d{1,3})[\s._\-–—:|[\](){}]*(?:ep|xe|ex|e|x)\s*:?\s*(\d{1,5})(?:\s*(?:ep|e|x)\s*\d{1,5})?|(\d{1,3})\s*x\s*(\d{1,5}))\b/i);
   if (seMatch) {
     seasonNumber = Number.parseInt(seMatch[1] || seMatch[3] || '1', 10);
     episodeNumber = Number.parseInt(seMatch[2] || seMatch[4], 10);
@@ -168,7 +201,7 @@ export function parseEpisodeMetadata(rawText: string): {
   // Temporada 13 Episodio 1, T13 EP01, Season 2 Episode 3
   if (!episodeNumber) {
     const longMatch = source.match(
-      /\b(?:temporada|season|temp|t)\.?\s*:?\s*0*(\d{1,3})\b[\s._\-–—:|,]*(?:episode|ep(?:is[oó]dio)?|cap(?:[ií]tulo)?|e)\.?\s*[-:#]?\s*0*(\d{1,5})\b/i
+      /\b(?:temporada|season|series|temp|[st])\.?\s*:?\s*0*(\d{1,3})\b[\s._\-–—:|,[\](){}]*(?:episode|ep(?:is[oó]dio)?|cap(?:[ií]tulo)?|e)\.?\s*[-:#]?\s*0*(\d{1,5})\b/i
     );
     if (longMatch) {
       seasonNumber = Number.parseInt(longMatch[1], 10);
@@ -180,7 +213,7 @@ export function parseEpisodeMetadata(rawText: string): {
   // Episodio 1 da Temporada 13 / EP01 T13 (ordem invertida na legenda)
   if (!episodeNumber) {
     const reverseMatch = source.match(
-      /\b(?:episode|ep(?:is[oó]dio)?|cap(?:[ií]tulo)?)\.?\s*[-:#]?\s*0*(\d{1,5})\b[\s._\-–—:|,]*(?:da\s+|de\s+)?(?:temporada|season|temp|t)\.?\s*:?\s*0*(\d{1,3})\b/i
+      /\b(?:episode|ep(?:is[oó]dio)?|cap(?:[ií]tulo)?|e)\.?\s*[-:#]?\s*0*(\d{1,5})\b[\s._\-–—:|,[\](){}]*(?:da\s+|de\s+|of\s+)?(?:temporada|season|series|temp|[st])\.?\s*:?\s*0*(\d{1,3})\b/i
     );
     if (reverseMatch) {
       episodeNumber = Number.parseInt(reverseMatch[1], 10);
@@ -192,12 +225,24 @@ export function parseEpisodeMetadata(rawText: string): {
   // 13a temporada, episodio 1
   if (!episodeNumber) {
     const ordinalMatch = source.match(
-      /\b0*(\d{1,3})\s*[ªº°a]?\s*(?:temporada|season)\b[\s._\-–—:|,]*(?:episode|ep(?:is[oó]dio)?|cap(?:[ií]tulo)?|e)\.?\s*[-:#]?\s*0*(\d{1,5})\b/i
+      /\b0*(\d{1,3})\s*[ªº°a]?\s*(?:temporada|season)\b[\s._\-–—:|,[\](){}]*(?:episode|ep(?:is[oó]dio)?|cap(?:[ií]tulo)?|e)\.?\s*[-:#]?\s*0*(\d{1,5})\b/i
     );
     if (ordinalMatch) {
       seasonNumber = Number.parseInt(ordinalMatch[1], 10);
       episodeNumber = Number.parseInt(ordinalMatch[2], 10);
       matchedToken = ordinalMatch[0];
+    }
+  }
+
+  // S01 - 02 / Season 1 - 02 (temporada com episodio solto depois)
+  if (!episodeNumber) {
+    const bareMatch = source.match(
+      /\b(?:temporada|season|series|temp|[st])\.?\s*:?\s*0*(\d{1,3})\b[\s._\-–—:|,\[\](){}]+0*(\d{1,5})\b/i
+    );
+    if (bareMatch) {
+      seasonNumber = Number.parseInt(bareMatch[1], 10);
+      episodeNumber = Number.parseInt(bareMatch[2], 10);
+      matchedToken = bareMatch[0];
     }
   }
 
@@ -256,7 +301,9 @@ export function parseEpisodeMetadata(rawText: string): {
   let seriesPart = matchedToken ? source.replace(matchedToken, ' ') : source;
   if (episodeTitle) seriesPart = seriesPart.replace(episodeTitle, ' ');
   seriesPart = seriesPart
-    .replace(/\b(?:temp(?:orada)?|season)\.?\s*:?\s*0*\d{1,3}\b/gi, ' ')
+    .replace(/\b(?:temp(?:orada)?|season|series)\.?\s*:?\s*0*\d{1,3}\b/gi, ' ')
+    .replace(/(?:^|[\s[\]():|\-–—#])[st]\s*:?\s*0*\d{1,3}(?=$|[\s[\]():|\-–—#])/gi, ' ')
+    .replace(/[\[\](){}]/g, ' ')
     .replace(/\[[^\]]*\]/g, ' ')
     .replace(/\((?:19|20)\d{2}\)/g, ' ')
     .replace(/\b(2160p|1080p|720p|480p|360p|dublado|legendado|dual[\s-]*audio|dual|dub|leg|nacional|pt-?br|hd|full\s*hd|completo|novelinha|dorama|mini\s*serie)\b/gi, ' ')
