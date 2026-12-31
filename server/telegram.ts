@@ -4,6 +4,9 @@ import type { Request, Response } from 'express';
 import { Api, TelegramClient } from 'telegram';
 import { StringSession } from 'telegram/sessions/index.js';
 import { promisify } from 'util';
+import fs from 'fs';
+import path from 'path';
+import crypto from 'crypto';
 import { parseCleanMediaTitle } from '../shared/titleParser.js';
 import type { ChannelItem, TelegramStatus, VideoItem } from '../shared/types.js';
 import { issueInternalStreamToken } from './auth.js';
@@ -132,18 +135,36 @@ async function resolveChannelEntity(client: TelegramClient, channelId: string): 
 
 // Mesma capa pedida por varias fileiras ao mesmo tempo = um download so.
 // Falha fica lembrada por 10 min para nao martelar o Telegram.
+const POSTER_CACHE_DIR = process.env.POSTER_CACHE_DIR || '/tmp/yucine-poster-cache';
+function posterDiskPath(key: string) { return path.join(POSTER_CACHE_DIR, crypto.createHash('sha256').update(key).digest('hex') + '.jpg'); }
+async function readPosterDisk(key: string): Promise<CachedBuffer | null> {
+  if (!key.includes(':th:') && !key.includes(':ch:')) return null;
+  try { const data = await fs.promises.readFile(posterDiskPath(key)); return data.length ? { data, contentType: 'image/jpeg', fetchedAt: Date.now() } : null; } catch { return null; }
+}
+function writePosterDisk(key: string, data: Buffer) {
+  if (!key.includes(':th:') && !key.includes(':ch:')) return;
+  void fs.promises.mkdir(POSTER_CACHE_DIR, { recursive: true }).then(() => fs.promises.writeFile(posterDiskPath(key), data)).catch(() => undefined);
+}
+export function warmVideoPosters(uid: string, items: VideoItem[]) {
+  const queue = items.slice(0, 36);
+  let i = 0;
+  const worker = async () => { while (i < queue.length) { const it = queue[i++]; const m = it.posterUrl.match(/\/poster\/([^/]+)\/(\d+)/); if (m) await getVideoPosterBuffer(uid, decodeURIComponent(m[1]), Number(m[2])).catch(() => null); } };
+  void Promise.all([worker(), worker(), worker(), worker(), worker(), worker()]);
+}
 async function dedupeMedia(
   cacheKey: string,
   load: () => Promise<CachedBuffer | null>
 ): Promise<CachedBuffer | null> {
   const hit = mediaCache.get(cacheKey);
   if (hit) return hit;
+  const disk = await readPosterDisk(cacheKey);
+  if (disk) { setMediaCache(cacheKey, disk); return disk; }
   if (Date.now() - (mediaNegativeAt.get(cacheKey) || 0) < MEDIA_NEGATIVE_TTL_MS) return null;
   const existing = mediaInFlight.get(cacheKey);
   if (existing) return existing;
   const promise = load()
     .then((out) => {
-      if (out) setMediaCache(cacheKey, out);
+      if (out) { setMediaCache(cacheKey, out); writePosterDisk(cacheKey, out.data); }
       else mediaNegativeAt.set(cacheKey, Date.now());
       return out;
     })
@@ -577,7 +598,15 @@ export async function getVideoPosterBuffer(uid: string, channelId: string, messa
 
     let buf: Buffer | string | undefined;
     if (msg.media instanceof Api.MessageMediaPhoto) {
-      buf = await entry.client.downloadMedia(msg, {});
+      const sizes = (msg.media.photo instanceof Api.Photo ? msg.media.photo.sizes : []) as Api.TypePhotoSize[];
+      const widthOf = (x: Api.TypePhotoSize) => ('w' in x ? Number(x.w || 0) : 0);
+      const usable = sizes.filter((t) => !(t instanceof Api.PhotoSizeEmpty) && widthOf(t) > 0).sort((a, b) => widthOf(a) - widthOf(b));
+      const chosen = usable.find((t) => widthOf(t) >= 320) || usable[usable.length - 1];
+      buf = chosen ? await entry.client.downloadMedia(msg, { thumb: chosen }) : await entry.client.downloadMedia(msg, {});
+      if (!buf || (typeof buf !== 'string' && buf.length < 800)) {
+        const full = await entry.client.downloadMedia(msg, {});
+        if (full && typeof full !== 'string' && full.length) buf = full;
+      }
     } else if (msg.media instanceof Api.MessageMediaDocument && msg.media.document instanceof Api.Document) {
       const thumbs = msg.media.document.thumbs || [];
       // Tenta da maior miniatura do video para a menor ate vir imagem de verdade.
@@ -668,6 +697,7 @@ export async function getChannelVideos(
       if (items.length >= limit) break;
     }
 
+    warmVideoPosters(uid, items);
     return {
       items,
       nextOffsetId: msgList.length >= 20 ? lastId : 0,
@@ -732,7 +762,9 @@ export async function searchTelegramVideos(
     for (const group of batch) results.push(...group);
   }
 
-  return results.sort((a, b) => (b.date || 0) - (a.date || 0));
+  const sorted = results.sort((a, b) => (b.date || 0) - (a.date || 0));
+  warmVideoPosters(uid, sorted);
+  return sorted;
 }
 
 function normalizePlayableMime(rawMime: string, fileName = ''): string {
