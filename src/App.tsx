@@ -46,6 +46,7 @@ import {
   refreshMediaToken,
   requestTelegramCode,
   requestTelegramDisconnect,
+  findWebSourceItems,
   scanWebSource,
   searchTelegramApi,
   submitTelegramSignIn,
@@ -678,6 +679,36 @@ function YuCineApp() {
     const genres = catalogHome.genres.map((row) => ({ ...row, items: takePool(row.items) }));
     return { releases, news, movies, series, genres, highlights, nowPlaying, upcoming, trendingMovies, trendingSeries, popularMovies, popularSeries, newEpisodes };
   }, [catalogHome, homeCombined, effectiveSeriesOverrides]);
+  const catalogRecommendations = useMemo(() => {
+    if (!openCatalog) return [];
+    const kind = openCatalog.catalogKind || openCatalog.kindOverride;
+    const genres = new Set((openCatalog.genre || '').split('·').map((g) => g.trim().toLowerCase()).filter(Boolean));
+    const seen = new Set<string>();
+    return [...searchResults, ...catalogPool]
+      .filter((candidate) => {
+        if (candidate.videoKey === openCatalog.videoKey) return false;
+        if (candidate.title.toLowerCase() === openCatalog.title.toLowerCase()
+          && (!candidate.year || !openCatalog.year || candidate.year === openCatalog.year)) return false;
+        const key = candidate.catalogKey || candidate.videoKey;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return Boolean(candidate.posterUrl);
+      })
+      .sort((a, b) => {
+        const score = (candidate: VideoItem) => {
+          let value = 0;
+          if ((candidate.catalogKind || candidate.kindOverride) === kind) value += 40;
+          for (const genre of (candidate.genre || '').split('·').map((g) => g.trim().toLowerCase())) {
+            if (genres.has(genre)) value += 15;
+          }
+          if (candidate.hasSource) value += 8;
+          value += Math.min(10, candidate.rating || 0);
+          return value;
+        };
+        return score(b) - score(a);
+      })
+      .slice(0, 24);
+  }, [openCatalog, searchResults, catalogPool]);
   const linkedHomeItems = useMemo(
     () => linkSourceItems(homeCombined, catalogPool, effectiveSeriesOverrides),
     [homeCombined, catalogPool, effectiveSeriesOverrides]
@@ -782,6 +813,8 @@ function YuCineApp() {
   linkedHomeItemsRef.current = linkedHomeItems;
   const effectiveSeriesOverridesRef = useRef<SeriesOverride[]>([]);
   effectiveSeriesOverridesRef.current = effectiveSeriesOverrides;
+  const webSourcesRef = useRef<WebSource[]>([]);
+  webSourcesRef.current = prefs.webSources || [];
   const catalogPoolRef = useRef<VideoItem[]>([]);
   catalogPoolRef.current = catalogPool;
 
@@ -982,43 +1015,67 @@ function YuCineApp() {
           || (rawVideo.catalogKey ? catalogSourceByKeyRef.current.get(rawVideo.catalogKey) : undefined)
           || findSourceForCatalog(linked, homeCombinedRef.current, overrides);
         setCatalogSource(local || null);
-        if (local) {
+        const isSeries = (linked.catalogKind || linked.kindOverride) === 'series';
+        if (local && !isSeries) {
           setOpenCatalog(linkCatalogCard(linked, [local], overrides));
           return;
         }
-        if (telegramStatus.connected && user && !user.isAnonymous) {
+        const webSources = webSourcesRef.current;
+        const canTelegram = telegramStatus.connected && user && !user.isAnonymous;
+        if (canTelegram || webSources.length) {
           setCatalogSearchingSource(true);
           try {
-            // Procura pelo nome da biblioteca, nome original e nome
-            // editado. Canal sem nome na legenda nao volta por nome:
-            // a edicao guardada aponta o canal, entao ele e lido e
-            // agrupado, e o nome editado faz o vinculo.
             const terms = catalogSearchTerms(linked, overrides);
             const overrideChannels = overrideChannelsForCatalog(linked, overrides)
               .filter((entry) => !hiddenIdsRef.current.has(entry.channelId));
-            const [searched, channelItems] = await Promise.all([
-              Promise.all(terms.map((term) =>
-                searchTelegramApi(term, undefined, telegramSourcesRef.current).catch(() => [] as VideoItem[]))),
-              Promise.all(overrideChannels.map(async (entry) => {
-                const [byName, page] = await Promise.all([
-                  entry.title
-                    ? searchTelegramApi(entry.title, entry.channelId, telegramSourcesRef.current).catch(() => [] as VideoItem[])
-                    : Promise.resolve([] as VideoItem[]),
-                  fetchTelegramChannelVideos(entry.channelId, 0, 200, true)
-                    .then((res) => res.items)
-                    .catch(() => [] as VideoItem[]),
-                ]);
-                return [...byName, ...page];
-              })),
+            const [searched, channelItems, webFound] = await Promise.all([
+              canTelegram
+                ? Promise.all(terms.map((term) =>
+                  searchTelegramApi(term, undefined, telegramSourcesRef.current).catch(() => [] as VideoItem[])))
+                : Promise.resolve([] as VideoItem[][]),
+              canTelegram
+                ? Promise.all(overrideChannels.map(async (entry) => {
+                  const [byName, page] = await Promise.all([
+                    entry.title
+                      ? searchTelegramApi(entry.title, entry.channelId, telegramSourcesRef.current).catch(() => [] as VideoItem[])
+                      : Promise.resolve([] as VideoItem[]),
+                    fetchTelegramChannelVideos(entry.channelId, 0, 200, true)
+                      .then((res) => res.items)
+                      .catch(() => [] as VideoItem[]),
+                  ]);
+                  return [...byName, ...page];
+                }))
+                : Promise.resolve([] as VideoItem[][]),
+              (async () => {
+                if (!webSources.length) return [] as VideoItem[];
+                if (!auth.currentUser) await loginAsGuest().catch(() => undefined);
+                if (!auth.currentUser) return [] as VideoItem[];
+                return findWebSourceItems(webSources.map((source) => source.url), terms);
+              })(),
             ]);
+            if (webFound.length) {
+              const nextSources = webSourcesRef.current.map((source) => {
+                const fresh = webFound.filter((item) => item.channelId === source.id);
+                if (!fresh.length) return source;
+                const byKey = new Map(source.items.map((item) => [item.videoKey, item]));
+                for (const item of fresh) byKey.set(item.videoKey, item);
+                return { ...source, items: [...byKey.values()], updatedAt: Date.now() };
+              });
+              webSourcesRef.current = nextSources;
+              saveWebSourcesLocal(nextSources);
+              setPrefs((prev) => ({ ...prev, webSources: nextSources }));
+              if (user && !user.isAnonymous) {
+                void saveUserPreferences(user.uid, { webSources: nextSources }).catch(() => undefined);
+              }
+            }
             const found = groupDuplicateVideos(
-              [...searched.flat(), ...channelItems.flat()]
+              [...searched.flat(), ...channelItems.flat(), ...webFound]
                 .filter(longEnough)
                 .filter((v) => !hiddenIdsRef.current.has(v.channelId))
                 .filter((v) => (v.source !== 'telegram' && v.source !== 'drive')
                   || sourceKindEnabled(kindOfItem(v), telegramSourcesRef.current))
             );
-            const source = findSourceForCatalog(linked, found, overrides);
+            const source = findSourceForCatalog(linked, found, overrides) || local;
             setCatalogSource(source);
             if (source) {
               catalogSourceByKeyRef.current.set(linked.videoKey, source);
@@ -1027,7 +1084,7 @@ function YuCineApp() {
                 ? linkCatalogCard(prev, [source], overrides)
                 : prev);
             }
-          } catch { setCatalogSource(null); }
+          } catch { if (!local) setCatalogSource(null); }
           finally { setCatalogSearchingSource(false); }
         }
         return;
@@ -1622,7 +1679,7 @@ function YuCineApp() {
     const res = await scanWebSource(url);
     if (!res.ok) return { ok: false, error: res.error };
     const source = normalizeWebSources([res.source])[0];
-    if (!source?.items.length) return { ok: false, error: 'Não há vídeos nesse site.' };
+    if (!source) return { ok: false, error: 'Não foi possível ler esse site agora.' };
     const next = mergeWebSourceLists(
       (prefs.webSources || []).filter((item) => item.id !== source.id && item.url !== source.url),
       [source]
@@ -1641,9 +1698,10 @@ function YuCineApp() {
       ...res.source,
       id: source.id,
       addedAt: source.addedAt,
-      items: res.source.items.map((item) => ({ ...item, channelId: source.id })),
+      // Atualizar nao apaga o que ja foi achado obra por obra.
+      items: source.items,
     }])[0];
-    if (!fresh?.items.length) return { ok: false, error: 'Não há vídeos nesse site.' };
+    if (!fresh) return { ok: false, error: 'Não foi possível reler esse site agora.' };
     const next = (prefs.webSources || []).map((item) => item.id === source.id ? fresh : item);
     await handleUpdatePrefs({ webSources: next });
     return { ok: true };
@@ -1785,7 +1843,6 @@ function YuCineApp() {
             setActiveTab('channels');
           }}
           onOpenProfile={() => setActiveTab('profile')}
-          onEditEpisode={setEditingItem}
           onOpenLibrary={(section) => {
             setLibraryTab(section);
             setLibraryTabNonce((n) => n + 1);
@@ -1806,7 +1863,6 @@ function YuCineApp() {
           onQueryChange={setSearchQuery}
           onSearchSubmit={(q) => void runSearch(q)}
           onPlay={(v, q) => void handlePlayVideo(v, q)}
-          onEditEpisode={setEditingItem}
         />
         </div>
       )}
@@ -1850,7 +1906,6 @@ function YuCineApp() {
           onOpenTelegramSettings={() => setSettingsOpen('telegram')}
           seriesOverrides={effectiveSeriesOverrides}
           catalogItems={catalogPool}
-          onEditEpisode={setEditingItem}
         />
         </div>
       )}
@@ -1872,7 +1927,6 @@ function YuCineApp() {
             setHistory((prev) => prev.filter((h) => h.videoKey !== key));
             if (user) await removeProgressFromCloud(user.uid, key).catch(() => undefined);
           }}
-          onEditEpisode={setEditingItem}
           onClearHistory={async () => {
             const keys = history.map((h) => h.videoKey);
             setHistory([]);
@@ -2053,7 +2107,6 @@ function YuCineApp() {
           lists={visibleSavedLists}
           onToggleListVideo={(listId, series) => void handleToggleListVideo(listId, series)}
           onCreateListWithVideo={(name, series) => void handleCreateListWithVideo(name, series)}
-          onEditEpisode={setEditingItem}
         />
       )}
 
@@ -2066,7 +2119,7 @@ function YuCineApp() {
           userRating={ratings[normalizeMediaKey(openCatalog.title, openCatalog.year)]?.stars || 0}
           userRatingComment={ratings[normalizeMediaKey(openCatalog.title, openCatalog.year)]?.comment || ''}
           lists={visibleSavedLists}
-          recommendations={catalogPool}
+          recommendations={catalogRecommendations}
           history={visibleHistory}
           onBack={() => setOpenCatalog(null)}
           onWatch={(video, queue, startAt) => void handlePlayVideo(video, queue, startAt)}
@@ -2074,7 +2127,6 @@ function YuCineApp() {
           onToggleListVideo={handleToggleListVideo}
           onCreateListWithVideo={handleCreateListWithVideo}
           onRate={(item, stars, comment) => void handleRateVideo(item, stars, comment)}
-          onEdit={setEditingItem}
         />
       )}
 
@@ -2109,7 +2161,6 @@ function YuCineApp() {
           onSelectVideo={(next) => void handlePlayVideo(next, playerQueue, 0, playerExpanded)}
           onProgress={(pos, dur) => void handleSaveProgress(pos, dur)}
           onPlayStateChange={() => undefined}
-          onEditEpisode={setEditingItem}
         />
       )}
     </div>
