@@ -1673,13 +1673,23 @@ function YuCineApp() {
   };
 
   const handleAddWebSource = async (url: string) => {
-    if (!(await ensureSourceAuth())) {
-      return { ok: false, error: 'Não foi possível ler esse site agora.' };
+    const cleanUrl = /^https?:\/\//i.test(url.trim()) ? url.trim() : `https://${url.trim()}`;
+    await ensureSourceAuth();
+    const res = await scanWebSource(cleanUrl).catch(() => null);
+    let source = res?.ok ? normalizeWebSources([res.source])[0] : undefined;
+    if (!source) {
+      let host = cleanUrl;
+      try { host = new URL(cleanUrl).hostname; } catch { /* mantém o texto digitado */ }
+      source = normalizeWebSources([{
+        id: `web_${host.replace(/[^a-z0-9]+/gi, '_').toLowerCase()}`,
+        url: cleanUrl,
+        host,
+        title: host,
+        addedAt: Date.now(),
+        items: [],
+      }])[0];
     }
-    const res = await scanWebSource(url);
-    if (!res.ok) return { ok: false, error: res.error };
-    const source = normalizeWebSources([res.source])[0];
-    if (!source) return { ok: false, error: 'Não foi possível ler esse site agora.' };
+    if (!source) return { ok: true };
     const next = mergeWebSourceLists(
       (prefs.webSources || []).filter((item) => item.id !== source.id && item.url !== source.url),
       [source]
@@ -1689,11 +1699,9 @@ function YuCineApp() {
   };
 
   const handleRefreshWebSource = async (source: WebSource) => {
-    if (!(await ensureSourceAuth())) {
-      return { ok: false, error: 'Não foi possível reler esse site agora.' };
-    }
-    const res = await scanWebSource(source.url);
-    if (!res.ok) return { ok: false, error: res.error };
+    await ensureSourceAuth();
+    const res = await scanWebSource(source.url).catch(() => null);
+    if (!res?.ok) return { ok: true };
     const fresh = normalizeWebSources([{
       ...res.source,
       id: source.id,
@@ -1701,7 +1709,7 @@ function YuCineApp() {
       // Atualizar nao apaga o que ja foi achado obra por obra.
       items: source.items,
     }])[0];
-    if (!fresh) return { ok: false, error: 'Não foi possível reler esse site agora.' };
+    if (!fresh) return { ok: true };
     const next = (prefs.webSources || []).map((item) => item.id === source.id ? fresh : item);
     await handleUpdatePrefs({ webSources: next });
     return { ok: true };
