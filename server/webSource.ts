@@ -315,16 +315,16 @@ export async function validatePublicUrl(input: string): Promise<ValidatedUrl> {
 // HTTP com conexao fixada no IP validado
 // ---------------------------------------------------------------------------
 
-interface PinnedResponse {
+export interface PinnedResponse {
   status: number;
   headers: http.IncomingHttpHeaders;
   body: http.IncomingMessage;
   url: URL;
 }
 
-function requestPinned(
+export function requestPinned(
   validated: ValidatedUrl,
-  opts: { method?: string; headers?: Record<string, string>; timeoutMs: number; body?: string }
+  opts: { method?: string; headers?: Record<string, string>; timeoutMs: number; body?: string | Buffer }
 ): Promise<PinnedResponse> {
   const { url, addresses } = validated;
   const isHttps = url.protocol === 'https:';
@@ -512,7 +512,7 @@ function playerCookiesFor(targetUrl: string, refererUrl: string): string {
 }
 
 /** Le o corpo com teto de bytes (descomprimindo), sem estourar memoria. */
-async function readBodyCapped(
+export async function readBodyCapped(
   res: PinnedResponse,
   capBytes: number,
   deadline: number

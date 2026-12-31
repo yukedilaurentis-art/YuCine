@@ -46,9 +46,7 @@ function officialSite(
 ): OfficialFreeSiteSource {
   return {
     id, title, url, host, aliases, mode, note,
-    subtitle: mode === 'iframe'
-      ? `Site oficial dentro do YuCine${note ? ` · ${note}` : ''}`
-      : `Abre no site oficial${note ? ` · ${note}` : ''}`,
+    subtitle: `Site oficial dentro do YuCine${note ? ` · ${note}` : ''}`,
   };
 }
 
@@ -56,10 +54,10 @@ export const OFFICIAL_FREE_SITE_SOURCES: OfficialFreeSiteSource[] = [
   officialSite('pluto-tv', 'Pluto TV', 'https://pluto.tv/br/', 'pluto.tv',
     ['pluto', 'pluto tv', 'pluto.tv'], 'iframe', 'sem conta'),
   // Mercado Play manda X-Frame-Options DENY + frame-ancestors só dos
-  // domínios Mercado Livre: iframe fica branco, então abre fora.
+  // domínios Mercado Livre: abre pelo proxy do servidor.
   officialSite('mercado-play', 'Mercado Play', 'https://play.mercadolivre.com.br/', 'play.mercadolivre.com.br',
     ['mercado livre play', 'mercadolivre', 'play.mercadolivre.com.br'], 'external',
-    `${LOGIN_NOTE} · login só na página oficial`),
+    `${LOGIN_NOTE} · login só dentro do site`),
   officialSite('rakuten-viki', 'Rakuten Viki', 'https://www.viki.com/', 'viki.com',
     ['viki', 'rakuten viki', 'viki.com'], 'iframe', LOGIN_NOTE),
   officialSite('iqiyi', 'iQIYI', 'https://www.iq.com/', 'iq.com',
@@ -80,7 +78,7 @@ export const OFFICIAL_FREE_SITE_SOURCES: OfficialFreeSiteSource[] = [
     ['asian crush', 'asiancrush', 'asiancrush.com'], 'external', LOGIN_NOTE),
   officialSite('plex', 'Plex', 'https://watch.plex.tv/', 'watch.plex.tv',
     ['plex tv', 'watch plex', 'plex.tv', 'watch.plex.tv'], 'external',
-    `${LOGIN_NOTE} · login só na página oficial`),
+    `${LOGIN_NOTE} · login só dentro do site`),
   officialSite('filmzie', 'Filmzie', 'https://filmzie.com/', 'filmzie.com',
     ['filmzie', 'filmzie.com'], 'external', ''),
   officialSite('rakuten-tv', 'Rakuten TV', 'https://www.rakuten.tv/br', 'rakuten.tv',
