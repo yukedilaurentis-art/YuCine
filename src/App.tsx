@@ -869,7 +869,12 @@ function YuCineApp() {
     searchAbortRef.current = controller;
     setHasSearched(true);
     const cached = getCachedCatalogSearch(clean);
-    if (cached.length) setSearchResults(cached);
+    const norm = (t: string) => t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const local = catalogPoolRef.current.filter((item) => {
+      const hay = norm(`${item.title} ${item.rawTitle || ''} ${item.posterSearchTitle || ''}`);
+      return norm(clean).split(/\s+/).filter((w) => w.length >= 2).every((w) => hay.includes(w));
+    });
+    if (cached.length || local.length) setSearchResults([...local, ...cached.filter((c) => !local.some((l) => l.videoKey === c.videoKey))]);
     setSearchLoading(true);
     try {
       const results = await searchCatalog(clean, {
