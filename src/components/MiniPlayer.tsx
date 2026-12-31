@@ -27,7 +27,7 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
       className="fixed inset-x-0 z-40 flex justify-center px-5 pointer-events-none"
       style={{ bottom: 'calc(max(12px, env(safe-area-inset-bottom, 12px)) + 58px)' }}
     >
-      <div className="yc-glass-nav pointer-events-auto relative flex h-[50px] w-full max-w-[308px] items-center gap-2 overflow-hidden rounded-full px-2">
+      <div className="yc-glass-nav pointer-events-auto relative flex h-[50px] w-full max-w-[332px] items-center gap-2 overflow-hidden rounded-full px-2">
         <button
           type="button"
           onClick={onExpand}

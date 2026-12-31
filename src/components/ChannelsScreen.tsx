@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ChevronLeft, Loader2, Tv } from 'lucide-react';
+import { ChevronLeft, EyeOff, Loader2, Tv } from 'lucide-react';
 import type { ChannelItem, VideoItem } from '../../shared/types';
 import { fetchPublicCatalog, fetchTelegramChannelVideos } from '../lib/api';
 import { formatDuration } from '../lib/format';
@@ -15,6 +15,7 @@ interface ChannelsScreenProps {
   onSelectChannel: (channel: ChannelItem | null) => void;
   onPlay: (video: VideoItem, queue?: VideoItem[]) => void;
   onOpenTelegramSettings: () => void;
+  onHideChannel?: (channel: ChannelItem) => void;
 }
 
 export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
@@ -26,6 +27,7 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
   onSelectChannel,
   onPlay,
   onOpenTelegramSettings,
+  onHideChannel,
 }) => {
   const [videos, setVideos] = useState<VideoItem[]>([]);
   const [nextOffsetId, setNextOffsetId] = useState(0);
@@ -101,6 +103,11 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
               {selectedChannel.title}
             </h1>
           </div>
+          {onHideChannel && (
+            <button type="button" onClick={() => onHideChannel(selectedChannel)} className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full yc-surface px-3.5 text-[12.5px] font-medium text-[var(--yc-text)]">
+              <EyeOff className="h-4 w-4" /> Ocultar canal
+            </button>
+          )}
         </header>
 
         <div className="mx-auto max-w-6xl px-5 sm:px-7 pt-4 space-y-5">
@@ -189,11 +196,12 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
         {channels.length > 0 && (
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
             {channels.map((ch) => (
+              <div key={ch.id} className="relative">
+              {onHideChannel && <button type="button" aria-label={`Ocultar ${ch.title}`} title="Ocultar canal" onClick={() => onHideChannel(ch)} className="absolute right-2 top-2 z-10 flex h-8 w-8 items-center justify-center rounded-full yc-surface text-[var(--yc-text)]"><EyeOff className="h-4 w-4" /></button>}
               <button
-                key={ch.id}
                 type="button"
                 onClick={() => onSelectChannel(ch)}
-                className="flex flex-col items-center gap-3 rounded-[22px] yc-surface p-5 text-center hover:border-white/20 transition group"
+                className="flex w-full flex-col items-center gap-3 rounded-[22px] yc-surface p-5 text-center hover:border-white/20 transition group"
               >
                 <div className="flex h-[74px] w-[74px] items-center justify-center overflow-hidden rounded-full ring-1 ring-white/20 bg-[var(--yc-surface-solid)] transition-transform duration-200 group-hover:scale-105">
                   {ch.photoUrl ? (
@@ -218,6 +226,7 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
                   ) : null}
                 </div>
               </button>
+              </div>
             ))}
           </div>
         )}
@@ -228,17 +237,19 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
             <h2 className="font-display text-[18px] font-semibold text-[var(--yc-text)]">Acervos públicos</h2>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
               {publicSources.map((src) => (
+                <div key={src.id} className="relative">
+                {onHideChannel && <button type="button" aria-label={`Ocultar ${src.title}`} title="Ocultar fonte" onClick={() => onHideChannel(src)} className="absolute right-2 top-1/2 z-10 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full yc-surface text-[var(--yc-text)]"><EyeOff className="h-4 w-4" /></button>}
                 <button
-                  key={src.id}
                   type="button"
                   onClick={() => onSelectChannel(src)}
-                  className="flex items-center gap-3.5 rounded-[20px] yc-surface p-4 text-left hover:border-white/20 transition"
+                  className="flex w-full items-center gap-3.5 rounded-[20px] yc-surface p-4 pr-12 text-left hover:border-white/20 transition"
                 >
                   <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[var(--yc-accent-soft)] text-violet-400">
                     <Tv className="h-5 w-5" />
                   </div>
                   <p className="truncate font-display text-[15px] font-semibold text-[var(--yc-text)]">{src.title}</p>
                 </button>
+                </div>
               ))}
             </div>
           </div>

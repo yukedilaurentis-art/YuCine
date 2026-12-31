@@ -21,6 +21,7 @@ import {
 import type { UserWatchList, VideoItem, VideoSourceOption } from '../../shared/types';
 import { formatDuration } from '../lib/format';
 import { VideoPoster } from './VideoPoster';
+import { prefetchVideoStart } from '../lib/api';
 import { YuCineLogo } from './YuCineLogo';
 
 interface VideoPlayerOverlayProps {
@@ -359,9 +360,18 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
 
   const pct = duration > 0 ? (currentTime / duration) * 100 : 0;
 
+  // Adianta o comeco do proximo video da fila
+  useEffect(() => {
+    if (related[0]) {
+      const timer = window.setTimeout(() => prefetchVideoStart(related[0].streamUrl), 4000);
+      return () => window.clearTimeout(timer);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [video.videoKey]);
+
   return (
     <div
-      className={`fixed inset-0 z-50 yc-bg flex flex-col overflow-hidden transition-transform duration-200 ${
+      className={`fixed inset-0 z-50 yc-bg-fixed flex flex-col overflow-hidden transition-transform duration-200 ${
         isExpanded ? 'translate-y-0 opacity-100 pointer-events-auto' : 'translate-y-full opacity-0 pointer-events-none'
       }`}
     >

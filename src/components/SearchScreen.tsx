@@ -9,6 +9,7 @@ interface SearchScreenProps {
   channels: ChannelItem[];
   publicSources: ChannelItem[];
   results: VideoItem[];
+  suggestions?: { movies: VideoItem[]; series: VideoItem[] };
   loading: boolean;
   hasSearched: boolean;
   query: string;
@@ -24,6 +25,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
   channels,
   publicSources,
   results,
+  suggestions,
   loading,
   hasSearched,
   query,
@@ -151,6 +153,32 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
           </div>
         )}
 
+        {!hasSearched && !query.trim() && suggestions && (suggestions.movies.length > 0 || suggestions.series.length > 0) && (
+          <div className="space-y-6">
+            {([['Filmes', suggestions.movies], ['Séries', suggestions.series]] as const).map(([label, items]) => items.length > 0 && (
+              <section key={label} className="space-y-3">
+                <h2 className="font-display text-[19px] font-semibold text-[var(--yc-text)]">{label}</h2>
+                <div className="no-scrollbar -mx-5 flex items-start gap-3.5 overflow-x-auto px-5 pb-1 sm:-mx-7 sm:px-7">
+                  {items.map((item) => (
+                    <button key={item.videoKey} type="button" onClick={() => onPlay(item, items)} className="yc-card group w-[150px] shrink-0 snap-start">
+                      <div className="relative overflow-hidden rounded-2xl border border-[var(--yc-border)]">
+                        <VideoPoster src={item.posterUrl} title={item.title} channelName={item.channelName} year={item.year} aspect="poster" className="w-full transition-transform duration-300 group-hover:scale-[1.03]" />
+                        {item.duration > 0 && <span className="absolute bottom-2 right-2 rounded-lg bg-black/75 px-2 py-0.5 text-[11px] font-medium text-white font-mono-num">{formatDuration(item.duration)}</span>}
+                      </div>
+                      <p className="yc-card-title text-[13.5px] font-semibold text-[var(--yc-text)]">{item.title}</p>
+                      <div className="yc-card-sub flex items-center gap-1.5 text-[12px] yc-muted">
+                        {item.audioType && <span className="font-medium">{item.audioType}</span>}
+                        {item.audioType && <span>·</span>}
+                        <span className="truncate">{item.channelName}</span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            ))}
+          </div>
+        )}
+
         {/* Results Grid */}
         {loading ? (
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 items-start">
@@ -169,7 +197,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
               Nenhum vídeo encontrado
             </p>
           </div>
-        ) : (
+        ) : !hasSearched && !query.trim() && suggestions && (suggestions.movies.length > 0 || suggestions.series.length > 0) ? null : (
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 items-start">
             {results.map((item) => (
               <button

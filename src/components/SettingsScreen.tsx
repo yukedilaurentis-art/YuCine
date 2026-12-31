@@ -3,6 +3,8 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Eye,
+  EyeOff,
   Info,
   ListVideo,
   Loader2,
@@ -25,6 +27,7 @@ import type {
   UserPreferences,
   UserRatingRecord,
   UserWatchList,
+  HiddenChannel,
 } from '../../shared/types';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { ACCENT_COLORS } from '../../shared/types';
@@ -37,6 +40,7 @@ export type SettingsPage =
   | 'playback'
   | 'lists'
   | 'ratings'
+  | 'hidden'
   | 'about';
 
 interface SettingsScreenProps {
@@ -45,6 +49,8 @@ interface SettingsScreenProps {
   userPhoto?: string;
   isGuest: boolean;
   prefs: UserPreferences;
+  hiddenChannels?: HiddenChannel[];
+  onShowChannel?: (channelId: string) => void;
   telegramStatus: TelegramStatus;
   lists: UserWatchList[];
   ratings: Record<string, UserRatingRecord>;
@@ -62,6 +68,7 @@ interface SettingsScreenProps {
   onDisconnectTelegram: () => Promise<void>;
   hasPasswordProvider?: boolean;
   onUpdatePassword?: (newPassword: string, currentPassword?: string) => Promise<{ ok: boolean; error?: string }>;
+  onUpdateName?: (name: string) => Promise<{ ok: boolean; error?: string }>;
 }
 
 const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2];
@@ -72,6 +79,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   userPhoto,
   isGuest,
   prefs,
+  hiddenChannels = [],
+  onShowChannel,
   telegramStatus,
   lists,
   ratings,
@@ -86,6 +95,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onDisconnectTelegram,
   hasPasswordProvider = false,
   onUpdatePassword,
+  onUpdateName,
 }) => {
   const [page, setPage] = useState<SettingsPage>(initialPage);
   const [openedTgFromAccount, setOpenedTgFromAccount] = useState(false);
@@ -106,6 +116,19 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [pwdBusy, setPwdBusy] = useState(false);
   const [pwdMsg, setPwdMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [pwdOpen, setPwdOpen] = useState(false);
+  const [nameOpen, setNameOpen] = useState(false);
+  const [editName, setEditName] = useState(userName);
+  const [nameBusy, setNameBusy] = useState(false);
+  const [nameMsg, setNameMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const handleSaveName = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onUpdateName || !editName.trim()) return;
+    setNameBusy(true); setNameMsg(null);
+    const res = await onUpdateName(editName.trim());
+    setNameBusy(false);
+    if (res.ok) { setNameMsg({ ok: true, text: 'Nome salvo.' }); setNameOpen(false); }
+    else setNameMsg({ ok: false, text: res.error || 'Não foi possível salvar o nome.' });
+  };
 
   const handleSavePassword = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -189,6 +212,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     playback: 'Reprodução',
     lists: 'Listas',
     ratings: 'Avaliações',
+    hidden: 'Canais ocultos',
     about: 'Sobre e Legal',
   };
 
@@ -212,6 +236,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     { id: 'playback', label: 'Reprodução', subtitle: 'Velocidade e próximo episódio', icon: Play },
     { id: 'lists', label: 'Listas', subtitle: 'Suas listas e coleções', icon: ListVideo },
     { id: 'ratings', label: 'Avaliações', subtitle: 'Suas notas e favoritos avaliados', icon: Star },
+    { id: 'hidden', label: 'Canais ocultos', subtitle: hiddenChannels.length ? `${hiddenChannels.length} oculto${hiddenChannels.length > 1 ? 's' : ''}` : 'Nenhum canal oculto', icon: EyeOff },
     { id: 'about', label: 'Sobre e Legal', subtitle: 'Versão, termos e privacidade', icon: Info },
   ];
 
@@ -225,10 +250,10 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const ratingEntries = Object.values(ratings);
 
   return (
-    <div className="fixed inset-0 z-30 overflow-y-auto yc-bg pb-36">
+    <div className="fixed inset-0 z-30 overflow-y-auto yc-bg-fixed pb-36">
       {/* Clean Header WITHOUT Banner Image matching image_de0a7ed7.webp */}
       <header
-        className="sticky top-0 z-20 flex items-center gap-3.5 px-4 sm:px-7 pb-4 bg-[var(--yc-bg)]/85 backdrop-blur-xl"
+        className="sticky top-0 z-20 flex items-center gap-3.5 px-4 sm:px-7 pb-4 bg-[var(--yc-bg-fixed)]/85 backdrop-blur-xl"
         style={{ paddingTop: 'calc(env(safe-area-inset-top, 0px) + 16px)' }}
       >
         <button
@@ -310,10 +335,28 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             </div>
 
             <div className="overflow-hidden rounded-[26px] yc-glass-panel yc-divide-y">
-              <div className="flex items-center justify-between px-4 py-4">
-                <span className="text-[14px] yc-muted">Nome</span>
-                <span className="text-[14.5px] font-medium text-[var(--yc-text)]">{userName}</span>
-              </div>
+              {!isGuest && onUpdateName && !nameOpen ? (
+                <button type="button" onClick={() => { setEditName(userName); setNameOpen(true); }} className="flex w-full items-center justify-between px-4 py-4 text-left hover:bg-white/[0.04] transition">
+                  <span className="text-[14px] yc-muted">Nome de usuário</span>
+                  <span className="flex items-center gap-1.5 text-[14.5px] font-medium text-[var(--yc-text)]">{userName}<ChevronRight className="h-4 w-4 yc-muted" /></span>
+                </button>
+              ) : (
+                <div className="flex items-center justify-between px-4 py-4">
+                  <span className="text-[14px] yc-muted">Nome</span>
+                  <span className="text-[14.5px] font-medium text-[var(--yc-text)]">{userName}</span>
+                </div>
+              )}
+              {nameOpen && (
+                <form onSubmit={handleSaveName} className="px-4 py-4 space-y-3">
+                  <input value={editName} onChange={(e) => setEditName(e.target.value)} maxLength={80} autoFocus placeholder="Seu nome de usuário" className="h-12 w-full rounded-2xl yc-surface px-4 text-[15px] text-[var(--yc-text)] focus:outline-none focus:border-violet-500" />
+                  {nameMsg && <p className={`text-[13.5px] ${nameMsg.ok ? 'text-emerald-400' : 'text-rose-400'}`}>{nameMsg.text}</p>}
+                  <div className="flex gap-2">
+                    <button type="button" onClick={() => setNameOpen(false)} className="flex h-11 flex-1 items-center justify-center rounded-full yc-surface text-[14px] font-medium text-[var(--yc-text)]">Cancelar</button>
+                    <button type="submit" disabled={nameBusy || !editName.trim()} className="flex h-11 flex-1 items-center justify-center gap-2 rounded-full bg-gradient-to-r from-blue-600 to-violet-600 text-[14px] font-semibold text-white disabled:opacity-60">{nameBusy && <Loader2 className="h-4 w-4 animate-spin" />}Salvar nome</button>
+                  </div>
+                </form>
+              )}
+              {nameMsg?.ok && !nameOpen && <p className="px-4 pb-3 text-[13.5px] text-emerald-400">{nameMsg.text}</p>}
               {userEmail && (
                 <div className="flex items-center justify-between px-4 py-4">
                   <span className="text-[14px] yc-muted">E-mail</span>
@@ -634,6 +677,31 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   </button>
                 </div>
               ))
+            )}
+          </div>
+        )}
+
+        {page === 'hidden' && (
+          <div className="space-y-4">
+            {hiddenChannels.length === 0 ? (
+              <div className="rounded-[26px] yc-glass-panel p-6 text-center">
+                <EyeOff className="mx-auto h-8 w-8 yc-muted opacity-60" />
+                <p className="mt-3 font-display text-[16px] font-semibold text-[var(--yc-text)]">Nenhum canal oculto</p>
+              </div>
+            ) : (
+              <div className="overflow-hidden rounded-[26px] yc-glass-panel yc-divide-y">
+                {hiddenChannels.map((ch) => (
+                  <div key={ch.id} className="flex items-center gap-3.5 px-4 py-3.5">
+                    <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-full yc-icon-ring text-sm font-semibold text-[var(--yc-text)]">
+                      {ch.photoUrl ? <img src={ch.photoUrl} alt={ch.title} referrerPolicy="no-referrer" className="h-full w-full object-cover" /> : ch.title.slice(0, 1).toUpperCase()}
+                    </div>
+                    <p className="min-w-0 flex-1 truncate text-[15px] font-medium text-[var(--yc-text)]">{ch.title}</p>
+                    <button type="button" onClick={() => onShowChannel?.(ch.id)} className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full yc-surface px-3.5 text-[13px] font-medium text-[var(--yc-text)]">
+                      <Eye className="h-4 w-4" /> Mostrar
+                    </button>
+                  </div>
+                ))}
+              </div>
             )}
           </div>
         )}

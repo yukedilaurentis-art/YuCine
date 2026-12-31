@@ -13,7 +13,6 @@ import {
   Loader2,
   Lock,
   LogOut,
-  Play,
   PlayCircle,
   Plus,
   Settings,
@@ -500,11 +499,6 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
                       >
                         <div className="relative h-16 w-12 shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
                           <VideoPoster src={entry.posterUrl} title={entry.title} aspect="video" className="h-full w-full" />
-                          <span className="absolute inset-0 flex items-center justify-center">
-                            <span className="flex h-7 w-7 items-center justify-center rounded-full bg-black/55 text-white">
-                              <Play className="h-3.5 w-3.5 fill-current ml-0.5" />
-                            </span>
-                          </span>
                         </div>
                         <div className="min-w-0 flex-1">
                           <p className="truncate text-[14.5px] font-semibold text-[var(--yc-text)]">{entry.title}</p>
@@ -680,7 +674,6 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
     { id: 'continue', label: 'Continuar assistindo', icon: PlayCircle, onClick: () => openSubpage('continue') },
     { id: 'edit-profile', label: 'Editar perfil', icon: UserIcon, onClick: () => openSubpage('edit-profile') },
     { id: 'settings', label: 'Configurações', icon: Settings, onClick: onOpenSettings },
-    { id: 'logout', label: 'Sair', icon: LogOut, onClick: onLogout, danger: true },
   ];
 
   return (
