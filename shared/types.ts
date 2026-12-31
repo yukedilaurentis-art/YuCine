@@ -15,6 +15,20 @@ export type VideoSource = 'telegram' | 'drive' | 'archive' | 'wikimedia' | 'mec'
 
 export type AudioType = 'Dublado' | 'Legendado';
 
+export type TelegramSourceKind = 'channel' | 'group' | 'saved';
+
+export interface TelegramSourcePrefs {
+  channels: boolean;
+  groups: boolean;
+  saved: boolean;
+}
+
+export const DEFAULT_TELEGRAM_SOURCES: TelegramSourcePrefs = {
+  channels: true,
+  groups: false,
+  saved: false,
+};
+
 export interface VideoSourceOption {
   videoKey: string;
   source: VideoSource;
@@ -25,6 +39,7 @@ export interface VideoSourceOption {
   streamUrl: string;
   duration: number;
   sizeBytes: number;
+  telegramKind?: TelegramSourceKind;
   audioType?: AudioType;
 }
 
@@ -45,6 +60,7 @@ export interface VideoItem {
   date?: number;
   mimeType?: string;
   messageId?: number;
+  telegramKind?: TelegramSourceKind;
   audioType?: AudioType;
   seriesTitle?: string;
   seriesKey?: string;
@@ -64,6 +80,7 @@ export interface ChannelItem {
   videoCount?: number;
   photoUrl?: string;
   source: VideoSource;
+  kind?: TelegramSourceKind;
 }
 
 export interface TelegramStatus {
@@ -85,6 +102,7 @@ export interface HiddenChannel {
 
 export interface UserPreferences {
   hiddenChannels: HiddenChannel[];
+  telegramSources: TelegramSourcePrefs;
   theme: ThemeMode;
   accentColor: AccentColor;
   autoNextEpisode: boolean;
