@@ -162,7 +162,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
                   {items.map((item) => (
                     <button key={item.videoKey} type="button" onClick={() => onPlay(item, items)} className="yc-card group w-[150px] shrink-0 snap-start">
                       <div className="relative overflow-hidden rounded-2xl border border-[var(--yc-border)]">
-                        <VideoPoster src={item.posterUrl} title={item.title} channelName={item.channelName} year={item.year} preferWebPoster={Boolean(item.episodes?.length || (item.episodeNumber && item.seriesTitle))} webPosterTitle={item.seriesTitle || item.title} aspect="poster" className="w-full transition-transform duration-300 group-hover:scale-[1.03]" />
+                        <VideoPoster src={item.posterUrl} title={item.title} channelName={item.channelName} year={item.year} preferWebPoster={Boolean(!item.posterIsCustom && (item.episodes?.length || (item.episodeNumber && item.seriesTitle)))} webPosterTitle={item.seriesTitle || item.title} aspect="poster" className="w-full transition-transform duration-300 group-hover:scale-[1.03]" />
                         {(item.episodes?.length || item.duration > 0) && <span className="absolute bottom-2 right-2 rounded-lg bg-black/75 px-2 py-0.5 text-[11px] font-medium text-white font-mono-num">{item.episodes?.length ? `${item.episodes.length} eps` : formatDuration(item.duration)}</span>}
                       </div>
                       <p className="yc-card-title text-[13.5px] font-semibold text-[var(--yc-text)]">{item.title}</p>
@@ -212,7 +212,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
                     title={item.title}
                     channelName={item.channelName}
                     year={item.year}
-                    preferWebPoster={Boolean(item.episodes?.length || (item.episodeNumber && item.seriesTitle))}
+                    preferWebPoster={Boolean(!item.posterIsCustom && (item.episodes?.length || (item.episodeNumber && item.seriesTitle)))}
                     webPosterTitle={item.seriesTitle || item.title}
                     aspect="poster"
                     className="w-full transition-transform duration-300 group-hover:scale-[1.03]"

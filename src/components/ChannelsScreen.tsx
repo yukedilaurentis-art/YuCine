@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronLeft, EyeOff, Loader2, Tv } from 'lucide-react';
-import type { ChannelItem, VideoItem } from '../../shared/types';
+import type { ChannelItem, SeriesOverride, VideoItem } from '../../shared/types';
 import { fetchPublicCatalog, fetchTelegramChannelVideos } from '../lib/api';
 import { groupDuplicateVideos } from '../lib/dedupe';
 import { formatDuration } from '../lib/format';
@@ -17,6 +17,7 @@ interface ChannelsScreenProps {
   onPlay: (video: VideoItem, queue?: VideoItem[]) => void;
   onOpenTelegramSettings: () => void;
   onHideChannel?: (channel: ChannelItem) => void;
+  seriesOverrides?: SeriesOverride[];
 }
 
 export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
@@ -29,6 +30,7 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
   onPlay,
   onOpenTelegramSettings,
   onHideChannel,
+  seriesOverrides,
 }) => {
   const [videos, setVideos] = useState<VideoItem[]>([]);
   const [nextOffsetId, setNextOffsetId] = useState(0);
@@ -66,7 +68,7 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
   // Serie do canal vira um card so, com os episodios dentro.
   const groupedVideos = useMemo(
     () => groupDuplicateVideos(videos.filter((v) => !(v.duration > 0 && v.duration < 60))),
-    [videos]
+    [videos, seriesOverrides]
   );
 
   const handleLoadMore = async () => {
@@ -144,7 +146,7 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
                         src={item.posterUrl}
                         title={item.title}
                         year={item.year}
-                        preferWebPoster={Boolean(item.episodes?.length || (item.episodeNumber && item.seriesTitle))}
+                        preferWebPoster={Boolean(!item.posterIsCustom && (item.episodes?.length || (item.episodeNumber && item.seriesTitle)))}
                         webPosterTitle={item.seriesTitle || item.title}
                         aspect="poster"
                         className="w-full transition-transform duration-300 group-hover:scale-[1.03]"

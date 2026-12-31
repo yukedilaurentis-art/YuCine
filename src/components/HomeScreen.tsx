@@ -10,6 +10,7 @@ export interface NovelinhaGroup {
   seriesKey: string;
   title: string;
   posterUrl: string;
+  posterIsCustom?: boolean;
   audioType?: VideoItem['audioType'];
   episodes: VideoItem[];
 }
@@ -278,7 +279,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 <VideoPoster
                   src={activeFeatured.posterUrl}
                   title={activeFeatured.title}
-                  preferWebPoster={Boolean(activeFeatured.episodes?.length || (activeFeatured.episodeNumber && activeFeatured.seriesTitle))}
+                  preferWebPoster={Boolean(!activeFeatured.posterIsCustom && (activeFeatured.episodes?.length || (activeFeatured.episodeNumber && activeFeatured.seriesTitle)))}
                   webPosterTitle={activeFeatured.seriesTitle || activeFeatured.title}
                   year={activeFeatured.year}
                   aspect="hero"
@@ -410,14 +411,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               <button
                 key={`nov_${group.seriesKey}`}
                 type="button"
-                onClick={() => onPlay({ ...group.episodes[0], title: group.title, posterUrl: group.posterUrl || group.episodes[0].posterUrl, duration: 0, episodeNumber: undefined, episodes: group.episodes }, group.episodes)}
+                onClick={() => onPlay({ ...group.episodes[0], title: group.title, seriesTitle: group.title, seriesKey: group.seriesKey, posterUrl: group.posterUrl || group.episodes[0].posterUrl, posterIsCustom: group.posterIsCustom, duration: 0, episodeNumber: undefined, episodes: group.episodes }, group.episodes)}
                 className="w-[150px] sm:w-[164px] shrink-0 snap-start yc-card group"
               >
                 <div className="relative overflow-hidden rounded-2xl border border-[var(--yc-border)]">
                   <VideoPoster
                     src={group.posterUrl}
                     title={group.title}
-                    preferWebPoster
+                    preferWebPoster={!group.posterIsCustom}
                     webPosterTitle={group.title}
                     aspect="poster"
                     priority={idx < 2}
@@ -456,7 +457,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                       src={item.posterUrl}
                       title={item.title}
                       year={item.year}
-                      preferWebPoster={Boolean(item.episodes?.length || (item.episodeNumber && item.seriesTitle))}
+                      preferWebPoster={Boolean(!item.posterIsCustom && (item.episodes?.length || (item.episodeNumber && item.seriesTitle)))}
                       webPosterTitle={item.seriesTitle || item.title}
                       aspect="poster"
                       priority={idx < 4}
@@ -491,7 +492,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                     src={item.posterUrl}
                     title={item.title}
                     year={item.year}
-                    preferWebPoster={Boolean(item.episodes?.length || (item.episodeNumber && item.seriesTitle))}
+                    preferWebPoster={Boolean(!item.posterIsCustom && (item.episodes?.length || (item.episodeNumber && item.seriesTitle)))}
                     webPosterTitle={item.seriesTitle || item.title}
                     aspect="poster"
                     priority={false}
@@ -529,7 +530,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                     src={item.posterUrl}
                     title={item.title}
                     year={item.year}
-                    preferWebPoster={Boolean(item.episodes?.length || (item.episodeNumber && item.seriesTitle))}
+                    preferWebPoster={Boolean(!item.posterIsCustom && (item.episodes?.length || (item.episodeNumber && item.seriesTitle)))}
                     webPosterTitle={item.seriesTitle || item.title}
                     aspect="poster"
                     priority={false}
