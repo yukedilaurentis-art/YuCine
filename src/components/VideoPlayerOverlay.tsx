@@ -361,14 +361,14 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
 
   return (
     <div
-      className={`fixed inset-0 z-50 yc-bg overflow-y-auto transition-transform duration-200 ${
+      className={`fixed inset-0 z-50 yc-bg flex flex-col overflow-hidden transition-transform duration-200 ${
         isExpanded ? 'translate-y-0 opacity-100 pointer-events-auto' : 'translate-y-full opacity-0 pointer-events-none'
       }`}
     >
       {/* Top 16:9 Video Player */}
       <div
         ref={playerBoxRef}
-        className="sticky top-0 z-20 w-full bg-black pt-safe"
+        className="relative z-20 w-full shrink-0 bg-black pt-safe"
         onClick={() => setControlsVisible((v) => !v)}
       >
         <div className="relative mx-auto aspect-video w-full max-w-5xl bg-black overflow-hidden">
@@ -636,7 +636,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
       </div>
 
       {/* Details & Related Episodes */}
-      <div className="mx-auto max-w-4xl px-5 sm:px-7 py-5 pb-24 space-y-5">
+      <div className="mx-auto w-full max-w-4xl flex-1 overflow-y-auto px-5 sm:px-7 py-5 pb-24 space-y-5">
         <div>
           <h1 className="font-display text-[24px] sm:text-[28px] font-bold leading-tight text-[var(--yc-text)] text-balance">
             {video.title}
