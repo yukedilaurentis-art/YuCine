@@ -1031,7 +1031,7 @@ async function searchWikipediaCatalog(query: string, kind: MediaKind, lang: 'pt'
     : (kind === 'series' ? 'television series' : 'film');
   const params = new URLSearchParams({
     action: 'query', generator: 'search',
-    gsrsearch: `${query} ${keyword}`, gsrlimit: '6',
+    gsrsearch: `${query} ${keyword}`, gsrlimit: '12',
     prop: 'pageimages|extracts|pageprops',
     piprop: 'thumbnail', pithumbsize: '400',
     exintro: '1', explaintext: '1', exchars: '600', exlimit: 'max',
@@ -1047,12 +1047,12 @@ async function searchWikipediaCatalog(query: string, kind: MediaKind, lang: 'pt'
   return Object.values(data?.query?.pages || {})
     .sort((a, b) => (a.index || 99) - (b.index || 99))
     .filter((page) => {
-      if (!page.title || !page.thumbnail?.source) return false;
+      if (!page.title) return false;
       const titleKey = normalizeMediaKey((page.title || '').replace(/\s*\([^)]*\)\s*$/, ''), '');
-      // Página de ator/lugar com o mesmo nome não vira filme: o título
-      // precisa casar com o procurado.
-      return titleKey === queryKey || titleKey.startsWith(`${queryKey}_`) || queryKey.startsWith(`${titleKey}_`)
-        || titleKey.includes(queryKey);
+      const qWords = queryKey.split('_').filter((w) => w.length >= 2);
+      const tWords = new Set(titleKey.split('_'));
+      const common = qWords.filter((w) => tWords.has(w)).length;
+      return titleKey.includes(queryKey) || common >= Math.max(1, Math.ceil(qWords.length / 2));
     })
     .map((page, index) => {
       const rawTitle = (page.title || '').replace(/\s*\([^)]*\)\s*$/, '').trim();
@@ -1081,7 +1081,7 @@ async function searchWikipediaCatalog(query: string, kind: MediaKind, lang: 'pt'
 // aparece), cancelamento da busca antiga e nada de esperar fonte lenta
 // para mostrar o que já chegou. Ordenação interna: mais popular
 // primeiro, sem enterrar o título exato procurado.
-const SEARCH_CACHE_KEY = 'yucine-catalogo-busca-v3';
+const SEARCH_CACHE_KEY = 'yucine-catalogo-busca-v4';
 const SEARCH_CACHE_MS = 6 * 60 * 60 * 1000;
 const searchMemoryCache = new Map<string, { at: number; items: VideoItem[] }>();
 
@@ -1183,7 +1183,6 @@ export function rankCatalogSearchResults(items: VideoItem[], query: string): Vid
     return value;
   };
   return mergeCatalogSearchResults(items)
-    .filter((item) => score(item) > 0)
     .sort((a, b) => score(b) - score(a))
     .slice(0, 40);
 }
@@ -1210,22 +1209,21 @@ export async function searchCatalog(
       }
     } catch { /* fonte fora do ar não trava as outras */ }
   };
-  await Promise.all([
-    run(searchItunesCatalog(clean, 'movie', 12, options.signal)),
-    run(searchItunesCatalog(clean, 'series', 12, options.signal)),
-    run(searchTvMazeCatalog(clean, options.signal)),
-    run(searchWikidataCatalog(clean, options.signal)),
-    run(searchWikipediaCatalog(clean, 'movie', 'pt', options.signal)),
-    run(searchWikipediaCatalog(clean, 'series', 'pt', options.signal)),
-  ]);
-  // Wikipedia em inglês só quando o resto veio magro: é a fonte mais
-  // lenta e quase nunca muda o resultado de título já achado.
-  if (!options.signal?.aborted && rankCatalogSearchResults(collected, clean).length < 8) {
-    await Promise.all([
-      run(searchWikipediaCatalog(clean, 'movie', 'en', options.signal)),
-      run(searchWikipediaCatalog(clean, 'series', 'en', options.signal)),
-    ]);
-  }
+  const translated = await Promise.all([
+    fetchJson(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(clean)}&langpair=pt-BR|en`, 2500, options.signal),
+    fetchJson(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(clean)}&langpair=en|pt-BR`, 2500, options.signal),
+  ]).then((list) => [...new Set(list.map((d) => (d as { responseData?: { translatedText?: string } } | null)?.responseData?.translatedText?.trim() || '').filter((t) => t && t.toLowerCase() !== clean.toLowerCase()))]).catch(() => [] as string[]);
+  const queries = [clean, ...translated].slice(0, 3);
+  await Promise.all(queries.flatMap((q) => [
+    run(searchItunesCatalog(q, 'movie', 20, options.signal)),
+    run(searchItunesCatalog(q, 'series', 20, options.signal)),
+    run(searchTvMazeCatalog(q, options.signal)),
+    run(searchWikidataCatalog(q, options.signal)),
+    run(searchWikipediaCatalog(q, 'movie', 'pt', options.signal)),
+    run(searchWikipediaCatalog(q, 'series', 'pt', options.signal)),
+    run(searchWikipediaCatalog(q, 'movie', 'en', options.signal)),
+    run(searchWikipediaCatalog(q, 'series', 'en', options.signal)),
+  ]));
   const ranked = rankCatalogSearchResults(collected, clean);
   if (!options.signal?.aborted) saveCatalogSearchCache(clean, ranked);
   return ranked;
