@@ -593,8 +593,8 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
           isExpanded
             ? undefined
             : {
-                left: currentMiniPos.x,
-                top: currentMiniPos.y,
+                right: 12,
+                bottom: 96,
                 width: MINI_W,
                 height: MINI_H,
                 touchAction: 'none',
