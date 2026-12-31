@@ -114,6 +114,113 @@ function pdfChunks(buffer: Buffer): string[] {
   return chunks;
 }
 
+// ToUnicode CMap: PDF de Canva/Google Docs costuma gravar o texto como
+// código de glifo, não como letra. Sem o mapa, o título antes do link
+// vira lixo e a obra não vincula com o catálogo.
+function parseToUnicode(chunks: string[]): Map<number, string> {
+  const map = new Map<number, string>();
+  const decodeDst = (hex: string): string => {
+    const clean = hex.replace(/[^0-9a-fA-F]/g, '');
+    if (!clean) return '';
+    const padded = clean.length % 2 ? `${clean}0` : clean;
+    const bytes = Buffer.from(padded, 'hex');
+    if (bytes.length >= 2 && bytes.length % 2 === 0) {
+      const swapped = Buffer.alloc(bytes.length);
+      for (let i = 0; i + 1 < bytes.length; i += 2) {
+        swapped[i] = bytes[i + 1];
+        swapped[i + 1] = bytes[i];
+      }
+      const text = swapped.toString('utf16le');
+      if (/^[\x20-\x7e\u00a0-\u024f\u2010-\u2027]*$/.test(text)) return text;
+    }
+    return bytes.toString('latin1');
+  };
+  for (const chunk of chunks) {
+    if (!chunk.includes('beginbf')) continue;
+    for (const m of chunk.matchAll(/<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>/g)) {
+      // bfchar e também o começo de bfrange; bfrange é refeito abaixo.
+      map.set(parseInt(m[1], 16), decodeDst(m[2]));
+    }
+    for (const m of chunk.matchAll(/<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>/g)) {
+      const from = parseInt(m[1], 16);
+      const to = parseInt(m[2], 16);
+      const dst = parseInt(m[3], 16);
+      if (to - from < 0 || to - from > 4096) continue;
+      for (let code = from; code <= to; code += 1) {
+        map.set(code, decodeDst((dst + (code - from)).toString(16).padStart(m[3].length, '0')));
+      }
+    }
+    for (const m of chunk.matchAll(/<([0-9a-fA-F]+)>\s*<([0-9a-fA-F]+)>\s*\[([^\]]*)\]/g)) {
+      const from = parseInt(m[1], 16);
+      const dsts = [...m[3].matchAll(/<([0-9a-fA-F]+)>/g)];
+      dsts.forEach((dst, index) => map.set(from + index, decodeDst(dst[1])));
+    }
+  }
+  return map;
+}
+
+function remapEncodedText(value: string, cmap: Map<number, string>): string {
+  if (!value || !cmap.size) return value;
+  const bytes = [...value].map((ch) => ch.charCodeAt(0) & 0xff);
+  // Código de 2 bytes (fonte CID) ou de 1 byte: usa o que casar mais.
+  const tryWidth = (width: 1 | 2): { text: string; hits: number; total: number } => {
+    let text = '';
+    let hits = 0;
+    let total = 0;
+    for (let i = 0; i + width <= bytes.length; i += width) {
+      const code = width === 2 ? (bytes[i] << 8) | bytes[i + 1] : bytes[i];
+      total += 1;
+      const mapped = cmap.get(code);
+      if (mapped !== undefined) { hits += 1; text += mapped; }
+      else if (code >= 32 && code < 127) text += String.fromCharCode(code);
+    }
+    return { text, hits, total };
+  };
+  const readable = (text: string) => (text.match(/[A-Za-zÀ-ÿ0-9 ]/g) || []).length;
+  const candidates = [tryWidth(2), tryWidth(1)]
+    .filter((c) => c.total > 0 && c.hits / c.total >= 0.6 && readable(c.text) >= 2)
+    .sort((a, b) => readable(b.text) - readable(a.text));
+  // Só troca se o texto cru não já for legível (não estraga PDF normal).
+  const rawReadable = readable(value) / Math.max(1, value.length);
+  if (candidates.length && (rawReadable < 0.7 || /[\x00-\x08\x0e-\x1f]/.test(value))) {
+    return candidates[0].text;
+  }
+  return value;
+}
+
+// Objeto indireto "12 0 obj ... endobj": /URI, /Contents e /Title muitas
+// vezes apontam para outro objeto em vez de trazer a string na hora.
+// Era link de PDF sumindo sem deixar rastro.
+function indirectObjectBody(chunks: string[], num: string, gen: string): string {
+  const re = new RegExp(`(?:^|\\n)${num}\\s+${gen}\\s+obj\\b([\\s\\S]*?)endobj`);
+  for (const chunk of chunks) {
+    const m = re.exec(chunk);
+    if (m) return m[1];
+  }
+  return '';
+}
+
+function resolvePdfStringValue(
+  chunks: string[],
+  text: string,
+  start: number,
+  cmap: Map<number, string>,
+): { value: string; end: number } | null {
+  const direct = parsePdfStringAt(text, start);
+  if (direct) return { value: remapEncodedText(direct.value, cmap), end: direct.end };
+  const ref = /^(\d+)\s+(\d+)\s+R\b/.exec(text.slice(start, start + 32));
+  if (!ref) return null;
+  const body = indirectObjectBody(chunks, ref[1], ref[2]).trim();
+  if (!body) return null;
+  const at = Math.min(
+    ...[body.indexOf('('), body.indexOf('<')].filter((n) => n >= 0),
+  );
+  if (!Number.isFinite(at)) return null;
+  const parsed = parsePdfStringAt(body, at);
+  if (!parsed) return null;
+  return { value: remapEncodedText(parsed.value, cmap), end: start + ref[0].length };
+}
+
 interface TextLine { text: string; y: number | null; order: number }
 
 function cleanLine(text: string): string {
@@ -121,7 +228,7 @@ function cleanLine(text: string): string {
 }
 
 /** Linhas de texto dos content streams, com Y quando Tm/Td informam. */
-function extractTextLines(chunks: string[]): TextLine[] {
+function extractTextLines(chunks: string[], cmap: Map<number, string>): TextLine[] {
   const lines: TextLine[] = [];
   let order = 0;
   for (const chunk of chunks) {
@@ -143,7 +250,7 @@ function extractTextLines(chunks: string[]): TextLine[] {
         const parsed = parsePdfStringAt(chunk, i);
         if (parsed) {
           if (!pending) pendingY = y;
-          pending += parsed.value;
+          pending += remapEncodedText(parsed.value, cmap);
           i = parsed.end;
           continue;
         }
@@ -157,7 +264,7 @@ function extractTextLines(chunks: string[]): TextLine[] {
           const c = chunk[j];
           if (c === '(' || (c === '<' && chunk[j + 1] !== '<')) {
             const parsed = parsePdfStringAt(chunk, j);
-            if (parsed) { joined += parsed.value; j = parsed.end; continue; }
+            if (parsed) { joined += remapEncodedText(parsed.value, cmap); j = parsed.end; continue; }
           }
           if (c === '[') depth += 1;
           if (c === ']') depth -= 1;
@@ -230,16 +337,16 @@ function extractTextLines(chunks: string[]): TextLine[] {
 
 interface UriAnnotation { url: string; rectY: number | null; contents: string; order: number }
 
-function extractUriAnnotations(chunks: string[]): UriAnnotation[] {
+function extractUriAnnotations(chunks: string[], cmap: Map<number, string>): UriAnnotation[] {
   const out: UriAnnotation[] = [];
   const seen = new Set<string>();
   let order = 0;
   for (const chunk of chunks) {
-    const uriRe = /\/URI\s*(?=\(|<)/g;
+    const uriRe = /\/URI\s*(?=\(|<|\d+\s+\d+\s+R)/g;
     let m: RegExpExecArray | null;
     while ((m = uriRe.exec(chunk))) {
       const start = m.index + m[0].length;
-      const parsed = parsePdfStringAt(chunk, start);
+      const parsed = resolvePdfStringValue(chunks, chunk, start, cmap);
       if (!parsed) continue;
       let url = parsed.value.trim().replace(/\s+/g, '');
       try { url = decodeURIComponent(url); } catch { /* cru */ }
@@ -256,13 +363,11 @@ function extractUriAnnotations(chunks: string[]): UriAnnotation[] {
         .sort((a, b) => Math.abs((a.index || 0) - uriAt) - Math.abs((b.index || 0) - uriAt))[0];
       const rectY = rect ? Math.max(Number(rect[2]), Number(rect[4])) : null;
       let contents = '';
-      const contentsAt = [...around.matchAll(/\/(?:Contents|Alt)\s*(?=\(|<)/g)]
+      const contentsAt = [...around.matchAll(/\/(?:Contents|Alt)\s*(?=\(|<|\d+\s+\d+\s+R)/g)]
         .sort((a, b) => Math.abs((a.index || 0) - uriAt) - Math.abs((b.index || 0) - uriAt))[0]?.index ?? -1;
       if (contentsAt >= 0) {
-        const at = around.indexOf('(', contentsAt);
-        const atHex = around.indexOf('<', contentsAt);
-        const startAt = at >= 0 && (atHex < 0 || at < atHex) ? at : atHex;
-        if (startAt >= 0) contents = cleanLine(parsePdfStringAt(around, startAt)?.value || '');
+        const afterKey = around.slice(contentsAt).match(/^\/(?:Contents|Alt)\s*/)?.[0].length || 0;
+        contents = cleanLine(resolvePdfStringValue(chunks, around, contentsAt + afterKey, cmap)?.value || '');
       }
       const key = `${url}\u0000${rectY ?? ''}\u0000${order}`;
       if (seen.has(url) && !contents) {
@@ -290,19 +395,18 @@ function isTitleLine(text: string): boolean {
 
 export function parsePdf(buffer: Buffer): PdfDocument {
   const chunks = pdfChunks(buffer);
-  const lines = extractTextLines(chunks);
-  const annotations = extractUriAnnotations(chunks);
+  const cmap = parseToUnicode(chunks);
+  const lines = extractTextLines(chunks, cmap);
+  const annotations = extractUriAnnotations(chunks, cmap);
 
   // Título do documento: /Title dos metadados ou primeira linha forte.
   let docTitle = '';
   for (const chunk of chunks) {
-    const at = chunk.search(/\/Title\s*(?=\(|<)/);
+    const at = chunk.search(/\/Title\s*(?=\(|<|\d+\s+\d+\s+R)/);
     if (at < 0) continue;
-    const start = Math.min(
-      ...[chunk.indexOf('(', at), chunk.indexOf('<', at)].filter((n) => n >= 0),
-    );
-    if (Number.isFinite(start)) {
-      docTitle = cleanLine(parsePdfStringAt(chunk, start)?.value || '');
+    const afterKey = chunk.slice(at).match(/^\/Title\s*/)?.[0].length || 0;
+    {
+      docTitle = cleanLine(resolvePdfStringValue(chunks, chunk, at + afterKey, cmap)?.value || '');
       if (docTitle) break;
     }
   }

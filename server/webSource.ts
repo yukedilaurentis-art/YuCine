@@ -1414,6 +1414,7 @@ interface DriveIndexState {
   items: Map<string, VideoItem>; // Drive resolvido
   webItems: Map<string, VideoItem>; // vídeo independente do site/servidor/player
   resolved: Set<string>;
+  resolveAttempts: Map<string, number>;
   updatedAt: number;
   complete: boolean;
   pages: number;
@@ -1436,7 +1437,7 @@ function driveIndexState(rawUrl: string): DriveIndexState {
   let state = driveIndexCache.get(key);
   if (!state) {
     state = {
-      entries: new Map(), items: new Map(), webItems: new Map(), resolved: new Set(),
+      entries: new Map(), items: new Map(), webItems: new Map(), resolved: new Set(), resolveAttempts: new Map(),
       updatedAt: 0, complete: false, pages: 0, rootTitle: '', pdfLinkCount: 0, mediaLinkCount: 0, promise: null,
       materializePromise: null, forcePending: false, materializeForcePending: false,
       lastMediaToken: '',
@@ -1686,20 +1687,26 @@ function titledDriveItem(item: VideoItem, entry: DriveIndexEntry, host: string):
   if (!contextTitle) return { ...item, description: item.description || entry.context };
   const parsed = parseCleanMediaTitle(contextTitle);
   const generic = !item.title || item.title === host || item.seriesTitle === host
+    || !isWorkTitle(item.title)
     || /^(video|vídeo|arquivo|file|download)$/i.test(item.title);
   return {
     ...item,
-    // Título antes do link é a identidade da obra, mesmo se o arquivo
-    // dentro da pasta vier genérico/numerado.
-    title: generic || parsed.episodeNumber ? (parsed.displayTitle || contextTitle) : item.title,
-    rawTitle: item.rawTitle && item.rawTitle !== host ? item.rawTitle : contextTitle,
+    // Título antes do link é a identidade da obra (PDF/site): é ele que
+    // vincula com o filme/série do catálogo pelo nome e ano, sem virar
+    // filme novo. Nome do arquivo continua como alias no rawTitle.
+    title: generic || parsed.episodeNumber || item.episodeNumber
+      ? (parsed.displayTitle || contextTitle) : item.title,
+    rawTitle: item.rawTitle && item.rawTitle !== host && isWorkTitle(item.rawTitle)
+      ? item.rawTitle : contextTitle,
+    posterSearchTitle: contextTitle,
     description: `${contextTitle}\n${entry.context || ''}`.trim(),
-    seriesTitle: parsed.seriesTitle || contextTitle,
+    seriesTitle: item.episodeNumber || parsed.episodeNumber
+      ? (parsed.seriesTitle || contextTitle) : item.seriesTitle,
     seriesKey: parsed.seriesKey || item.seriesKey,
     seasonNumber: parsed.seasonNumber || item.seasonNumber,
     episodeNumber: parsed.episodeNumber || item.episodeNumber,
     folderName: item.folderName || contextTitle,
-    year: item.year || parsed.year || '',
+    year: parsed.year || item.year || '',
   };
 }
 
@@ -1711,7 +1718,7 @@ export function startDriveMaterialize(rawUrl: string, mediaToken: string, force 
     if (force) state.materializeForcePending = true;
     return state.materializePromise;
   }
-  if (force) state.resolved.clear();
+  if (force) { state.resolved.clear(); state.resolveAttempts.clear(); }
   const { host, sourceId } = sourceIdentity(rawUrl);
   const run = (async () => {
     for (;;) {
@@ -1746,13 +1753,26 @@ export function startDriveMaterialize(rawUrl: string, mediaToken: string, force 
           maxItems: Number.POSITIVE_INFINITY,
         }).catch(() => [] as VideoItem[])));
         batch.forEach((entry, j) => {
-          state.resolved.add(`${entry.kind}:${entry.id}`);
-          for (const item of lists[j]) {
-            const titled = titledDriveItem(item, entry, host);
-            state.items.set(titled.videoKey, titled);
+          const key = `${entry.kind}:${entry.id}`;
+          const titledItems = lists[j].map((item) => titledDriveItem(item, entry, host));
+          for (const titled of titledItems) state.items.set(titled.videoKey, titled);
+          if (titledItems.length) {
+            state.resolved.add(key);
+            state.resolveAttempts.delete(key);
+          } else {
+            // Link que não resolveu uma vez (Drive lento/consentimento/
+            // pasta que não listou) não fica marcado como resolvido
+            // para sempre mostrando só a contagem de links: tenta de
+            // novo nas próximas rodadas antes de desistir.
+            const attempts = (state.resolveAttempts.get(key) || 0) + 1;
+            state.resolveAttempts.set(key, attempts);
+            if (attempts >= 4) state.resolved.add(key);
           }
         });
         state.updatedAt = Date.now();
+      }
+      if ([...state.entries.keys()].some((key) => !state.resolved.has(key))) {
+        await new Promise((r) => setTimeout(r, 2500));
       }
     }
   })().catch(() => undefined).finally(() => {

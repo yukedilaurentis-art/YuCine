@@ -1511,13 +1511,17 @@ export async function streamTelegramVideo(
       p.catch(() => undefined); // erro tratado na hora de escrever
       inFlight.set(idx, p);
     };
-    for (let i = 0; i < PARALLEL_PARTS; i++) launch(firstPart + i);
+    // Primeiro trecho sozinho na frente: 8 partes ao mesmo tempo
+    // disputavam a mesma sessão e o primeiro frame demorava. Depois
+    // que ele chega, o resto baixa em paralelo como antes.
+    launch(firstPart);
     // Primeiro trecho na mao antes dos cabecalhos: se o Telegram
     // falhar, responde erro limpo e o player entra na recuperacao,
     // em vez de cabecalho 206 com corpo truncado travando no timestamp.
     await inFlight.get(firstPart)!;
     if (aborted) return;
     sendHeaders();
+    for (let i = 1; i < PARALLEL_PARTS; i++) launch(firstPart + i);
 
     let sentBytes = 0;
     for (let idx = firstPart; idx <= lastPart && !aborted && sentBytes < contentLength; idx++) {
