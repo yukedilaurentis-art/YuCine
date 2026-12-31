@@ -38,6 +38,14 @@ import { markPlaybackActive } from './server/playbackPriority.js';
 import { handlePdfImport, handleWebSourceFind, handleWebSourceIndex, handleWebSourceScan, probePublicSiteFrame, streamDailymotionTrailer, streamTrailerSegment, streamWebSource, transcodeWebSource } from './server/webSource.js';
 import { browseYouTubeWorks } from './server/youtubeSource.js';
 import { OFFICIAL_FREE_SITE_SOURCES, browseOfficialSource, type OfficialSourceId } from './server/officialSources.js';
+import {
+  handleBrowserCookie,
+  handleBrowserProxy,
+  handleBrowserStorageGet,
+  handleBrowserStorageSet,
+  handleBrowserWsUpgrade,
+  parseBrowserPath,
+} from './server/browserProxy.js';
 
 // Erro de fundo (varredura/materialização/Telegram) nunca derruba o
 // servidor inteiro: registra e continua atendendo. Sem isto, uma
@@ -83,6 +91,7 @@ async function bootstrap() {
   app.use(express.json({
     limit: '2mb',
     type: (req) => !(req.url?.startsWith('/api/web-source/import-pdf') && req.headers['x-file-name'])
+      && !req.url?.startsWith('/api/browser/')
       && String(req.headers['content-type'] || '').includes('json'),
   }));
 
@@ -377,6 +386,37 @@ async function bootstrap() {
     res.json({ ok: true, probe });
   });
 
+  // Navegador interno (Fonte de fora): qualquer site público abre
+  // dentro do YuCine pelo proxy, inclusive quem bloqueia iframe.
+  // Auth pelo media token no caminho (iframe não manda Authorization);
+  // SSRF validado a cada requisição no handler. Corpo cru (formulário,
+  // JSON, multipart) com teto; nada de corpo/cookie é logado.
+  const browserRawBody = express.raw({ type: () => true, limit: '32mb' });
+  app.all('/api/browser/*', browserRawBody, async (req, res) => {
+    const parsed = parseBrowserPath(req.originalUrl || '');
+    const uid = parsed ? verifyMediaToken(parsed.mediaToken) : null;
+    if (!uid) {
+      res.status(401).json({ error: 'Sessão necessária.' });
+      return;
+    }
+    await handleBrowserProxy(req, res, uid);
+  });
+  app.post('/api/browser-cookie/:mt', express.json({ limit: '64kb' }), (req, res) => {
+    const uid = verifyMediaToken(String(req.params.mt || ''));
+    if (!uid) { res.status(401).end(); return; }
+    res.json({ ok: handleBrowserCookie(uid, req.body) });
+  });
+  app.get('/api/browser-storage/:mt', (req, res) => {
+    const uid = verifyMediaToken(String(req.params.mt || ''));
+    if (!uid) { res.status(401).end(); return; }
+    res.type('application/json').send(handleBrowserStorageGet(uid, String(req.query.origin || '')));
+  });
+  app.post('/api/browser-storage/:mt', express.json({ limit: '1mb' }), (req, res) => {
+    const uid = verifyMediaToken(String(req.params.mt || ''));
+    if (!uid) { res.status(401).end(); return; }
+    res.json({ ok: handleBrowserStorageSet(uid, req.body) });
+  });
+
   app.get('/api/trailer/dailymotion/:id', async (req, res) => {
     await streamDailymotionTrailer(req, res, String(req.params.id || ''));
   });
@@ -453,6 +493,13 @@ async function bootstrap() {
   }
 
   const httpServer = http.createServer(app);
+  httpServer.on('upgrade', (req, socket, head) => {
+    if ((req.url || '').startsWith('/api/browser-ws/')) {
+      void handleBrowserWsUpgrade(req, socket as import('net').Socket, head, verifyMediaToken);
+    } else {
+      socket.destroy();
+    }
+  });
   httpServer.on('error', (err: NodeJS.ErrnoException) => {
     console.error('Server error:', err.code || err.message);
   });
