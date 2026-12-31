@@ -67,6 +67,18 @@ export function parseEpisodeMetadata(rawText: string): {
     matchedToken = seMatch[0];
   }
 
+  // Temporada 13 Episodio 1, T13 EP01, Season 2 Episode 3
+  if (!episodeNumber) {
+    const longMatch = source.match(
+      /\b(?:temporada|season|temp|t)\.?\s*0*(\d{1,2})\b[\s._\-–—:|]*(?:ep(?:is[oó]dio)?|cap(?:[ií]tulo)?|e)\.?\s*[-:#]?\s*0*(\d{1,4})\b/i
+    );
+    if (longMatch) {
+      seasonNumber = Number.parseInt(longMatch[1], 10);
+      episodeNumber = Number.parseInt(longMatch[2], 10);
+      matchedToken = longMatch[0];
+    }
+  }
+
   // Ep 01, EP.02, Episódio 03, Capítulo 04, Cap 5, Parte 6
   if (!episodeNumber) {
     const epMatch = source.match(
@@ -129,7 +141,8 @@ export function parseEpisodeMetadata(rawText: string): {
 export function parseCleanMediaTitle(rawTitle: string, rawContext = ''): ParsedTitleResult {
   const combined = `${rawTitle || ''} ${rawContext || ''}`.trim();
   const audioType = detectAudioType(combined);
-  const episodeInfo = parseEpisodeMetadata(rawTitle) || parseEpisodeMetadata(rawContext);
+  const fromTitle = parseEpisodeMetadata(rawTitle);
+  const episodeInfo = fromTitle.seriesKey ? fromTitle : parseEpisodeMetadata(rawContext);
 
   let text = (rawTitle || '')
     .replace(/https?:\/\/\S+/gi, ' ')

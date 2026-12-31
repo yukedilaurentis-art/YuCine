@@ -67,6 +67,9 @@ export interface VideoItem {
   seasonNumber?: number;
   episodeNumber?: number;
   isNovelinha?: boolean;
+  folderName?: string;
+  // Card de serie: episodios ordenados dentro de um card so.
+  episodes?: VideoItem[];
   qualities?: { label: string; url: string }[];
   subtitleUrl?: string;
   alternatives?: VideoSourceOption[];
