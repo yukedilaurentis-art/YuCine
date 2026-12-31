@@ -1,6 +1,6 @@
 import type { Request, Response } from 'express';
 import { Readable } from 'stream';
-import { parseCleanMediaTitle } from '../shared/titleParser.js';
+import { cleanSeriesName, normalizeSeriesKey, parseCleanMediaTitle } from '../shared/titleParser.js';
 import type { TelegramSourceKind, VideoItem } from '../shared/types.js';
 
 // Fonte Google Drive: links publicos (qualquer pessoa com o link) postados
@@ -106,15 +106,11 @@ export async function getDriveFileName(fileId: string): Promise<string> {
   return name;
 }
 
-function cleanFolderSeriesName(name: string): { title: string; season?: number } {
-  const seasonMatch = name.match(/\b(?:temporada|season|temp)\.?\s*0*(\d{1,2})\b/i);
-  const title = name
-    .replace(/\b(?:temporada|season|temp)\.?\s*0*\d{1,2}\b/gi, ' ')
-    .replace(/\[[^\]]*\]/g, ' ')
-    .replace(/[-–—:|]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return { title, season: seasonMatch ? Number.parseInt(seasonMatch[1], 10) : undefined };
+// Pasta "Show (2020) Dublado Temporada 2": serie "Show", temporada 2.
+// Dublado/qualidade nunca entram no nome nem na identidade da serie.
+function cleanFolderSeriesName(name: string): { title: string; season?: number; year: string; audioType?: VideoItem['audioType'] } {
+  const clean = cleanSeriesName(name);
+  return { title: clean.title, season: clean.seasonNumber, year: clean.year, audioType: clean.audioType };
 }
 
 function driveVideoItem(args: {
@@ -147,15 +143,17 @@ function driveVideoItem(args: {
     streamUrl: `/api/drive/stream/${encodeURIComponent(args.fileId)}?mt=${token}`,
     duration: 0,
     sizeBytes: 0,
-    year: parsed.year,
+    year: parsed.year || folder?.year || '',
     date: args.date,
     mimeType: ext === 'webm' ? 'video/webm' : ext === 'mkv' ? 'video/x-matroska' : 'video/mp4',
     messageId: args.messageId,
     telegramKind: args.telegramKind || 'channel',
-    audioType: parsed.audioType,
+    audioType: parsed.audioType || folder?.audioType,
     seriesTitle: folderTitle || parsed.seriesTitle,
-    seriesKey: folderTitle && args.folderId ? `drivefolder_${args.folderId}` : parsed.seriesKey,
-    seasonNumber: parsed.seasonNumber || args.folderSeason || folder?.season,
+    // Identidade pelo nome limpo: pastas de temporadas diferentes (e
+    // copias em canais diferentes) sao a mesma serie, um card so.
+    seriesKey: folderTitle ? normalizeSeriesKey(folderTitle) : parsed.seriesKey,
+    seasonNumber: args.folderSeason || folder?.season || parsed.seasonNumber,
     episodeNumber,
     folderName: folderTitle || undefined,
     isNovelinha: false,
@@ -207,28 +205,44 @@ export async function driveItemsFromLinks(args: {
     if (items.length >= max) break;
     try {
       // Pasta e subpastas (BFS): todos os videos, sem corte de subpastas.
-      // Nome da pasta raiz = nome da serie; subpasta "Temporada N" vira temporada.
+      // Nome limpo da pasta = nome da serie ("Show Dublado Temporada 2"
+      // vira "Show", temporada 2); subpastas de temporada, com ou sem o
+      // nome da serie, entram na mesma serie.
       const rootName = await getDriveFileName(link.id).catch(() => '');
-      const seriesName = rootName && !/^(videos?|filmes?|series?|drive|pasta)$/i.test(rootName.trim())
-        ? rootName : captionTitle;
-      let folderIndex = 0;
-      const queue: Array<{ entry: DriveEntry; depth: number; season?: number }> =
-        (await listDriveFolder(link.id)).map((entry) => ({ entry, depth: 0 }));
+      const rootClean = cleanFolderSeriesName(rootName);
+      const genericRoot = !rootClean.title
+        || /^(videos?|filmes?|series?|séries?|drive|pasta|temporadas?|cat[aá]logo|cole[cç][aã]o|downloads?|arquivos?)$/i.test(rootClean.title);
+      const rootSeries = genericRoot ? captionTitle : rootName;
+      const indexBySeason = new Map<string, number>();
+      interface QueueItem { entry: DriveEntry; depth: number; season?: number; seriesName: string }
+      const queue: QueueItem[] = (await listDriveFolder(link.id))
+        .map((entry) => ({ entry, depth: 0, season: rootClean.season, seriesName: rootSeries }));
       const seenFolders = new Set<string>([link.id]);
       let folders = 0;
       while (queue.length && items.length < max) {
-        const { entry, depth, season } = queue.shift()!;
+        const { entry, depth, season, seriesName } = queue.shift()!;
         if (VIDEO_EXT_RE.test(entry.name)) {
           if (accept(entry.name) || (seriesName && accept(seriesName))) {
+            const indexKey = `${normalizeSeriesKey(seriesName)}:${season || 1}`;
+            const index = indexBySeason.get(indexKey) || 0;
+            indexBySeason.set(indexKey, index + 1);
             addFile(entry.id, entry.name, false,
-              seriesName ? { id: link.id, name: seriesName, season, index: folderIndex++ } : undefined);
+              seriesName ? { id: link.id, name: seriesName, season, index } : undefined);
           }
         } else if (depth < 3 && folders < 80 && !seenFolders.has(entry.id) && !/\.[a-z0-9]{2,5}$/i.test(entry.name)) {
           seenFolders.add(entry.id);
           folders += 1;
-          const subSeason = cleanFolderSeriesName(entry.name).season;
+          const sub = cleanFolderSeriesName(entry.name);
+          const subGeneric = !sub.title
+            || /^(videos?|filmes?|series?|séries?|drive|pasta|temporadas?|cat[aá]logo|cole[cç][aã]o|downloads?|arquivos?)$/i.test(sub.title);
+          // Subpasta "Show Temporada 2" dentro de pasta generica nomeia a
+          // serie; dentro da pasta da serie, so a temporada muda.
+          const nextSeries = subGeneric ? seriesName
+            : (!seriesName || genericRoot && depth === 0 ? entry.name : seriesName);
           const inner = await listDriveFolder(entry.id).catch(() => []);
-          queue.push(...inner.map((e) => ({ entry: e, depth: depth + 1, season: subSeason || season })));
+          queue.push(...inner.map((e) => ({
+            entry: e, depth: depth + 1, season: sub.season || season, seriesName: nextSeries,
+          })));
         }
       }
     } catch { /* link privado/quebrado: ignora */ }
