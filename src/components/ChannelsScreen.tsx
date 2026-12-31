@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronLeft, EyeOff, Loader2, Tv } from 'lucide-react';
 import type { ChannelItem, VideoItem } from '../../shared/types';
 import { fetchPublicCatalog, fetchTelegramChannelVideos } from '../lib/api';
+import { groupDuplicateVideos } from '../lib/dedupe';
 import { formatDuration } from '../lib/format';
 import { VideoPoster } from './VideoPoster';
 import { YuCineLogo } from './YuCineLogo';
@@ -61,6 +62,12 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
       active = false;
     };
   }, [selectedChannel]);
+
+  // Serie do canal vira um card so, com os episodios dentro.
+  const groupedVideos = useMemo(
+    () => groupDuplicateVideos(videos.filter((v) => !(v.duration > 0 && v.duration < 60))),
+    [videos]
+  );
 
   const handleLoadMore = async () => {
     if (!selectedChannel || selectedChannel.source !== 'telegram' || !nextOffsetId || loadingMore) return;
@@ -125,11 +132,11 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
           ) : (
             <>
               <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 items-start">
-                {videos.map((item) => (
+                {groupedVideos.map((item) => (
                   <button
                     key={item.videoKey}
                     type="button"
-                    onClick={() => onPlay(item, videos)}
+                    onClick={() => onPlay(item, groupedVideos)}
                     className="yc-card group w-full"
                   >
                     <div className="relative overflow-hidden rounded-2xl border border-[var(--yc-border)]">
@@ -137,12 +144,14 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
                         src={item.posterUrl}
                         title={item.title}
                         year={item.year}
+                        preferWebPoster={Boolean(item.episodes?.length || (item.episodeNumber && item.seriesTitle))}
+                        webPosterTitle={item.seriesTitle || item.title}
                         aspect="poster"
                         className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
                       />
-                      {item.duration > 0 && (
+                      {(item.episodes?.length || item.duration > 0) && (
                         <span className="absolute bottom-2 right-2 rounded-lg bg-black/75 px-2 py-0.5 text-[11px] font-medium text-white font-mono-num">
-                          {formatDuration(item.duration)}
+                          {item.episodes?.length ? `${item.episodes.length} eps` : formatDuration(item.duration)}
                         </span>
                       )}
                     </div>

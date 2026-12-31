@@ -253,7 +253,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               >
                 <span className="flex h-16 w-16 items-center justify-center overflow-hidden rounded-full yc-surface">
                   {ch.photoUrl ? (
-                    <img src={ch.photoUrl} alt={ch.title} loading={chIndex < 10 ? "eager" : "lazy"} fetchPriority={chIndex < 10 ? "high" : "auto"} referrerPolicy="no-referrer" className="h-full w-full object-cover" />
+                    <img src={ch.photoUrl} alt={ch.title} loading={chIndex < 4 ? "eager" : "lazy"} fetchPriority={chIndex < 4 ? "high" : "auto"} referrerPolicy="no-referrer" className="h-full w-full object-cover" />
                   ) : (
                     <span className="font-display text-[18px] font-semibold text-violet-300">{ch.title.slice(0, 1).toUpperCase()}</span>
                   )}
@@ -278,6 +278,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 <VideoPoster
                   src={activeFeatured.posterUrl}
                   title={activeFeatured.title}
+                  preferWebPoster={Boolean(activeFeatured.episodes?.length || (activeFeatured.episodeNumber && activeFeatured.seriesTitle))}
+                  webPosterTitle={activeFeatured.seriesTitle || activeFeatured.title}
                   year={activeFeatured.year}
                   aspect="hero"
                   priority
@@ -306,10 +308,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                     {activeFeatured.audioType && (
                       <span className="font-medium text-white/90">{activeFeatured.audioType}</span>
                     )}
-                    {activeFeatured.duration > 0 && (
+                    {(activeFeatured.episodes?.length || activeFeatured.duration > 0) && (
                       <>
                         {(activeFeatured.year || activeFeatured.audioType) && <span aria-hidden="true">·</span>}
-                        <span className="font-mono-num">{formatDuration(activeFeatured.duration)}</span>
+                        <span className="font-mono-num">{activeFeatured.episodes?.length ? `${activeFeatured.episodes.length} episódios` : formatDuration(activeFeatured.duration)}</span>
                       </>
                     )}
                     {featuredRating > 0 && (
@@ -408,13 +410,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               <button
                 key={`nov_${group.seriesKey}`}
                 type="button"
-                onClick={() => onPlay(group.episodes[0], group.episodes)}
+                onClick={() => onPlay({ ...group.episodes[0], title: group.title, posterUrl: group.posterUrl || group.episodes[0].posterUrl, duration: 0, episodeNumber: undefined, episodes: group.episodes }, group.episodes)}
                 className="w-[150px] sm:w-[164px] shrink-0 snap-start yc-card group"
               >
                 <div className="relative overflow-hidden rounded-2xl border border-[var(--yc-border)]">
                   <VideoPoster
                     src={group.posterUrl}
                     title={group.title}
+                    preferWebPoster
+                    webPosterTitle={group.title}
                     aspect="poster"
                     priority={idx < 2}
                     className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
@@ -452,13 +456,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                       src={item.posterUrl}
                       title={item.title}
                       year={item.year}
+                      preferWebPoster={Boolean(item.episodes?.length || (item.episodeNumber && item.seriesTitle))}
+                      webPosterTitle={item.seriesTitle || item.title}
                       aspect="poster"
                       priority={idx < 4}
                       className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
                     />
-                    {item.duration > 0 && (
+                    {(item.episodes?.length || item.duration > 0) && (
                       <span className="absolute bottom-2 right-2 rounded-lg bg-black/70 backdrop-blur-md px-1.5 py-0.5 text-[10.5px] text-white font-mono-num">
-                        {formatDuration(item.duration)}
+                        {item.episodes?.length ? `${item.episodes.length} eps` : formatDuration(item.duration)}
                       </span>
                     )}
                   </div>
@@ -485,13 +491,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                     src={item.posterUrl}
                     title={item.title}
                     year={item.year}
+                    preferWebPoster={Boolean(item.episodes?.length || (item.episodeNumber && item.seriesTitle))}
+                    webPosterTitle={item.seriesTitle || item.title}
                     aspect="poster"
                     priority={false}
                     className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
                   />
-                  {item.duration > 0 && (
+                  {(item.episodes?.length || item.duration > 0) && (
                     <span className="absolute bottom-2 right-2 rounded-lg bg-black/70 backdrop-blur-md px-1.5 py-0.5 text-[10.5px] text-white font-mono-num">
-                      {formatDuration(item.duration)}
+                      {item.episodes?.length ? `${item.episodes.length} eps` : formatDuration(item.duration)}
                     </span>
                   )}
                 </div>
@@ -521,13 +529,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                     src={item.posterUrl}
                     title={item.title}
                     year={item.year}
+                    preferWebPoster={Boolean(item.episodes?.length || (item.episodeNumber && item.seriesTitle))}
+                    webPosterTitle={item.seriesTitle || item.title}
                     aspect="poster"
                     priority={false}
                     className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
                   />
-                  {item.duration > 0 && (
+                  {(item.episodes?.length || item.duration > 0) && (
                     <span className="absolute bottom-2 right-2 rounded-lg bg-black/70 backdrop-blur-md px-1.5 py-0.5 text-[10.5px] text-white font-mono-num">
-                      {formatDuration(item.duration)}
+                      {item.episodes?.length ? `${item.episodes.length} eps` : formatDuration(item.duration)}
                     </span>
                   )}
                 </div>

@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import type { UserWatchList, VideoItem, VideoSourceOption } from '../../shared/types';
 import { formatDuration } from '../lib/format';
+import { episodeLabel } from '../lib/dedupe';
 import { VideoPoster } from './VideoPoster';
 import { prefetchVideoStart } from '../lib/api';
 import { YuCineLogo } from './YuCineLogo';
@@ -183,8 +184,11 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   }, [rawBaseSrc, useTranscodeMode, transcodeOffsetSec]);
 
   const currentQueueIdx = queue.findIndex((v) => v.videoKey === video.videoKey);
-  const related =
-    currentQueueIdx >= 0
+  const isSeriesQueue = Boolean(video.seriesKey && video.episodeNumber)
+    && queue.some((v) => v.seriesKey === video.seriesKey && v.videoKey !== video.videoKey);
+  const related = isSeriesQueue
+    ? queue.slice(currentQueueIdx + 1).filter((v) => v.seriesKey === video.seriesKey)
+    : currentQueueIdx >= 0
       ? [...queue.slice(currentQueueIdx + 1), ...queue.slice(0, currentQueueIdx)].slice(0, 20)
       : queue.filter((v) => v.videoKey !== video.videoKey).slice(0, 20);
   const alternatives = video.alternatives || [];
@@ -882,7 +886,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
         {/* Related / Episodes */}
         {related.length > 0 && (
           <div className="space-y-3 pt-2">
-            <h2 className="font-display text-[18px] font-semibold text-[var(--yc-text)]">Episódios e relacionados</h2>
+            <h2 className="font-display text-[18px] font-semibold text-[var(--yc-text)]">{isSeriesQueue ? 'Próximos episódios' : 'Episódios e relacionados'}</h2>
             <div className="yc-divide-y">
               {related.map((item) => (
                 <button
@@ -895,7 +899,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
                     <VideoPoster src={item.posterUrl} title={item.title} aspect="video" className="h-full w-full" />
                   </div>
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-[14px] font-semibold text-[var(--yc-text)]">{item.title}</p>
+                    <p className="truncate text-[14px] font-semibold text-[var(--yc-text)]">{isSeriesQueue ? episodeLabel(item) : item.title}</p>
                     <p className="truncate text-[12px] yc-muted font-mono-num">
                       {[item.audioType, item.channelName, item.duration > 0 ? formatDuration(item.duration) : '']
                         .filter(Boolean)
