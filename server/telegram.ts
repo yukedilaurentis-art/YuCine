@@ -8,7 +8,8 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { parseCleanMediaTitle } from '../shared/titleParser.js';
-import type { ChannelItem, TelegramStatus, VideoItem } from '../shared/types.js';
+import type { ChannelItem, TelegramSourceKind, TelegramSourcePrefs, TelegramStatus, VideoItem } from '../shared/types.js';
+import { DEFAULT_TELEGRAM_SOURCES } from '../shared/types.js';
 import { issueInternalStreamToken } from './auth.js';
 import { decryptSession, encryptSession, isEncryptionConfigured, maskPhoneNumber } from './crypto.js';
 import { deleteStoredTelegram, getStoredTelegram, saveStoredTelegram } from './sessionStore.js';
@@ -53,6 +54,37 @@ const MEDIA_NEGATIVE_TTL_MS = 30 * 1000;
 const entityCache = new WeakMap<TelegramClient, Map<string, unknown>>();
 
 const CHANNEL_CACHE_TTL_MS = 3 * 60 * 1000;
+export const SAVED_MESSAGES_ID = 'saved';
+
+export function normalizeTelegramSources(
+  raw?: Partial<TelegramSourcePrefs> | string | null
+): TelegramSourcePrefs {
+  if (typeof raw === 'string') {
+    const parts = new Set(raw.split(',').map((x) => x.trim()).filter(Boolean));
+    if (!parts.size) return { ...DEFAULT_TELEGRAM_SOURCES };
+    return {
+      channels: parts.has('channels') || parts.has('channel'),
+      groups: parts.has('groups') || parts.has('group'),
+      saved: parts.has('saved'),
+    };
+  }
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_TELEGRAM_SOURCES };
+  return {
+    channels: raw.channels !== false,
+    groups: raw.groups === true,
+    saved: raw.saved === true,
+  };
+}
+
+function kindEnabled(kind: TelegramSourceKind, sources: TelegramSourcePrefs): boolean {
+  return kind === 'channel' ? sources.channels : kind === 'group' ? sources.groups : sources.saved;
+}
+
+function kindForChannelId(channelId: string): TelegramSourceKind {
+  if (channelId === SAVED_MESSAGES_ID) return 'saved';
+  if (channelId.startsWith('chat_')) return 'group';
+  return 'channel';
+}
 const MEDIA_CACHE_MAX_ITEMS = 320;
 const PENDING_TTL_MS = 10 * 60 * 1000;
 
@@ -79,6 +111,9 @@ function setMediaCache(key: string, entry: CachedBuffer) {
 
 function clearUserCaches(uid: string) {
   channelCaches.delete(uid);
+  for (const key of Array.from(driveScanCache.keys())) {
+    if (key.startsWith(`${uid}:`)) driveScanCache.delete(key);
+  }
   const prefix = `${uid}:`;
   for (const key of Array.from(mediaCache.keys())) {
     if (key.startsWith(prefix)) mediaCache.delete(key);
@@ -120,15 +155,29 @@ async function resolveChannelEntity(client: TelegramClient, channelId: string): 
   if (!perClient) { perClient = new Map(); entityCache.set(client, perClient); }
   const cached = perClient.get(channelId);
   if (cached) return cached;
-  const idStr = channelId.replace(/^-100/, '');
-  const peer = new Api.PeerChannel({ channelId: bigInt(idStr) });
+  if (channelId === SAVED_MESSAGES_ID) {
+    // Mensagens salvas = conversa consigo mesmo ('me').
+    perClient.set(channelId, 'me');
+    return 'me';
+  }
+  const isBasicGroup = channelId.startsWith('chat_');
+  const idStr = channelId.replace(/^chat_/, '').replace(/^-100/, '');
+  const peer = isBasicGroup
+    ? new Api.PeerChat({ chatId: bigInt(idStr) })
+    : new Api.PeerChannel({ channelId: bigInt(idStr) });
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let entity: any;
   try {
     entity = await client.getEntity(peer);
   } catch {
     await warmUpDialogsOnce(client);
-    entity = await client.getEntity(peer);
+    try {
+      entity = await client.getEntity(peer);
+    } catch {
+      // Id numerico pode ser grupo basico antigo: tenta como chat.
+      if (isBasicGroup) throw new Error('ENTITY_NOT_FOUND');
+      entity = await client.getEntity(new Api.PeerChat({ chatId: bigInt(idStr) }));
+    }
   }
   perClient.set(channelId, entity);
   return entity;
@@ -467,7 +516,8 @@ function extractVideoMeta(
   channelId: string,
   channelName: string,
   mediaToken: string,
-  pairedPosterMsgId?: number
+  pairedPosterMsgId?: number,
+  telegramKind: TelegramSourceKind = kindForChannelId(channelId)
 ): VideoItem | null {
   if (!msg.media || !(msg.media instanceof Api.MessageMediaDocument)) return null;
   const doc = msg.media.document;
@@ -526,6 +576,7 @@ function extractVideoMeta(
     date: msg.date || 0,
     mimeType: mime || 'video/mp4',
     messageId: msg.id,
+    telegramKind,
     audioType: parsed.audioType,
     seriesTitle: parsed.seriesTitle,
     seriesKey: parsed.seriesKey,
@@ -553,7 +604,7 @@ function driveLinksInMessage(msg: Api.Message): DriveLink[] {
 
 async function driveItemsInMessages(
   messages: Api.Message[], channelId: string, channelName: string, mediaToken: string,
-  query?: string, maxItems = 1000
+  query?: string, maxItems = 1000, telegramKind: TelegramSourceKind = kindForChannelId(channelId)
 ): Promise<VideoItem[]> {
   const withLinks = messages
     .map((msg) => ({ msg, links: driveLinksInMessage(msg) }))
@@ -566,7 +617,7 @@ async function driveItemsInMessages(
     groups.push(...await Promise.all(batch.map(({ msg, links }) =>
       driveItemsFromLinks({
         links, caption: msg.message || '', channelId, channelName, mediaToken,
-        date: msg.date || 0, messageId: msg.id, query, maxItems,
+        date: msg.date || 0, messageId: msg.id, query, maxItems, telegramKind,
       }).catch(() => [] as VideoItem[])
     )));
   }
@@ -608,8 +659,10 @@ function retokenizeDriveItems(items: VideoItem[], mediaToken: string): VideoItem
   }));
 }
 async function scanChannelDriveItems(
-  uid: string, client: TelegramClient, entity: Api.Channel,
-  channelId: string, channelName: string, mediaToken: string
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  uid: string, client: TelegramClient, entity: any,
+  channelId: string, channelName: string, mediaToken: string,
+  telegramKind: TelegramSourceKind = kindForChannelId(channelId)
 ): Promise<VideoItem[]> {
   const key = `${uid}:${channelId}`;
   const cached = driveScanCache.get(key);
@@ -630,7 +683,7 @@ async function scanChannelDriveItems(
       if (msgList.length < 100 || lastId === offsetId) break;
       offsetId = lastId;
     }
-    const items = await driveItemsInMessages(withLinks, channelId, channelName, mediaToken, undefined, 1000);
+    const items = await driveItemsInMessages(withLinks, channelId, channelName, mediaToken, undefined, 1000, telegramKind);
     items.sort((a, b) => (b.date || 0) - (a.date || 0));
     driveScanCache.set(key, { items, at: Date.now() });
     if (driveScanCache.size > 60) driveScanCache.delete(driveScanCache.keys().next().value as string);
@@ -647,39 +700,76 @@ function filterDriveByQuery(items: VideoItem[], query?: string): VideoItem[] {
   return items.filter((it) => normDriveQuery(`${it.title} ${it.rawTitle || ''}`).includes(q));
 }
 
-export async function listFollowedChannels(uid: string, mediaToken: string): Promise<ChannelItem[]> {
+export async function listFollowedChannels(
+  uid: string,
+  mediaToken: string,
+  rawSources?: Partial<TelegramSourcePrefs> | string | null
+): Promise<ChannelItem[]> {
   const entry = await getActiveClient(uid);
   if (!entry) return [];
+  const sources = normalizeTelegramSources(rawSources);
+  const photoFor = (id: string) =>
+    `/api/telegram/channel-photo/${encodeURIComponent(id)}?mt=${encodeURIComponent(mediaToken)}`;
+  const finish = (all: ChannelItem[]): ChannelItem[] => {
+    const out = all
+      .filter((ch) => kindEnabled(ch.kind || 'channel', sources))
+      .map((ch) => ({ ...ch, photoUrl: ch.photoUrl ? photoFor(ch.id) : '' }));
+    if (sources.saved) {
+      out.unshift({
+        id: SAVED_MESSAGES_ID,
+        title: 'Mensagens salvas',
+        username: '',
+        photoUrl: photoFor(SAVED_MESSAGES_ID),
+        source: 'telegram',
+        kind: 'saved',
+      });
+    }
+    return out;
+  };
 
   const cached = channelCaches.get(uid);
   if (cached && Date.now() - cached.fetchedAt < CHANNEL_CACHE_TTL_MS) {
-    return cached.items.map((ch) => ({
-      ...ch,
-      photoUrl: ch.photoUrl ? `/api/telegram/channel-photo/${encodeURIComponent(ch.id)}?mt=${encodeURIComponent(mediaToken)}` : '',
-    }));
+    return finish(cached.items);
   }
 
-  const dialogs = await entry.client.getDialogs({ limit: 150 });
+  const dialogs = await entry.client.getDialogs({ limit: 250 });
   const channels: ChannelItem[] = [];
 
   for (const dialog of dialogs) {
-    if (!dialog.isChannel && !dialog.isGroup) continue;
     const entity = dialog.entity;
-    if (!entity || !(entity instanceof Api.Channel)) continue;
-    const id = entity.id.toString();
-    const hasPhoto = Boolean(entity.photo && !(entity.photo instanceof Api.ChatPhotoEmpty));
-    channels.push({
-      id,
-      title: entity.title || 'Canal',
-      username: entity.username || '',
-      participantsCount: entity.participantsCount || undefined,
-      photoUrl: hasPhoto ? `/api/telegram/channel-photo/${encodeURIComponent(id)}?mt=${encodeURIComponent(mediaToken)}` : '',
-      source: 'telegram',
-    });
+    if (!entity) continue;
+    if (entity instanceof Api.Channel) {
+      // broadcast = canal; megagroup = supergrupo.
+      const kind: TelegramSourceKind = entity.megagroup ? 'group' : 'channel';
+      const id = entity.id.toString();
+      const hasPhoto = Boolean(entity.photo && !(entity.photo instanceof Api.ChatPhotoEmpty));
+      channels.push({
+        id,
+        title: entity.title || (kind === 'group' ? 'Grupo' : 'Canal'),
+        username: entity.username || '',
+        participantsCount: entity.participantsCount || undefined,
+        photoUrl: hasPhoto ? photoFor(id) : '',
+        source: 'telegram',
+        kind,
+      });
+    } else if (entity instanceof Api.Chat) {
+      // Grupo basico: id com prefixo para nao colidir com canal.
+      const id = `chat_${entity.id.toString()}`;
+      const hasPhoto = Boolean(entity.photo && !(entity.photo instanceof Api.ChatPhotoEmpty));
+      channels.push({
+        id,
+        title: entity.title || 'Grupo',
+        username: '',
+        participantsCount: entity.participantsCount || undefined,
+        photoUrl: hasPhoto ? photoFor(id) : '',
+        source: 'telegram',
+        kind: 'group',
+      });
+    }
   }
 
   channelCaches.set(uid, { items: channels, fetchedAt: Date.now() });
-  return channels;
+  return finish(channels);
 }
 
 export async function getChannelPhotoBuffer(uid: string, channelId: string): Promise<CachedBuffer | null> {
@@ -791,8 +881,16 @@ export async function getChannelVideos(
   if (!entry) return { items: [], nextOffsetId: 0 };
 
   try {
-    const entity = (await resolveChannelEntity(entry.client, channelId)) as Api.Channel;
-    const channelName = entity.title || 'Canal';
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const entity: any = await resolveChannelEntity(entry.client, channelId);
+    const telegramKind: TelegramSourceKind =
+      channelId === SAVED_MESSAGES_ID ? 'saved'
+      : entity instanceof Api.Channel ? (entity.megagroup ? 'group' : 'channel')
+      : entity instanceof Api.Chat ? 'group'
+      : kindForChannelId(channelId);
+    const channelName =
+      telegramKind === 'saved' ? 'Mensagens salvas'
+      : entity?.title || (telegramKind === 'group' ? 'Grupo' : 'Canal');
     // Fetch recent mixed messages so adjacent cover photos can pair with videos
     const messages = await entry.client.getMessages(entity, {
       limit: Math.min(Math.max(limit * 2, 24), 60),
@@ -806,13 +904,13 @@ export async function getChannelVideos(
     let lastId = 0;
     for (const msg of msgList) {
       lastId = msg.id;
-      const item = extractVideoMeta(msg, channelId, channelName, mediaToken, photoMap.get(msg.id));
+      const item = extractVideoMeta(msg, channelId, channelName, mediaToken, photoMap.get(msg.id), telegramKind);
       if (item) items.push(item);
     }
     // Links do Drive postados no canal entram junto, na ordem da data.
     const driveItems = offsetId
-      ? await driveItemsInMessages(msgList, channelId, channelName, mediaToken, undefined, 1000)
-      : await scanChannelDriveItems(uid, entry.client, entity, channelId, channelName, mediaToken);
+      ? await driveItemsInMessages(msgList, channelId, channelName, mediaToken, undefined, 1000, telegramKind)
+      : await scanChannelDriveItems(uid, entry.client, entity, channelId, channelName, mediaToken, telegramKind);
     const seenKeys = new Set<string>();
     const merged = [...items, ...driveItems]
       .sort((a, b) => (b.date || 0) - (a.date || 0))
@@ -827,10 +925,11 @@ export async function getChannelVideos(
       channel: {
         id: channelId,
         title: channelName,
-        username: entity.username || '',
-        participantsCount: entity.participantsCount || undefined,
+        username: entity?.username || '',
+        participantsCount: entity?.participantsCount || undefined,
         photoUrl: `/api/telegram/channel-photo/${encodeURIComponent(channelId)}?mt=${encodeURIComponent(mediaToken)}`,
         source: 'telegram',
+        kind: telegramKind,
       },
     };
   } catch {
@@ -843,14 +942,16 @@ export async function searchTelegramVideos(
   queryText: string,
   mediaToken: string,
   channelId?: string,
-  limitPerChannel = 12
+  limitPerChannel = 12,
+  rawSources?: Partial<TelegramSourcePrefs> | string | null
 ): Promise<VideoItem[]> {
   const entry = await getActiveClient(uid);
   if (!entry) return [];
 
   const channels = channelId
-    ? (await listFollowedChannels(uid, mediaToken)).filter((c) => c.id === channelId)
-    : (await listFollowedChannels(uid, mediaToken)).slice(0, 14);
+    ? (await listFollowedChannels(uid, mediaToken, { channels: true, groups: true, saved: true }))
+        .filter((c) => c.id === channelId)
+    : (await listFollowedChannels(uid, mediaToken, rawSources)).slice(0, 14);
 
   if (!channels.length) return [];
 
@@ -862,7 +963,8 @@ export async function searchTelegramVideos(
     const batch = await Promise.all(
       slice.map(async (ch) => {
         try {
-          const entity = (await resolveChannelEntity(entry.client, ch.id)) as Api.Channel;
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const entity: any = await resolveChannelEntity(entry.client, ch.id);
           // Busca paginada no Telegram (3 paginas) sem filtro de video:
           // mensagem com link do Drive tambem entra.
           const msgList: Api.Message[] = [];
@@ -883,12 +985,12 @@ export async function searchTelegramVideos(
           const photoMap = findAdjacentPhotoMap(msgList);
           const local: VideoItem[] = [];
           for (const msg of msgList) {
-            const item = extractVideoMeta(msg, ch.id, ch.title, mediaToken, photoMap.get(msg.id));
+            const item = extractVideoMeta(msg, ch.id, ch.title, mediaToken, photoMap.get(msg.id), ch.kind || 'channel');
             if (item) local.push(item);
           }
           // Drive: todos os links do canal (varredura profunda com cache),
           // filtrados pela busca. Sem corte por canal.
-          const allDrive = await scanChannelDriveItems(uid, entry.client, entity, ch.id, ch.title, mediaToken);
+          const allDrive = await scanChannelDriveItems(uid, entry.client, entity, ch.id, ch.title, mediaToken, ch.kind || 'channel');
           const driveItems = filterDriveByQuery(allDrive, queryText || undefined);
           const seenKeys = new Set<string>();
           return [...local.slice(0, Math.max(limitPerChannel, 24)), ...driveItems]

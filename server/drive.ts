@@ -1,7 +1,7 @@
 import type { Request, Response } from 'express';
 import { Readable } from 'stream';
 import { parseCleanMediaTitle } from '../shared/titleParser.js';
-import type { VideoItem } from '../shared/types.js';
+import type { TelegramSourceKind, VideoItem } from '../shared/types.js';
 
 // Fonte Google Drive: links publicos (qualquer pessoa com o link) postados
 // nos canais do Telegram que a pessoa segue. Sem login no Drive e sem chave:
@@ -97,6 +97,7 @@ export async function getDriveFileName(fileId: string): Promise<string> {
 function driveVideoItem(args: {
   fileId: string; fileName: string; captionTitle: string; caption: string;
   channelId: string; channelName: string; mediaToken: string; date: number; messageId: number;
+  telegramKind?: TelegramSourceKind;
 }): VideoItem {
   const rawBase = (VIDEO_EXT_RE.test(args.fileName) ? args.fileName : (args.captionTitle && args.captionTitle.length >= 2 ? args.captionTitle : args.fileName)) || 'Vídeo do Drive';
   const parsed = parseCleanMediaTitle(rawBase, `${args.caption} ${args.fileName}`);
@@ -119,6 +120,7 @@ function driveVideoItem(args: {
     date: args.date,
     mimeType: ext === 'webm' ? 'video/webm' : ext === 'mkv' ? 'video/x-matroska' : 'video/mp4',
     messageId: args.messageId,
+    telegramKind: args.telegramKind || 'channel',
     audioType: parsed.audioType,
     seriesTitle: parsed.seriesTitle,
     seriesKey: parsed.seriesKey,
@@ -134,6 +136,7 @@ const norm = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u
 export async function driveItemsFromLinks(args: {
   links: DriveLink[]; caption: string; channelId: string; channelName: string;
   mediaToken: string; date: number; messageId: number; query?: string; maxItems?: number;
+  telegramKind?: TelegramSourceKind;
 }): Promise<VideoItem[]> {
   const max = args.maxItems ?? 1000;
   const captionTitle = (args.caption || '').split(/\r?\n/)[0]?.trim()
@@ -150,6 +153,7 @@ export async function driveItemsFromLinks(args: {
       fileId, fileName, captionTitle: useCaption ? captionTitle : '',
       caption: args.caption, channelId: args.channelId, channelName: args.channelName,
       mediaToken: args.mediaToken, date: args.date, messageId: args.messageId,
+      telegramKind: args.telegramKind,
     }));
   };
 
