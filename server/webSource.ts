@@ -1,0 +1,1166 @@
+import crypto from 'crypto';
+import dns from 'dns';
+import http from 'http';
+import https from 'https';
+import net from 'net';
+import zlib from 'zlib';
+import type { Request, Response } from 'express';
+import { parseCleanMediaTitle } from '../shared/titleParser.js';
+import type { VideoItem } from '../shared/types.js';
+
+// Fonte generica por URL: a pessoa cola o endereco de um site e o servidor
+// procura videos publicos nas paginas dele (mp4/webm/mov/m4v/m3u8), sem
+// login no site e sem baixar arquivo inteiro para assistir (proxy com
+// Range/HLS). Seguranca SSRF: so http/https publico, sem credenciais na
+// URL, DNS resolvido e validado por inteiro antes de conectar, conexao
+// fixada no IP validado (Host e SNI continuam sendo o nome do site, entao
+// certificado e virtual-host funcionam e DNS rebinding nao troca o destino
+// entre validar e conectar). Redirect tambem e validado destino a destino.
+//
+// Auth: scan exige Firebase (anonimo vale) e stream exige media token, que
+// tambem pode ser emitido para anonimo. Convidado local sem nenhuma conta
+// nao entra: sem isso isto viraria um proxy publico abusavel. O frontend
+// precisa logar anonimo (loginAsGuest) antes de adicionar fonte de site.
+
+export interface WebSource {
+  id: string;
+  title: string;
+  url: string;
+  host: string;
+  items: VideoItem[];
+  addedAt: number;
+  updatedAt: number;
+}
+
+export type VideoCandidateKind = 'meta' | 'video' | 'link' | 'iframe' | 'raw';
+
+export interface VideoCandidate {
+  url: string;
+  title: string;
+  posterUrl: string;
+  pageUrl: string;
+  kind: VideoCandidateKind;
+}
+
+export class WebSourceError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export const WEB_SOURCE_LIMITS = {
+  maxPages: 40,
+  maxDepth: 2,
+  concurrency: 4,
+  maxItems: 300,
+  maxCandidatesPerPage: 500,
+  maxLinksPerPage: 200,
+  maxRedirects: 5,
+  pageBytes: 2 * 1024 * 1024,
+  manifestBytes: 4 * 1024 * 1024,
+  requestTimeoutMs: 9000,
+  scanTimeoutMs: 45000,
+  streamHeaderTimeoutMs: 15000,
+  streamIdleTimeoutMs: 90000,
+} as const;
+
+const UA =
+  'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
+const VIDEO_EXT_RE = /\.(mp4|webm|mov|m4v|m3u8)$/i;
+const ALLOWED_PORTS = new Set([80, 443, 8000, 8008, 8080, 8081, 8443, 8888, 9000, 9090]);
+const BLOCKED_HOST_SUFFIXES = ['.localhost', '.local', '.internal', '.intranet', '.home', '.lan', '.corp'];
+const BLOCKED_HOSTS = new Set(['localhost', 'metadata.google', 'metadata.google.internal', 'instance-data']);
+
+// ---------------------------------------------------------------------------
+// IP publico ou nao (privado, reservado, loopback, link-local, multicast...)
+// ---------------------------------------------------------------------------
+
+function parseIpv4(ip: string): number[] | null {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return null;
+  const nums = parts.map((p) => (/^\d{1,3}$/.test(p) ? Number(p) : NaN));
+  if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+  return nums;
+}
+
+function isNonPublicIpv4(nums: number[]): boolean {
+  const [a, b, c] = nums;
+  if (a === 0 || a === 10 || a === 127) return true; // this-host, privado, loopback
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT 100.64/10
+  if (a === 169 && b === 254) return true; // link-local (metadata de nuvem)
+  if (a === 172 && b >= 16 && b <= 31) return true; // privado
+  if (a === 192 && b === 0 && c === 0) return true; // 192.0.0/24 especial
+  if (a === 192 && b === 0 && c === 2) return true; // TEST-NET-1
+  if (a === 192 && b === 88 && c === 99) return true; // 6to4 relay (deprecado)
+  if (a === 192 && b === 168) return true; // privado
+  if (a === 198 && (b === 18 || b === 19)) return true; // benchmark
+  if (a === 198 && b === 51 && c === 100) return true; // TEST-NET-2
+  if (a === 203 && b === 0 && c === 113) return true; // TEST-NET-3
+  if (a >= 224) return true; // multicast + reservado + broadcast
+  return false;
+}
+
+function parseIpv6(ip: string): number[] | null {
+  let s = ip.toLowerCase().split('%')[0]; // zone id sai; link-local cai no bloqueio
+  if (!s.includes(':')) return null;
+  // Cauda IPv4 embutida (::ffff:127.0.0.1) vira dois grupos hex.
+  const v4Tail = s.match(/(\d{1,3}(?:\.\d{1,3}){3})$/);
+  if (v4Tail) {
+    const v4 = parseIpv4(v4Tail[1]);
+    if (!v4) return null;
+    const hi = ((v4[0] << 8) | v4[1]).toString(16);
+    const lo = ((v4[2] << 8) | v4[3]).toString(16);
+    s = `${s.slice(0, s.length - v4Tail[1].length)}${hi}:${lo}`;
+  }
+  const halves = s.split('::');
+  if (halves.length > 2) return null;
+  const parseHalf = (h: string): number[] | null => {
+    if (!h) return [];
+    const groups = h.split(':').map((g) => (/^[0-9a-f]{1,4}$/.test(g) ? parseInt(g, 16) : NaN));
+    return groups.some((g) => Number.isNaN(g)) ? null : groups;
+  };
+  const left = parseHalf(halves[0]);
+  const right = halves.length === 2 ? parseHalf(halves[1]) : [];
+  if (!left || !right) return null;
+  if (halves.length === 1) return left.length === 8 ? left : null;
+  const missing = 8 - left.length - right.length;
+  if (missing < 1) return null;
+  return [...left, ...Array(missing).fill(0), ...right];
+}
+
+function isNonPublicIpv6(g: number[]): boolean {
+  const embeddedV4 = [g[6] >> 8, g[6] & 0xff, g[7] >> 8, g[7] & 0xff];
+  if (g.every((x) => x === 0)) return true; // :: nao especificado
+  if (g.slice(0, 7).every((x) => x === 0) && g[7] === 1) return true; // ::1 loopback
+  if (g.slice(0, 5).every((x) => x === 0) && g[5] === 0xffff) return isNonPublicIpv4(embeddedV4); // v4-mapeado
+  if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) {
+    return isNonPublicIpv4(embeddedV4); // NAT64 publico: vale o IPv4 embutido
+  }
+  if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0x0001) return true; // NAT64 local
+  if (g[0] === 0x0100 && (g[1] & 0xffc0) === 0) return true; // 100::/64 descarte
+  if (g[0] === 0x2001 && g[1] === 0x0db8) return true; // documentacao
+  if (g[0] === 0x2001 && (g[1] & 0xfff0) === 0x0010) return true; // ORCHID (deprecado)
+  if (g[0] === 0x2001 && (g[1] & 0xfff0) === 0x0020) return true; // ORCHIDv2
+  if (g[0] === 0x2001 && g[1] === 0x0000) {
+    // Teredo: servidor IPv4 nos grupos 2-3.
+    return isNonPublicIpv4([g[2] >> 8, g[2] & 0xff, g[3] >> 8, g[3] & 0xff]);
+  }
+  if (g[0] === 0x2002) {
+    // 6to4: IPv4 embutido nos grupos 1-2.
+    return isNonPublicIpv4([g[1] >> 8, g[1] & 0xff, g[2] >> 8, g[2] & 0xff]);
+  }
+  if ((g[0] & 0xfe00) === 0xfc00) return true; // ULA fc00::/7
+  if ((g[0] & 0xffc0) === 0xfe80) return true; // link-local fe80::/10
+  if ((g[0] & 0xff00) === 0xff00) return true; // multicast
+  if ((g[0] & 0xe000) !== 0x2000) return true; // fora do unicast global 2000::/3
+  return false;
+}
+
+/** true para IP privado/reservado/loopback/link-local/multicast/invalido. */
+export function isPrivateIp(ip: string): boolean {
+  const clean = String(ip || '').trim().replace(/^\[|\]$/g, '');
+  const family = net.isIP(clean);
+  if (family === 4) {
+    const nums = parseIpv4(clean);
+    return !nums || isNonPublicIpv4(nums);
+  }
+  if (family === 6) {
+    const groups = parseIpv6(clean);
+    return !groups || isNonPublicIpv6(groups);
+  }
+  return true; // nao e IP: nao e destino publico comprovado
+}
+export const isNonPublicIp = isPrivateIp;
+
+// ---------------------------------------------------------------------------
+// Validacao de URL (sintaxe + DNS)
+// ---------------------------------------------------------------------------
+
+const invalidUrl = (msg = 'Esse endereço não é válido. Confira o link e tente de novo.') =>
+  new WebSourceError(400, msg);
+const blockedUrl = () =>
+  new WebSourceError(400, 'Esse endereço não pode ser acessado por aqui. Use o link público de um site.');
+
+/** Validacao sem rede: esquema, credenciais, host, porta e IP literal. */
+export function parsePublicUrl(input: string): URL {
+  let raw = String(input || '').trim();
+  if (!raw || raw.length > 4096) throw invalidUrl();
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(raw)) raw = `https://${raw}`; // "exemplo.com/videos"
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw invalidUrl();
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw invalidUrl('Só consigo abrir links que começam com http:// ou https://.');
+  }
+  if (url.username || url.password) {
+    throw invalidUrl('Esse link tem usuário e senha embutidos. Tire essa parte e tente de novo.');
+  }
+  let host = url.hostname.toLowerCase().replace(/\.$/, '');
+  if (!host) throw invalidUrl();
+  if (host !== url.hostname) {
+    try { url.hostname = host; } catch { /* mantem original */ }
+    host = url.hostname.toLowerCase().replace(/\.$/, '');
+  }
+  if (BLOCKED_HOSTS.has(host) || BLOCKED_HOST_SUFFIXES.some((s) => host.endsWith(s))) throw blockedUrl();
+  const family = net.isIP(host);
+  if (family) {
+    if (isPrivateIp(host)) throw blockedUrl();
+  } else {
+    if (!host.includes('.')) throw blockedUrl(); // nome interno de uma palavra so
+    if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(host)) throw invalidUrl();
+    if (/^\d+$/.test(host.split('.').pop() || '')) throw invalidUrl(); // TLD numerico = IP disfarcado
+  }
+  const port = url.port ? Number(url.port) : url.protocol === 'https:' ? 443 : 80;
+  if (!ALLOWED_PORTS.has(port)) {
+    throw new WebSourceError(400, 'Esse link usa uma porta que não consigo acessar. Use o endereço normal do site.');
+  }
+  url.hash = '';
+  return url;
+}
+
+export interface ValidatedUrl {
+  url: URL;
+  addresses: Array<{ address: string; family: number }>;
+}
+
+/** Sintaxe + DNS: todos os enderecos resolvidos precisam ser publicos. */
+export async function validatePublicUrl(input: string): Promise<ValidatedUrl> {
+  const url = parsePublicUrl(input);
+  const host = url.hostname.toLowerCase().replace(/\.$/, '');
+  const family = net.isIP(host);
+  if (family) return { url, addresses: [{ address: host, family }] };
+  let records: Array<{ address: string; family: number }>;
+  try {
+    records = await Promise.race([
+      dns.promises.lookup(host, { all: true, verbatim: true }),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('dns-timeout')), 5000)),
+    ]);
+  } catch {
+    throw new WebSourceError(400, 'Não consegui encontrar esse site. Confira o endereço e tente de novo.');
+  }
+  const addresses = records.slice(0, 16);
+  if (!addresses.length) {
+    throw new WebSourceError(400, 'Não consegui encontrar esse site. Confira o endereço e tente de novo.');
+  }
+  // Um unico endereco privado no meio ja bloqueia: e o truque classico de
+  // rebinding (resposta mista publico+privado).
+  if (addresses.some((a) => isPrivateIp(a.address))) throw blockedUrl();
+  return { url, addresses };
+}
+
+// ---------------------------------------------------------------------------
+// HTTP com conexao fixada no IP validado
+// ---------------------------------------------------------------------------
+
+interface PinnedResponse {
+  status: number;
+  headers: http.IncomingHttpHeaders;
+  body: http.IncomingMessage;
+  url: URL;
+}
+
+function requestPinned(
+  validated: ValidatedUrl,
+  opts: { method?: string; headers?: Record<string, string>; timeoutMs: number }
+): Promise<PinnedResponse> {
+  const { url, addresses } = validated;
+  const isHttps = url.protocol === 'https:';
+  const host = url.hostname.toLowerCase().replace(/\.$/, '');
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const fail = (err: Error) => {
+      if (!settled) { settled = true; reject(err); }
+    };
+    const req = (isHttps ? https : http).request(
+      {
+        protocol: url.protocol,
+        hostname: host,
+        port: url.port ? Number(url.port) : isHttps ? 443 : 80,
+        path: `${url.pathname || '/'}${url.search}`,
+        method: opts.method || 'GET',
+        headers: opts.headers,
+        agent: false,
+        // O ponto central do anti-rebinding: o DNS ja foi validado e a
+        // conexao so pode ir para esses IPs. Host/SNI seguem o nome.
+        lookup: ((_hostname: string, options: dns.LookupOptions, callback: (...args: unknown[]) => void) => {
+          if (options && options.all) callback(null, addresses);
+          else callback(null, addresses[0].address, addresses[0].family);
+        }) as never,
+        ...(isHttps && !net.isIP(host) ? { servername: host } : {}),
+      },
+      (res) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(headerTimer);
+          resolve({ status: res.statusCode || 502, headers: res.headers, body: res, url });
+        }
+      }
+    );
+    const headerTimer = setTimeout(() => {
+      req.destroy(new Error('timeout'));
+    }, opts.timeoutMs);
+    headerTimer.unref?.();
+    req.on('error', (err) => { clearTimeout(headerTimer); fail(err); });
+    req.end();
+  });
+}
+
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+async function fetchPublic(
+  input: string,
+  opts: {
+    method?: string;
+    headers?: Record<string, string>;
+    timeoutMs: number;
+    deadline?: number;
+  }
+): Promise<PinnedResponse> {
+  let current = input;
+  const seen = new Set<string>();
+  for (let hop = 0; hop <= WEB_SOURCE_LIMITS.maxRedirects; hop++) {
+    if (opts.deadline && Date.now() > opts.deadline) throw new Error('deadline');
+    const validated = await validatePublicUrl(current); // cada destino, de novo
+    const key = validated.url.toString();
+    if (seen.has(key)) throw new WebSourceError(502, 'Esse site ficou redirecionando em círculo.');
+    seen.add(key);
+    const remaining = opts.deadline ? Math.max(1000, opts.deadline - Date.now()) : opts.timeoutMs;
+    const res = await requestPinned(validated, {
+      method: opts.method,
+      headers: opts.headers,
+      timeoutMs: Math.min(opts.timeoutMs, remaining),
+    });
+    const location = res.headers.location;
+    if (!REDIRECT_STATUSES.has(res.status) || !location) return res;
+    res.body.destroy();
+    if (hop === WEB_SOURCE_LIMITS.maxRedirects) {
+      throw new WebSourceError(502, 'Esse site redirecionou vezes demais.');
+    }
+    try {
+      current = new URL(location, validated.url).toString();
+    } catch {
+      throw new WebSourceError(502, 'Esse site mandou para um endereço inválido.');
+    }
+    // Redirect para privado/localhost morre na validacao da proxima volta.
+  }
+  throw new WebSourceError(502, 'Esse site redirecionou vezes demais.');
+}
+
+function baseHeaders(url: URL, accept: string): Record<string, string> {
+  return {
+    'User-Agent': UA,
+    Accept: accept,
+    'Accept-Language': 'pt-BR,pt;q=0.9,en;q=0.7',
+    Referer: `${url.origin}/`,
+  };
+}
+
+/** Le o corpo com teto de bytes (descomprimindo), sem estourar memoria. */
+async function readBodyCapped(
+  res: PinnedResponse,
+  capBytes: number,
+  deadline: number
+): Promise<{ buffer: Buffer; truncated: boolean }> {
+  const encoding = String(res.headers['content-encoding'] || '').toLowerCase();
+  let stream: NodeJS.ReadableStream = res.body;
+  if (encoding.includes('gzip') || encoding.includes('x-gzip')) stream = res.body.pipe(zlib.createGunzip());
+  else if (encoding.includes('deflate')) stream = res.body.pipe(zlib.createInflate());
+  else if (encoding.includes('br')) stream = res.body.pipe(zlib.createBrotliDecompress());
+  const chunks: Buffer[] = [];
+  let total = 0;
+  let truncated = false;
+  try {
+    for await (const chunk of stream as AsyncIterable<Buffer>) {
+      if (Date.now() > deadline) { truncated = true; break; }
+      total += chunk.length;
+      if (total > capBytes) {
+        chunks.push(chunk.subarray(0, chunk.length - (total - capBytes)));
+        truncated = true;
+        break;
+      }
+      chunks.push(chunk);
+    }
+  } finally {
+    res.body.destroy();
+  }
+  return { buffer: Buffer.concat(chunks), truncated };
+}
+
+function decodeText(buffer: Buffer, contentType: string): string {
+  const charset = /charset=([^;]+)/i.exec(contentType)?.[1]?.trim().replace(/["']/g, '');
+  for (const label of [charset, 'utf-8']) {
+    if (!label) continue;
+    try { return new TextDecoder(label).decode(buffer); } catch { /* tenta o proximo */ }
+  }
+  return buffer.toString('utf8');
+}
+
+// ---------------------------------------------------------------------------
+// Parser puro de pagina (sem rede): candidatos a video + links internos
+// ---------------------------------------------------------------------------
+
+export function decodeHtmlEntities(s: string): string {
+  return String(s || '')
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => safeCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, n) => safeCodePoint(Number(n)))
+    .replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'")
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&');
+}
+
+function safeCodePoint(n: number): string {
+  try { return Number.isFinite(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : ''; }
+  catch { return ''; }
+}
+
+function cleanText(s: string, max = 200): string {
+  return decodeHtmlEntities(String(s || '').replace(/<[^>]*>/g, ' '))
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max);
+}
+
+function attr(tag: string, name: string): string {
+  const re = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i');
+  const m = re.exec(tag);
+  return decodeHtmlEntities(m?.[1] ?? m?.[2] ?? m?.[3] ?? '').trim();
+}
+
+function resolveUrl(raw: string, base: string): URL | null {
+  const value = decodeHtmlEntities(String(raw || '')).trim()
+    .replace(/\\\//g, '/').replace(/\\u0026/gi, '&').replace(/\\u003d/gi, '=');
+  if (!value || /^(javascript|data|blob|mailto|tel|#)/i.test(value)) return null;
+  try {
+    const url = new URL(value, base);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+    url.hash = '';
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+export function isVideoUrl(url: URL): boolean {
+  return VIDEO_EXT_RE.test(url.pathname);
+}
+
+/** Chave de dedupe: ignora fragmento, porta padrao, ordem e rastreadores. */
+export function canonicalUrlKey(url: URL): string {
+  const u = new URL(url.toString());
+  u.hash = '';
+  u.hostname = u.hostname.toLowerCase().replace(/\.$/, '');
+  if ((u.protocol === 'https:' && u.port === '443') || (u.protocol === 'http:' && u.port === '80')) u.port = '';
+  const params = [...u.searchParams.entries()]
+    .filter(([k]) => !/^(utm_|fbclid|gclid|mc_cid|mc_eid)/i.test(k))
+    .sort(([a], [b]) => a.localeCompare(b));
+  u.search = params.length ? `?${new URLSearchParams(params).toString()}` : '';
+  return u.toString();
+}
+
+function baseHref(html: string, pageUrl: string): string {
+  const m = /<base\b[^>]*>/i.exec(html);
+  const href = m ? attr(m[0], 'href') : '';
+  const resolved = href ? resolveUrl(href, pageUrl) : null;
+  return resolved ? resolved.toString() : pageUrl;
+}
+
+export interface PageMeta {
+  title: string;
+  siteName: string;
+  posterUrl: string;
+}
+
+export function extractPageMeta(html: string, pageUrl: string): PageMeta {
+  const base = baseHref(html, pageUrl);
+  const meta = new Map<string, string>();
+  for (const m of html.matchAll(/<meta\b[^>]*>/gi)) {
+    const key = (attr(m[0], 'property') || attr(m[0], 'name') || attr(m[0], 'itemprop')).toLowerCase();
+    const content = attr(m[0], 'content');
+    if (key && content && !meta.has(key)) meta.set(key, content);
+  }
+  const h1 = cleanText(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i.exec(html)?.[1] || '');
+  const titleTag = cleanText(/<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] || '');
+  const posterRaw = meta.get('og:image') || meta.get('og:image:url') || meta.get('twitter:image') || '';
+  const poster = posterRaw ? resolveUrl(posterRaw, base) : null;
+  return {
+    title: cleanText(meta.get('og:title') || h1 || titleTag),
+    siteName: cleanText(meta.get('og:site_name') || '', 80),
+    posterUrl: poster && poster.protocol === 'https:' ? poster.toString() : '',
+  };
+}
+
+const GENERIC_TITLES = /^(assistir|assista|play|ver agora|ver|abrir|download|baixar|clique aqui|video|vídeo|filme|episodio|episódio|player|stream|watch|now playing|▶|►)$/i;
+
+function usableTitle(title: string): string {
+  const t = cleanText(title);
+  return t.length >= 2 && !GENERIC_TITLES.test(t) ? t : '';
+}
+
+export function extractVideoCandidates(html: string, pageUrl: string): VideoCandidate[] {
+  const text = String(html || '');
+  const base = baseHref(text, pageUrl);
+  const meta = extractPageMeta(text, pageUrl);
+  const out: VideoCandidate[] = [];
+  const seen = new Map<string, VideoCandidate>();
+
+  const push = (rawUrl: string, title: string, posterRaw: string, kind: VideoCandidateKind, force = false) => {
+    if (out.length >= WEB_SOURCE_LIMITS.maxCandidatesPerPage) return;
+    const url = resolveUrl(rawUrl, base);
+    if (!url) return;
+    if (!force && !isVideoUrl(url)) return;
+    try { parsePublicUrl(url.toString()); } catch { return; } // privado/credencial fora
+    const poster = posterRaw ? resolveUrl(posterRaw, base) : null;
+    const posterUrl = poster && poster.protocol === 'https:' ? poster.toString() : '';
+    const key = canonicalUrlKey(url);
+    const existing = seen.get(key);
+    if (existing) {
+      if (!existing.title && usableTitle(title)) existing.title = usableTitle(title);
+      if (!existing.posterUrl && posterUrl) existing.posterUrl = posterUrl;
+      return;
+    }
+    const candidate: VideoCandidate = {
+      url: url.toString(),
+      title: usableTitle(title),
+      posterUrl,
+      pageUrl,
+      kind,
+    };
+    seen.set(key, candidate);
+    out.push(candidate);
+  };
+
+  // Meta tags de player (og:video e amigos): e o video principal da pagina.
+  for (const m of text.matchAll(/<meta\b[^>]*>/gi)) {
+    const key = (attr(m[0], 'property') || attr(m[0], 'name') || attr(m[0], 'itemprop')).toLowerCase();
+    if (['og:video', 'og:video:url', 'og:video:secure_url', 'twitter:player:stream', 'contenturl'].includes(key)) {
+      push(attr(m[0], 'content'), meta.title, meta.posterUrl, 'meta');
+    }
+  }
+
+  // Tags de midia e links, na ordem em que aparecem (source herda o video).
+  let lastVideoPoster = '';
+  let lastVideoTitle = '';
+  const tagRe = /<(video|source|a|iframe|embed|object|link|img)\b[^>]*>(?:([\s\S]*?)<\/\1>)?/gi;
+  for (const m of text.matchAll(tagRe)) {
+    const tag = m[0];
+    const name = m[1].toLowerCase();
+    const inner = m[2] || '';
+    const title = attr(tag, 'aria-label') || attr(tag, 'title');
+    const type = attr(tag, 'type').toLowerCase();
+    const typedVideo = type.startsWith('video/') || type.includes('mpegurl');
+    if (name === 'video') {
+      lastVideoPoster = attr(tag, 'poster');
+      lastVideoTitle = title;
+      const src = attr(tag, 'src') || attr(tag, 'data-src');
+      if (src) push(src, title || meta.title, lastVideoPoster || meta.posterUrl, 'video');
+    } else if (name === 'source') {
+      const src = attr(tag, 'src') || attr(tag, 'data-src');
+      if (src) push(src, title || lastVideoTitle || meta.title, lastVideoPoster || meta.posterUrl, 'video', typedVideo);
+    } else if (name === 'a') {
+      const href = attr(tag, 'href');
+      if (!href) continue;
+      const imgTag = /<img\b[^>]*>/i.exec(inner)?.[0] || '';
+      const poster = imgTag ? attr(imgTag, 'src') || attr(imgTag, 'data-src') : '';
+      const linkTitle = title || cleanText(inner) || (imgTag ? attr(imgTag, 'alt') : '');
+      push(href, linkTitle, poster, 'link', typedVideo);
+    } else if (name === 'iframe' || name === 'embed') {
+      const src = attr(tag, 'src') || attr(tag, 'data-src');
+      // Iframe so entra se for video direto; pagina interna vira link de crawl.
+      if (src) push(src, title || meta.title, meta.posterUrl, 'iframe');
+    } else if (name === 'object') {
+      const data = attr(tag, 'data');
+      if (data) push(data, title || meta.title, meta.posterUrl, 'iframe', typedVideo);
+    } else if (name === 'link') {
+      const href = attr(tag, 'href');
+      if (href) push(href, title, '', 'link', typedVideo);
+    } else if (name === 'img') {
+      const src = attr(tag, 'src') || attr(tag, 'data-src');
+      if (src && VIDEO_EXT_RE.test(src.split(/[?#]/)[0])) push(src, attr(tag, 'alt') || title, '', 'link');
+    }
+    // Atributos data-* que players costumam usar para guardar o arquivo.
+    for (const dataAttr of ['data-video', 'data-file', 'data-stream', 'data-url', 'data-hls', 'data-mp4']) {
+      const value = attr(tag, dataAttr);
+      if (value) push(value, title, attr(tag, 'poster') || attr(tag, 'data-poster'), 'raw');
+    }
+  }
+
+  // JSON/scripts/texto cru: URLs escapadas (\/, \u0026), relativas e absolutas.
+  const unescaped = decodeHtmlEntities(text)
+    .replace(/\\\//g, '/')
+    .replace(/\\u0026/gi, '&')
+    .replace(/\\u003d/gi, '=')
+    .replace(/\\"/g, '"');
+  const rawRe =
+    /(?:https?:\/\/[^\s"'<>\\]+?|\/\/[^\s"'<>\\]+?|\/[^\s"'<>\\]+?|[\w][\w\-./~%]*?)\.(?:mp4|webm|mov|m4v|m3u8)(?:\?[^\s"'<>\\]*)?/gi;
+  for (const m of unescaped.matchAll(rawRe)) {
+    let raw = m[0].replace(/[),.;]+$/, '');
+    if (raw.startsWith('//')) raw = `https:${raw}`;
+    // Titulo vizinho em JSON: {"title":"...","file":"...mp4"}
+    const before = unescaped.slice(Math.max(0, m.index - 400), m.index);
+    const after = unescaped.slice(m.index + m[0].length, m.index + m[0].length + 400)
+      .split(/"(?:title|name|titulo)"\s*:/i)[0];
+    const titleMatch = [...before.matchAll(/"(?:title|name|titulo)"\s*:\s*"([^"]{2,160})"/gi)].pop();
+    const posterMatch =
+      [...before.matchAll(/"(?:poster|thumbnail|image|thumb)"\s*:\s*"([^"]+)"/gi)].pop() ||
+      [...after.matchAll(/"(?:poster|thumbnail|image|thumb)"\s*:\s*"([^"]+)"/gi)][0];
+    push(raw, titleMatch?.[1] || '', posterMatch?.[1] || '', 'raw');
+    if (out.length >= WEB_SOURCE_LIMITS.maxCandidatesPerPage) break;
+  }
+
+  // Pagina de um video so: a capa da pagina e a capa dele.
+  if (out.length === 1 && !out[0].posterUrl && meta.posterUrl) out[0].posterUrl = meta.posterUrl;
+  if (out.length === 1 && !out[0].title && meta.title) out[0].title = usableTitle(meta.title);
+  return out;
+}
+
+const SKIP_PATH_RE =
+  /\/(login|logout|sign-?in|sign-?up|register|admin|wp-admin|wp-login|cart|carrinho|checkout|account|minha-conta|perfil|settings|configuracoes)(\/|$|\?)/i;
+const SKIP_EXT_RE = /\.(jpg|jpeg|png|gif|webp|svg|ico|css|js|json|xml|pdf|zip|rar|7z|mp3|ogg|wav|srt|vtt|ass|woff2?|ttf|eot)$/i;
+const LINK_HINT_RE =
+  /(filme|serie|série|episodio|episódio|video|vídeo|assistir|watch|temporada|season|episode|categoria|catalogo|catálogo|genero|gênero|pagina|página|page|novela|anime|dublado|legendado)/i;
+
+function sameSite(a: URL, b: URL): boolean {
+  const norm = (h: string) => h.toLowerCase().replace(/^www\./, '').replace(/\.$/, '');
+  return norm(a.hostname) === norm(b.hostname);
+}
+
+/** Links internos que vale a pena visitar, melhores primeiro. */
+export function extractInternalLinks(html: string, pageUrl: string, rootUrl: string): string[] {
+  const text = String(html || '');
+  const base = baseHref(text, pageUrl);
+  const root = resolveUrl(rootUrl, rootUrl);
+  if (!root) return [];
+  const scored = new Map<string, number>();
+  const consider = (raw: string, label: string, bonus: number) => {
+    const url = resolveUrl(raw, base);
+    if (!url || !sameSite(url, root)) return;
+    if (isVideoUrl(url) || SKIP_EXT_RE.test(url.pathname) || SKIP_PATH_RE.test(url.pathname)) return;
+    try { parsePublicUrl(url.toString()); } catch { return; }
+    let score = bonus;
+    if (LINK_HINT_RE.test(`${url.pathname} ${label}`)) score += 10;
+    if (/\/(filme|serie|episodio|video|assistir|watch|title|titulo)\b/i.test(url.pathname)) score += 6;
+    if (/[?&](page|pagina|p)=\d+/i.test(url.search) || /\/(page|pagina)\/\d+/i.test(url.pathname)) score += 4;
+    if (url.pathname === '/' || url.pathname === root.pathname) score -= 20;
+    const key = canonicalUrlKey(url);
+    if (!scored.has(key) || scored.get(key)! < score) scored.set(key, score);
+  };
+  for (const m of text.matchAll(/<a\b[^>]*>([\s\S]*?)<\/a>/gi)) {
+    const href = attr(m[0], 'href');
+    if (href) consider(href, `${attr(m[0], 'title')} ${cleanText(m[1] || '', 80)}`, 0);
+  }
+  // Iframe de pagina interna (player embutido do proprio site): visita tambem.
+  for (const m of text.matchAll(/<iframe\b[^>]*>/gi)) {
+    const src = attr(m[0], 'src') || attr(m[0], 'data-src');
+    if (src) consider(src, 'player video', 8);
+  }
+  return [...scored.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, WEB_SOURCE_LIMITS.maxLinksPerPage)
+    .map(([url]) => url);
+}
+
+// ---------------------------------------------------------------------------
+// Scanner: pagina inicial + links internos (profundidade e tetos limitados)
+// ---------------------------------------------------------------------------
+
+function hash16(value: string): string {
+  return crypto.createHash('sha256').update(value).digest('hex').slice(0, 16);
+}
+
+function prettifyFileName(url: URL): string {
+  const last = decodeURIComponent(url.pathname.split('/').filter(Boolean).pop() || '');
+  const base = last.replace(VIDEO_EXT_RE, '').replace(/[-_.+]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (base.length >= 2 && !/^(index|video|stream|playlist|master|file|media|output|chunklist)$/i.test(base)) {
+    return base.slice(0, 160);
+  }
+  // Nome generico (master.m3u8): usa a pasta anterior, que costuma ser o titulo.
+  const parts = url.pathname.split('/').filter(Boolean).map((p) => {
+    try { return decodeURIComponent(p); } catch { return p; }
+  });
+  for (let i = parts.length - 2; i >= 0; i--) {
+    const part = parts[i].replace(/[-_.+]+/g, ' ').trim();
+    if (part.length >= 3 && !/^(hls|video|videos|media|stream|streams|files|uploads|wp-content)$/i.test(part)) {
+      return part.slice(0, 160);
+    }
+  }
+  return 'Vídeo';
+}
+
+function mimeFor(url: URL): string {
+  const ext = VIDEO_EXT_RE.exec(url.pathname)?.[1]?.toLowerCase();
+  if (ext === 'm3u8') return 'application/vnd.apple.mpegurl';
+  if (ext === 'webm') return 'video/webm';
+  if (ext === 'mov') return 'video/quicktime';
+  if (ext === 'm4v') return 'video/x-m4v';
+  return 'video/mp4';
+}
+
+interface FoundVideo {
+  url: string;
+  title: string;
+  posterUrl: string;
+  order: number;
+}
+
+interface PageResult {
+  finalUrl: string;
+  meta: PageMeta;
+  candidates: VideoCandidate[];
+  links: string[];
+  directVideo?: string;
+}
+
+async function fetchPage(url: string, rootUrl: string, deadline: number): Promise<PageResult> {
+  const parsed = parsePublicUrl(url);
+  const res = await fetchPublic(url, {
+    headers: {
+      ...baseHeaders(parsed, 'text/html,application/xhtml+xml,application/json;q=0.8,*/*;q=0.5'),
+      'Accept-Encoding': 'gzip, deflate, br',
+    },
+    timeoutMs: WEB_SOURCE_LIMITS.requestTimeoutMs,
+    deadline,
+  });
+  const contentType = String(res.headers['content-type'] || '').toLowerCase();
+  const finalUrl = res.url.toString();
+  if (res.status < 200 || res.status >= 300) {
+    res.body.destroy();
+    throw new WebSourceError(res.status === 404 ? 404 : 502, `O site respondeu ${res.status}.`);
+  }
+  // O proprio endereco ja e um video (ou redirecionou para um).
+  if (isVideoUrl(res.url) || contentType.startsWith('video/') || contentType.includes('mpegurl')) {
+    res.body.destroy();
+    return {
+      finalUrl,
+      meta: { title: '', siteName: '', posterUrl: '' },
+      candidates: [{ url: finalUrl, title: '', posterUrl: '', pageUrl: finalUrl, kind: 'video' }],
+      links: [],
+      directVideo: finalUrl,
+    };
+  }
+  const looksText =
+    contentType.includes('text/') || contentType.includes('json') || contentType.includes('xml') || !contentType;
+  if (!looksText) {
+    res.body.destroy();
+    return { finalUrl, meta: { title: '', siteName: '', posterUrl: '' }, candidates: [], links: [] };
+  }
+  const { buffer } = await readBodyCapped(res, WEB_SOURCE_LIMITS.pageBytes, deadline);
+  const html = decodeText(buffer, contentType);
+  return {
+    finalUrl,
+    meta: extractPageMeta(html, finalUrl),
+    candidates: extractVideoCandidates(html, finalUrl),
+    links: extractInternalLinks(html, finalUrl, rootUrl),
+  };
+}
+
+async function sitemapLinks(rootUrl: string, deadline: number): Promise<string[]> {
+  try {
+    const root = parsePublicUrl(rootUrl);
+    const sitemapUrl = new URL('/sitemap.xml', root).toString();
+    const res = await fetchPublic(sitemapUrl, {
+      headers: { ...baseHeaders(root, 'application/xml,text/xml,*/*;q=0.5'), 'Accept-Encoding': 'gzip, deflate, br' },
+      timeoutMs: 6000,
+      deadline,
+    });
+    if (res.status < 200 || res.status >= 300) { res.body.destroy(); return []; }
+    const { buffer } = await readBodyCapped(res, 1024 * 1024, deadline);
+    const xml = decodeText(buffer, String(res.headers['content-type'] || ''));
+    const links: string[] = [];
+    for (const m of xml.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/gi)) {
+      const url = resolveUrl(decodeHtmlEntities(m[1]), rootUrl);
+      if (!url || !sameSite(url, root) || isVideoUrl(url) || SKIP_EXT_RE.test(url.pathname)) continue;
+      if (LINK_HINT_RE.test(url.pathname)) links.push(url.toString());
+      if (links.length >= 60) break;
+    }
+    return links;
+  } catch {
+    return []; // sitemap e bonus; sem ele o crawl normal segue
+  }
+}
+
+export async function scanWebSource(rawUrl: string): Promise<WebSource> {
+  const startedAt = Date.now();
+  const deadline = startedAt + WEB_SOURCE_LIMITS.scanTimeoutMs;
+  const rootParsed = parsePublicUrl(rawUrl); // 400 claro antes de qualquer rede
+  const rootUrl = rootParsed.toString();
+
+  const found = new Map<string, FoundVideo>();
+  let order = 0;
+  const addCandidates = (candidates: VideoCandidate[], pageMeta: PageMeta) => {
+    for (const candidate of candidates) {
+      if (found.size >= WEB_SOURCE_LIMITS.maxItems) return;
+      const url = new URL(candidate.url);
+      const key = canonicalUrlKey(url);
+      const title = candidate.title || (candidates.length === 1 ? usableTitle(pageMeta.title) : '') || prettifyFileName(url);
+      const existing = found.get(key);
+      if (existing) {
+        if (existing.title === prettifyFileName(url) && title !== existing.title) existing.title = title;
+        if (!existing.posterUrl && candidate.posterUrl) existing.posterUrl = candidate.posterUrl;
+        continue;
+      }
+      found.set(key, { url: candidate.url, title, posterUrl: candidate.posterUrl, order: order++ });
+    }
+  };
+
+  let rootPage: PageResult;
+  try {
+    rootPage = await fetchPage(rootUrl, rootUrl, deadline);
+  } catch (err) {
+    if (err instanceof WebSourceError) {
+      if (err.status === 400) throw err;
+      throw new WebSourceError(400, 'Não consegui abrir esse site. Confira se o link está certo e se o site está no ar.');
+    }
+    throw new WebSourceError(400, 'Não consegui abrir esse site. Confira se o link está certo e se o site está no ar.');
+  }
+  const finalRootUrl = rootPage.finalUrl;
+  addCandidates(rootPage.candidates, rootPage.meta);
+
+  // Crawl por niveis: profundidade 2, ate 40 paginas, 4 ao mesmo tempo.
+  const visited = new Set<string>([canonicalUrlKey(new URL(finalRootUrl))]);
+  let frontier: string[] = [];
+  const enqueue = (links: string[], into: string[]) => {
+    for (const link of links) {
+      const key = canonicalUrlKey(new URL(link));
+      if (visited.has(key)) continue;
+      visited.add(key);
+      into.push(link);
+    }
+  };
+  enqueue(rootPage.links, frontier);
+  if (!rootPage.directVideo && found.size < 20 && Date.now() < deadline - 5000) {
+    enqueue(await sitemapLinks(finalRootUrl, deadline), frontier);
+  }
+
+  let pagesFetched = 1;
+  for (let depth = 1; depth <= WEB_SOURCE_LIMITS.maxDepth; depth++) {
+    if (!frontier.length || found.size >= WEB_SOURCE_LIMITS.maxItems) break;
+    if (Date.now() > deadline - 2000) break;
+    const level = frontier.slice(0, WEB_SOURCE_LIMITS.maxPages - pagesFetched);
+    frontier = [];
+    if (!level.length) break;
+    // Lotes com concorrencia limitada, resultado na ordem da fila.
+    for (let i = 0; i < level.length; i += WEB_SOURCE_LIMITS.concurrency) {
+      if (Date.now() > deadline - 1000 || found.size >= WEB_SOURCE_LIMITS.maxItems) break;
+      const batch = level.slice(i, i + WEB_SOURCE_LIMITS.concurrency);
+      pagesFetched += batch.length;
+      const results = await Promise.all(
+        batch.map((link) => fetchPage(link, finalRootUrl, deadline).catch(() => null))
+      );
+      for (const result of results) {
+        if (!result) continue;
+        addCandidates(result.candidates, result.meta);
+        if (depth < WEB_SOURCE_LIMITS.maxDepth) enqueue(result.links, frontier);
+      }
+    }
+  }
+
+  if (!found.size) {
+    throw new WebSourceError(422, 'Não há vídeos nesse site.');
+  }
+
+  const host = new URL(finalRootUrl).hostname.toLowerCase().replace(/^www\./, '');
+  const siteTitle =
+    rootPage.meta.siteName ||
+    usableTitle(rootPage.meta.title.split(/\s+[|\-–—:]\s+/)[0] || '') ||
+    host;
+  const sourceId = `web_${hash16(`${host}\n${canonicalUrlKey(new URL(finalRootUrl))}`)}`;
+  const now = Date.now();
+  const items: VideoItem[] = [...found.values()]
+    .sort((a, b) => a.order - b.order)
+    .map((video) => {
+      const url = new URL(video.url);
+      const parsed = parseCleanMediaTitle(video.title);
+      return {
+        videoKey: `web_${crypto.createHash('sha256').update(canonicalUrlKey(url)).digest('hex').slice(0, 24)}`,
+        // 'website' entra em shared/types pelo outro agente; ate la o cast
+        // mantem o backend compilando sem tocar no arquivo compartilhado.
+        source: 'website' as VideoItem['source'],
+        title: parsed.displayTitle || video.title,
+        rawTitle: video.title,
+        description: '',
+        channelId: sourceId,
+        channelName: siteTitle,
+        posterUrl: video.posterUrl.startsWith('https://') ? video.posterUrl : '',
+        streamUrl: `/api/web-source/stream?url=${encodeURIComponent(video.url)}`,
+        duration: 0,
+        sizeBytes: 0,
+        year: parsed.year || '',
+        date: now,
+        mimeType: mimeFor(url),
+        audioType: parsed.audioType,
+        seriesTitle: parsed.seriesTitle,
+        seriesKey: parsed.seriesKey,
+        seasonNumber: parsed.seasonNumber,
+        episodeNumber: parsed.episodeNumber,
+        episodeTitle: parsed.episodeTitle,
+        isNovelinha: false,
+      };
+    });
+
+  return {
+    id: sourceId,
+    title: siteTitle,
+    url: finalRootUrl,
+    host,
+    items,
+    addedAt: now,
+    updatedAt: now,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Stream: proxy com Range, HEAD e manifest HLS reescrito
+// ---------------------------------------------------------------------------
+
+export function proxyStreamUrl(absoluteUrl: string, mediaToken: string): string {
+  return `/api/web-source/stream?url=${encodeURIComponent(absoluteUrl)}&mt=${encodeURIComponent(mediaToken)}`;
+}
+
+/** Toda URI do manifest (segmentos, variantes, chave, mapa, legendas) volta pelo proxy. */
+export function rewriteHlsManifest(manifest: string, manifestUrl: string, mediaToken: string): string {
+  const rewrite = (raw: string): string => {
+    const value = raw.trim();
+    if (!value || value.startsWith('data:')) return raw;
+    const resolved = resolveUrl(value, manifestUrl);
+    if (!resolved) return raw;
+    // Mesmo destino privado vira proxy: quem bloqueia e o stream, nao o
+    // navegador da pessoa buscando endereco interno por conta propria.
+    return proxyStreamUrl(resolved.toString(), mediaToken);
+  };
+  return String(manifest || '')
+    .split(/\r?\n/)
+    .map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return line;
+      if (trimmed.startsWith('#')) {
+        return line.replace(/URI="([^"]*)"/gi, (_m, uri: string) => `URI="${rewrite(uri)}"`);
+      }
+      return rewrite(trimmed);
+    })
+    .join('\n');
+}
+
+function inferContentType(url: URL, upstreamType: string): string {
+  const type = upstreamType.split(';')[0].trim().toLowerCase();
+  if (type && type !== 'application/octet-stream' && type !== 'binary/octet-stream') return upstreamType;
+  const path = url.pathname.toLowerCase();
+  if (path.endsWith('.m3u8')) return 'application/vnd.apple.mpegurl';
+  if (path.endsWith('.ts')) return 'video/mp2t';
+  if (path.endsWith('.m4s') || path.endsWith('.mp4')) return 'video/mp4';
+  if (path.endsWith('.webm')) return 'video/webm';
+  if (path.endsWith('.mov')) return 'video/quicktime';
+  if (path.endsWith('.m4v')) return 'video/x-m4v';
+  if (path.endsWith('.aac')) return 'audio/aac';
+  if (path.endsWith('.mp3')) return 'audio/mpeg';
+  if (path.endsWith('.vtt')) return 'text/vtt; charset=utf-8';
+  return type || 'application/octet-stream';
+}
+
+const streamInFlightByUser = new Map<string, number>();
+let streamInFlightTotal = 0;
+
+export async function streamWebSource(
+  req: Request,
+  res: Response,
+  rawUrl: string,
+  mediaToken: string,
+  uid: string
+): Promise<void> {
+  const perUser = streamInFlightByUser.get(uid) || 0;
+  if (perUser >= 24 || streamInFlightTotal >= 64) {
+    res.status(429).json({ error: 'Muitas reproduções ao mesmo tempo. Tente de novo em instantes.' });
+    return;
+  }
+  streamInFlightByUser.set(uid, perUser + 1);
+  streamInFlightTotal += 1;
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    streamInFlightTotal = Math.max(0, streamInFlightTotal - 1);
+    const left = (streamInFlightByUser.get(uid) || 1) - 1;
+    if (left <= 0) streamInFlightByUser.delete(uid);
+    else streamInFlightByUser.set(uid, left);
+  };
+  res.on('close', release);
+  res.on('finish', release);
+
+  try {
+    const target = parsePublicUrl(rawUrl); // 400 antes da rede
+    const isHead = req.method === 'HEAD';
+    const range = typeof req.headers.range === 'string' ? req.headers.range : '';
+    const headers: Record<string, string> = {
+      ...baseHeaders(target, '*/*'),
+      // Sem Accept-Encoding: o corpo vai direto, sem baixar nem recomprimir.
+    };
+    if (range && !isHead && !target.pathname.toLowerCase().endsWith('.m3u8')) {
+      headers.Range = range;
+      if (typeof req.headers['if-range'] === 'string') headers['If-Range'] = req.headers['if-range'];
+    }
+
+    let upstream = await fetchPublic(target.toString(), {
+      method: isHead ? 'HEAD' : 'GET',
+      headers,
+      timeoutMs: WEB_SOURCE_LIMITS.streamHeaderTimeoutMs,
+    });
+    // Servidor que nao aceita HEAD: busca de verdade e entrega so os cabecalhos.
+    if (isHead && (upstream.status === 405 || upstream.status === 501)) {
+      upstream.body.destroy();
+      upstream = await fetchPublic(target.toString(), {
+        method: 'GET',
+        headers,
+        timeoutMs: WEB_SOURCE_LIMITS.streamHeaderTimeoutMs,
+      });
+    }
+
+    const upstreamType = String(upstream.headers['content-type'] || '');
+    const contentType = inferContentType(upstream.url, upstreamType);
+    const isManifest =
+      upstream.url.pathname.toLowerCase().endsWith('.m3u8') || contentType.toLowerCase().includes('mpegurl');
+
+    if (upstream.status !== 200 && upstream.status !== 206) {
+      upstream.body.destroy();
+      res.status(upstream.status === 404 ? 404 : 502).json({ error: 'Esse vídeo não está mais disponível no site.' });
+      return;
+    }
+    const bareType = contentType.split(';')[0].trim().toLowerCase();
+    if (!isManifest && (bareType === 'text/html' || bareType === 'application/json')) {
+      upstream.body.destroy();
+      res.status(502).json({ error: 'Esse link não devolveu um vídeo. Talvez ele tenha expirado no site.' });
+      return;
+    }
+
+    if (isManifest) {
+      // Manifest e texto pequeno: le com teto, reescreve e devolve. No HEAD
+      // o corpo nao vem, entao busca o manifest para saber o tamanho final.
+      if (isHead) {
+        upstream.body.destroy();
+        upstream = await fetchPublic(upstream.url.toString(), {
+          method: 'GET',
+          headers,
+          timeoutMs: WEB_SOURCE_LIMITS.streamHeaderTimeoutMs,
+        });
+        if (upstream.status !== 200) {
+          upstream.body.destroy();
+          res.status(502).json({ error: 'Esse vídeo não está mais disponível no site.' });
+          return;
+        }
+      }
+      const { buffer } = await readBodyCapped(upstream, WEB_SOURCE_LIMITS.manifestBytes, Date.now() + 20000);
+      const text = decodeText(buffer, upstreamType);
+      if (!text.trimStart().startsWith('#EXTM3U')) {
+        res.status(502).json({ error: 'Esse link não devolveu um vídeo. Talvez ele tenha expirado no site.' });
+        return;
+      }
+      const rewritten = rewriteHlsManifest(text, upstream.url.toString(), mediaToken);
+      res.status(200);
+      res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+      res.setHeader('Cache-Control', 'private, max-age=30');
+      res.setHeader('Content-Length', String(Buffer.byteLength(rewritten)));
+      if (isHead) { res.end(); return; }
+      res.end(rewritten);
+      return;
+    }
+
+    res.status(upstream.status === 206 ? 206 : 200);
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Accept-Ranges', String(upstream.headers['accept-ranges'] || 'bytes'));
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.setHeader('Content-Disposition', 'inline');
+    res.setHeader('X-Accel-Buffering', 'no');
+    for (const name of ['content-range', 'content-length', 'etag', 'last-modified', 'content-encoding']) {
+      const value = upstream.headers[name];
+      if (value) res.setHeader(name, value);
+    }
+    if (isHead) {
+      upstream.body.destroy();
+      res.end();
+      return;
+    }
+    // Pipe direto com backpressure; fechar a aba derruba o upstream junto.
+    upstream.body.setTimeout?.(WEB_SOURCE_LIMITS.streamIdleTimeoutMs, () => upstream.body.destroy());
+    res.on('close', () => { if (!res.writableFinished) upstream.body.destroy(); });
+    upstream.body.on('error', () => { if (!res.writableEnded) res.end(); });
+    upstream.body.pipe(res);
+  } catch (err) {
+    if (res.headersSent) {
+      if (!res.writableEnded) res.end();
+      return;
+    }
+    if (err instanceof WebSourceError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    res.status(502).json({ error: 'Não consegui buscar esse vídeo no site agora.' });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Handler do scan (com limite de uso por pessoa e por IP)
+// ---------------------------------------------------------------------------
+
+const scanWindows = new Map<string, number[]>();
+const scanInFlightByUser = new Map<string, number>();
+let scanInFlightTotal = 0;
+
+function scanRateLimited(key: string, max: number, windowMs: number): boolean {
+  const now = Date.now();
+  const hits = (scanWindows.get(key) || []).filter((t) => now - t < windowMs);
+  if (hits.length >= max) {
+    scanWindows.set(key, hits);
+    return true;
+  }
+  hits.push(now);
+  scanWindows.set(key, hits);
+  if (scanWindows.size > 5000) {
+    for (const [k, v] of scanWindows) if (!v.some((t) => now - t < windowMs)) scanWindows.delete(k);
+  }
+  return false;
+}
+
+export async function handleWebSourceScan(req: Request, res: Response, uid: string): Promise<void> {
+  const body = (req.body || {}) as { url?: unknown };
+  const url = typeof body.url === 'string' ? body.url.trim() : '';
+  if (!url || url.length > 4096) {
+    res.status(400).json({ ok: false, error: 'Cole o endereço do site para eu procurar os vídeos.' });
+    return;
+  }
+  const ip = req.ip || req.socket.remoteAddress || 'sem-ip';
+  if (
+    scanRateLimited(`uid:${uid}`, 12, 10 * 60 * 1000) ||
+    scanRateLimited(`ip:${ip}`, 30, 10 * 60 * 1000) ||
+    (scanInFlightByUser.get(uid) || 0) >= 2 ||
+    scanInFlightTotal >= 4
+  ) {
+    res.status(429).json({ ok: false, error: 'Muitas buscas em pouco tempo. Espera um pouquinho e tenta de novo.' });
+    return;
+  }
+  scanInFlightByUser.set(uid, (scanInFlightByUser.get(uid) || 0) + 1);
+  scanInFlightTotal += 1;
+  try {
+    const source = await scanWebSource(url);
+    res.json({ ok: true, source });
+  } catch (err) {
+    if (err instanceof WebSourceError && err.status === 422) {
+      res.status(422).json({ ok: false, error: 'Não há vídeos nesse site.', items: [] });
+      return;
+    }
+    if (err instanceof WebSourceError) {
+      res.status(err.status).json({ ok: false, error: err.message });
+      return;
+    }
+    console.error('[web-source] scan failed:', err instanceof Error ? err.message : 'unknown');
+    res.status(502).json({ ok: false, error: 'Não consegui acessar esse site agora. Tente de novo em instantes.' });
+  } finally {
+    scanInFlightTotal = Math.max(0, scanInFlightTotal - 1);
+    const left = (scanInFlightByUser.get(uid) || 1) - 1;
+    if (left <= 0) scanInFlightByUser.delete(uid);
+    else scanInFlightByUser.set(uid, left);
+  }
+}
