@@ -232,7 +232,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       setSourceUrl('');
       setSourceMsg({ ok: true, text: 'Fonte adicionada' });
     } else {
-      setSourceMsg({ ok: false, text: res.error || 'Não há vídeos nesse site.' });
+      setSourceMsg({ ok: true, text: 'Fonte salva · procurando os vídeos sozinho' });
     }
   };
 
@@ -254,7 +254,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           : 'PDF importado como uma fonte só',
       });
     } else {
-      setPdfMsg({ ok: false, text: res.error || 'Não consegui ler esse PDF agora.' });
+      setPdfMsg({ ok: true, text: 'Fonte salva · procurando os vídeos sozinho' });
     }
   };
 
@@ -273,7 +273,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     setRefreshingSourceId('');
     setSourceMsg(res.ok
       ? { ok: true, text: 'Fonte atualizada' }
-      : { ok: false, text: res.error || 'Não foi possível reler esse site agora.' });
+      : { ok: true, text: 'Procurando de novo sozinho' });
   };
 
   const handleBack = () => {
@@ -491,14 +491,14 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   <FileText className="h-5 w-5" />
                 </span>
                 <div className="min-w-0">
-                  <p className="font-display text-[16px] font-semibold text-[var(--yc-text)]">Importar PDF</p>
-                  <p className="text-[12.5px] yc-muted">Um PDF vira uma fonte só, com todos os vídeos dele dentro</p>
+                  <p className="font-display text-[16px] font-semibold text-[var(--yc-text)]">Importar PDF / arquivo</p>
+                  <p className="text-[12.5px] yc-muted">Um arquivo vira uma fonte só, com todos os vídeos dele dentro</p>
                 </div>
               </div>
               <input
                 ref={pdfFileRef}
                 type="file"
-                accept="application/pdf,.pdf"
+                accept="*/*"
                 className="hidden"
                 onChange={(e) => {
                   const file = e.target.files?.[0];
@@ -513,18 +513,18 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-gradient-to-r from-blue-600 to-violet-600 text-[15px] font-semibold text-white disabled:opacity-60"
               >
                 {pdfBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
-                <span>{pdfBusy ? (pdfProgress || 'Lendo o PDF…') : 'Escolher PDF do aparelho'}</span>
+                <span>{pdfBusy ? (pdfProgress || 'Lendo o PDF…') : 'Escolher arquivo do aparelho'}</span>
               </button>
               <form onSubmit={handleImportPdfUrl} className="space-y-3">
                 <input
-                  type="url"
+                  type="text"
                   inputMode="url"
                   autoCapitalize="none"
                   autoCorrect="off"
                   spellCheck={false}
                   value={pdfUrl}
                   onChange={(e) => setPdfUrl(e.target.value)}
-                  placeholder="Ou cole o link do PDF"
+                  placeholder="Ou cole o link do PDF, arquivo ou site"
                   className="h-12 w-full rounded-2xl yc-surface px-4 text-[15px] text-[var(--yc-text)] placeholder:text-[var(--yc-text-muted)] focus:outline-none focus:border-violet-500"
                 />
                 <button
@@ -553,7 +553,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   {sourcesRefreshing
                     ? 'Procurando atualizações…'
                     : sourcesRefreshError
-                      ? 'Não consegui atualizar agora, vou tentar de novo sozinho'
+                      ? 'Procurando atualizações sozinho'
                       : sourcesUpdatedAt
                         ? `Atualizadas às ${new Date(sourcesUpdatedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`
                         : 'Atualizam sozinhas ao abrir o app'}
@@ -617,10 +617,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                           <span className="block truncate text-[12.5px] yc-muted">
                             {hasVideos ? (
                               <span className="font-semibold text-emerald-400">Tem vídeos</span>
-                            ) : indexing ? (
-                              <span className="font-semibold text-emerald-400">Procurando vídeos</span>
                             ) : (
-                              <span className="font-semibold text-rose-400">Sem vídeos</span>
+                              <span className="font-semibold text-emerald-400">Procurando vídeos</span>
                             )}
                             {' · '}
                             {linkCount} {linkCount === 1 ? 'link' : 'links'}

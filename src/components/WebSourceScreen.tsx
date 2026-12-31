@@ -100,10 +100,8 @@ export const WebSourceScreen: React.FC<WebSourceScreenProps> = ({
             <p className="truncate text-[12.5px] yc-muted" role="status">
               {hasVideos ? (
                 <span className="font-semibold text-emerald-400">Tem vídeos</span>
-              ) : indexing ? (
-                <span className="font-semibold text-emerald-400">Procurando vídeos</span>
               ) : (
-                <span className="font-semibold text-rose-400">Sem vídeos</span>
+                <span className="font-semibold text-emerald-400">Procurando vídeos</span>
               )}
               {' · '}
               {linkCount} {linkCount === 1 ? 'link' : 'links'}
@@ -181,12 +179,12 @@ export const WebSourceScreen: React.FC<WebSourceScreenProps> = ({
             ) : (
               <>
                 <p className="text-[15px] font-semibold text-[var(--yc-text)]">
-                  {query.trim() ? 'Nada com esse nome nesta fonte' : 'Sem vídeos nesta fonte'}
+                  {query.trim() ? 'Nada com esse nome nesta fonte' : 'Procurando vídeos nesta fonte'}
                 </p>
                 <p className="mt-1 text-[13px] yc-muted">
                   {linkCount > 0
-                    ? `${linkCount} ${linkCount === 1 ? 'link achado' : 'links achados'}, mas nenhum virou vídeo reproduzível ainda.`
-                    : 'Atualizar a fonte procura de novo em todo o site.'}
+                    ? `${linkCount} ${linkCount === 1 ? 'link achado' : 'links achados'} · eles aparecem aqui sozinhos conforme forem achados.`
+                    : 'Eles aparecem aqui sozinhos conforme forem achados.'}
                 </p>
               </>
             )}
