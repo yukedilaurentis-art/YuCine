@@ -57,6 +57,10 @@ export default defineConfig(() => {
           clientsClaim: false,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,webp,jpg,woff,woff2}'],
+          // Imagens pesadas nao usadas na abertura e copias duplicadas nao
+          // entram no precache: instalar/atualizar fica bem mais leve e elas
+          // baixam sob demanda se algum dia forem pedidas.
+          globIgnores: ['assets/aistudio/**', 'src/assets/**'],
           navigateFallbackDenylist: [/^\/api\//],
           runtimeCaching: [
             {
@@ -93,7 +97,7 @@ export default defineConfig(() => {
               options: {
                 cacheName: 'yucine-posters-cache-v2',
                 expiration: {
-                  maxEntries: 600,
+                  maxEntries: 900,
                   maxAgeSeconds: 60 * 60 * 24 * 30,
                 },
                 cacheableResponse: {

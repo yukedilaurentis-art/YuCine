@@ -151,7 +151,7 @@ async function bootstrap() {
     const offsetId = Math.max(0, Number.parseInt(String(req.query.offsetId || '0'), 10) || 0);
     const limit = Math.min(40, Math.max(1, Number.parseInt(String(req.query.limit || '24'), 10) || 24));
     const mediaToken = issueMediaToken(uid);
-    const data = await getChannelVideos(uid, channelId, mediaToken, offsetId, limit);
+    const data = await getChannelVideos(uid, channelId, mediaToken, offsetId, limit, req.query.fast === '1');
     res.json(data);
   });
 
