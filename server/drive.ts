@@ -39,7 +39,8 @@ export function extractDriveLinks(text: string): DriveLink[] {
   return out;
 }
 
-const VIDEO_EXT_RE = /\.(mp4|mkv|webm|mov|m4v|avi|flv|wmv|ts|mpg|mpeg)$/i;
+const VIDEO_EXT_RE = /\.(mp4|mkv|webm|mov|m4v|avi|flv|wmv|ts|m2ts|mts|m2v|mpg|mpeg|ogv|3gp|3gpp|asf|divx|vob|rm|rmvb|f4v|ismv|mxf|nut|swf|264|h264|265|h265|hevc|av1|vp8|vp9|qt|amr|gifv|m4p|mp4v|3g2|ogx|mjpg|mjpeg|iso|img|bin)$/i;
+const NON_VIDEO_EXT_RE = /\.(pdf|zip|rar|7z|tar|gz|mp3|ogg|wav|flac|aac|jpg|jpeg|png|gif|webp|svg|ico|srt|vtt|ass|txt|doc|docx|xls|xlsx|ppt|pptx|epub)$/i;
 const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
 
 interface DriveEntry { id: string; name: string; isFolder: boolean }
@@ -199,7 +200,7 @@ export async function driveItemsFromLinks(args: {
     const names = await Promise.all(batch.map((l) => getDriveFileName(l.id).catch(() => '')));
     batch.forEach((link, j) => {
       const name = names[j];
-      if (name && !VIDEO_EXT_RE.test(name) && /\.(pdf|zip|rar|mp3|jpg|png|srt|ass|txt)$/i.test(name)) return;
+      if (name && NON_VIDEO_EXT_RE.test(name)) return;
       if (accept(name)) addFile(link.id, name, true);
     });
   }
@@ -223,7 +224,7 @@ export async function driveItemsFromLinks(args: {
       let folders = 0;
       while (queue.length && items.length < max) {
         const { entry, depth, season, seriesName } = queue.shift()!;
-        if (VIDEO_EXT_RE.test(entry.name)) {
+        if (VIDEO_EXT_RE.test(entry.name) || !NON_VIDEO_EXT_RE.test(entry.name) && /\.[a-z0-9]{2,8}$/i.test(entry.name)) {
           if (accept(entry.name) || (seriesName && accept(seriesName))) {
             const indexKey = `${normalizeSeriesKey(seriesName)}:${season || 1}`;
             const index = indexBySeason.get(indexKey) || 0;

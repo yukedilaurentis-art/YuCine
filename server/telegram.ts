@@ -160,7 +160,7 @@ async function warmUpDialogsOnce(client: TelegramClient): Promise<void> {
     return;
   }
   const p = client
-    .getDialogs({ limit: 1000 })
+    .getDialogs({})
     .then(() => undefined)
     .finally(() => {
       dialogsWarmupPromises.delete(client);
@@ -232,13 +232,13 @@ function pumpWarmQueue() {
   }
 }
 export function warmVideoPosters(uid: string, items: VideoItem[]) {
-  for (const it of items.slice(0, 48)) {
+  for (const it of items) {
     const m = it.posterUrl.match(/\/poster\/([^/]+)\/(\d+)/);
     if (!m) continue;
     const channelId = decodeURIComponent(m[1]);
     const messageId = Number(m[2]);
     const k = `${uid}:${channelId}:${messageId}`;
-    if (warmQueued.has(k) || warmQueue.length >= 300) continue;
+    if (warmQueued.has(k)) continue;
     if (mediaCache.has(`${uid}:th:${channelId}:${messageId}`)) continue;
     warmQueued.add(k);
     warmQueue.push({ uid, channelId, messageId });
@@ -590,7 +590,7 @@ function extractVideoMeta(
   const fileAttr = doc.attributes.find((a) => a instanceof Api.DocumentAttributeFilename) as Api.DocumentAttributeFilename | undefined;
   const fileName = fileAttr?.fileName || '';
   const isVideoMime =
-    mime.startsWith('video/') || /\.(mp4|mkv|webm|mov|m4v|avi|flv|wmv|ts|m2ts|mts|mpg|mpeg|ogv|3gp|3gpp|asf|divx|vob|rm|rmvb|f4v)$/i.test(fileName);
+    mime.startsWith('video/') || mime.includes('matroska') || mime.includes('msvideo') || /\.(mp4|mkv|webm|mov|m4v|avi|flv|wmv|ts|m2ts|mts|m2v|mpg|mpeg|ogv|3gp|3gpp|asf|divx|vob|rm|rmvb|f4v|ismv|mxf|nut|swf|264|h264|265|h265|hevc|av1|vp8|vp9|qt|amr|gifv|m4p|mp4v|3g2|ogx|mjpg|mjpeg|iso|img|bin)$/i.test(fileName);
   if (!videoAttr && !isVideoMime) return null;
 
   const rawCaption = (msg.message || '').trim();
@@ -669,7 +669,7 @@ function driveLinksInMessage(msg: Api.Message): DriveLink[] {
 
 async function driveItemsInMessages(
   messages: Api.Message[], channelId: string, channelName: string, mediaToken: string,
-  query?: string, maxItems = 1000, telegramKind: TelegramSourceKind = kindForChannelId(channelId)
+  query?: string, maxItems = Number.POSITIVE_INFINITY, telegramKind: TelegramSourceKind = kindForChannelId(channelId)
 ): Promise<VideoItem[]> {
   const withLinks = messages
     .map((msg) => ({ msg, links: driveLinksInMessage(msg) }))
@@ -739,7 +739,7 @@ async function scanChannelDriveItems(
     const promise = withDriveScanSlot(async () => {
       const withLinks: Api.Message[] = [];
       let offsetId: number | undefined;
-      for (let page = 0; page < 20; page++) {
+      for (let page = 0; ; page++) {
         const messages = await client.getMessages(entity, { limit: 100, offsetId });
         const msgList = messages.filter((m): m is Api.Message => m instanceof Api.Message);
         if (!msgList.length) break;
@@ -748,7 +748,7 @@ async function scanChannelDriveItems(
         if (msgList.length < 100 || lastId === offsetId) break;
         offsetId = lastId;
       }
-      const items = await driveItemsInMessages(withLinks, channelId, channelName, mediaToken, undefined, 1000, telegramKind);
+      const items = await driveItemsInMessages(withLinks, channelId, channelName, mediaToken, undefined, Number.POSITIVE_INFINITY, telegramKind);
       items.sort((a, b) => (b.date || 0) - (a.date || 0));
       driveScanCache.set(key, { items, at: Date.now() });
       if (driveScanCache.size > 60) driveScanCache.delete(driveScanCache.keys().next().value as string);
@@ -826,7 +826,7 @@ export async function listFollowedChannels(
 
   let dialogs;
   try {
-    dialogs = await entry.client.getDialogs({ limit: 1000 });
+    dialogs = await entry.client.getDialogs({});
   } catch (err) {
     // Falha passageira nao apaga a lista: devolve o cache mesmo velho.
     if (cached?.items.length) return finish(cached.items);
@@ -1072,7 +1072,7 @@ export async function getChannelVideos(
     // Pagina do canal: se as mensagens recentes forem so texto/foto/aviso,
     // continua para tras ate achar videos (antes parava na primeira pagina
     // e o canal parecia vazio). Home (fast) nao espera essa varredura.
-    const maxScannedMessages = fast ? firstPageMessages : Math.max(firstPageMessages, 10000);
+    const maxScannedMessages = fast ? firstPageMessages : Number.POSITIVE_INFINITY;
     const msgList: Api.Message[] = [];
     const items: VideoItem[] = [];
     const seenMessageIds = new Set<number>();
@@ -1124,7 +1124,7 @@ export async function getChannelVideos(
     let driveItems: VideoItem[] = [];
     try {
       driveItems = offsetId
-        ? await driveItemsInMessages(msgList, channelId, channelName, mediaToken, undefined, 1000, telegramKind)
+        ? await driveItemsInMessages(msgList, channelId, channelName, mediaToken, undefined, Number.POSITIVE_INFINITY, telegramKind)
         : await scanChannelDriveItems(uid, entry.client, entity, channelId, channelName, mediaToken, telegramKind, fast, force);
     } catch {
       driveItems = [];
@@ -1160,7 +1160,7 @@ export async function searchTelegramVideos(
   queryText: string,
   mediaToken: string,
   channelId?: string,
-  limitPerChannel = 12,
+  limitPerChannel = Number.POSITIVE_INFINITY,
   rawSources?: Partial<TelegramSourcePrefs> | string | null,
   force = false
 ): Promise<VideoItem[]> {
@@ -1188,7 +1188,7 @@ export async function searchTelegramVideos(
           // mensagem com link do Drive tambem entra.
           const msgList: Api.Message[] = [];
           let searchOffset: number | undefined;
-          for (let page = 0; page < (channelId ? 20 : queryText ? 10 : 1); page++) {
+          for (let page = 0; ; page++) {
             const page = await fetchChannelMessages(entry, ch.id, searchOffset || 0, 100, queryText || '');
             entity = page.entity;
             const batch = page.messages;
@@ -1210,7 +1210,7 @@ export async function searchTelegramVideos(
           const allDrive = await scanChannelDriveItems(uid, entry.client, entity, ch.id, ch.title, mediaToken, ch.kind || 'channel', false, force);
           const driveItems = filterDriveByQuery(allDrive, queryText || undefined);
           const seenKeys = new Set<string>();
-          return [...local.slice(0, limitPerChannel), ...driveItems]
+          return [...local.slice(0, limitPerChannel === Number.POSITIVE_INFINITY ? undefined : limitPerChannel), ...driveItems]
             .sort((a, b) => (b.date || 0) - (a.date || 0))
             .filter((it) => !seenKeys.has(it.videoKey) && seenKeys.add(it.videoKey));
         } catch {

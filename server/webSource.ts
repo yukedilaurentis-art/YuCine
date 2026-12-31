@@ -66,9 +66,9 @@ export const WEB_SOURCE_LIMITS = {
   maxItems: Number.POSITIVE_INFINITY,
   maxCandidatesPerPage: Number.POSITIVE_INFINITY,
   maxLinksPerPage: Number.POSITIVE_INFINITY,
-  maxRedirects: 10,
-  pageBytes: 64 * 1024 * 1024,
-  manifestBytes: 16 * 1024 * 1024,
+  maxRedirects: 50,
+  pageBytes: Number.POSITIVE_INFINITY,
+  manifestBytes: Number.POSITIVE_INFINITY,
   requestTimeoutMs: 20000,
   scanTimeoutMs: 90000,
   deepScanExtraMs: 150000,
@@ -81,9 +81,8 @@ export const WEB_SOURCE_LIMITS = {
 
 const UA =
   'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
-const VIDEO_EXT_RE = /\.(mp4|webm|mov|m4v|m3u8|mpd|mkv|avi|ts|m2ts|mts|mpg|mpeg|ogv|3gp|3gpp|flv|wmv|asf|divx|vob|rm|rmvb|f4v|ismv)$/i;
-const VIDEO_EXT_PATTERN = 'mp4|webm|mov|m4v|m3u8|mpd|mkv|avi|ts|m2ts|mts|mpg|mpeg|ogv|3gp|3gpp|flv|wmv|asf|divx|vob|rm|rmvb|f4v|ismv';
-const ALLOWED_PORTS = new Set([80, 443, 1935, 3000, 5000, 7000, 8000, 8008, 8080, 8081, 8082, 8443, 8888, 9000, 9090, 10000, 18080, 28080]);
+const VIDEO_EXT_PATTERN = 'mp4|webm|mov|m4v|m3u8|mpd|mkv|avi|ts|m2ts|mts|m2v|mpg|mpeg|ogv|3gp|3gpp|flv|wmv|asf|divx|vob|rm|rmvb|f4v|ismv|mxf|nut|swf|264|h264|265|h265|hevc|av1|vp8|vp9|qt|amr|gifv|m4p|mp4v|mp2|mpa|mpe|mpv|3g2|f4p|f4a|f4b|ogx|spx|mjpg|mjpeg|yuv|raw|iso|img|bin';
+const VIDEO_EXT_RE = new RegExp(`\\.(${VIDEO_EXT_PATTERN})$`, 'i');
 const BLOCKED_HOST_SUFFIXES = ['.localhost', '.local', '.internal', '.intranet', '.home', '.lan', '.corp'];
 const BLOCKED_HOSTS = new Set(['localhost', 'metadata.google', 'metadata.google.internal', 'instance-data']);
 
@@ -226,13 +225,13 @@ export function parsePublicUrl(input: string): URL {
     if (isPrivateIp(host)) throw blockedUrl();
   } else {
     if (!host.includes('.')) throw blockedUrl(); // nome interno de uma palavra so
-    if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(host)) throw invalidUrl();
+    if (!/^[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?)+$/.test(host)) throw invalidUrl();
     if (/^\d+$/.test(host.split('.').pop() || '')) throw invalidUrl(); // TLD numerico = IP disfarcado
   }
+  // Qualquer porta pública: quem protege é a validação SSRF do IP,
+  // não uma lista de portas permitidas.
   const port = url.port ? Number(url.port) : url.protocol === 'https:' ? 443 : 80;
-  if (!ALLOWED_PORTS.has(port)) {
-    throw new WebSourceError(400, 'Esse link usa uma porta que não consigo acessar. Use o endereço normal do site.');
-  }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw invalidUrl();
   url.hash = '';
   return url;
 }
@@ -257,7 +256,7 @@ export async function validatePublicUrl(input: string): Promise<ValidatedUrl> {
   } catch {
     throw new WebSourceError(400, 'Não consegui encontrar esse site. Confira o endereço e tente de novo.');
   }
-  const addresses = records.slice(0, 64);
+  const addresses = records;
   if (!addresses.length) {
     throw new WebSourceError(400, 'Não consegui encontrar esse site. Confira o endereço e tente de novo.');
   }
@@ -858,7 +857,7 @@ export function extractInternalLinks(html: string, pageUrl: string, rootUrl: str
 }
 
 const PLAYER_HINT_RE = /(player|embed|stream|watch|video|assistir|dood|streamtape|filemoon|vidhide|voe|mixdrop|upstream|fembed|uqload|supervideo|vudeo|playtube|dailymotion|vimeo|youtube)/i;
-const PLAYER_SKIP_RE = /(facebook|instagram|twitter|x\.com|doubleclick|googlesyndication|recaptcha|hcaptcha|turnstile|analytics|tagmanager)/i;
+const PLAYER_SKIP_RE = /(recaptcha|hcaptcha|turnstile)/i;
 
 /** Players externos embutidos: na busca funda a pagina do player e visitada. */
 export function extractPlayerLinks(html: string, pageUrl: string): string[] {
@@ -1349,7 +1348,7 @@ export function startDriveIndex(rawUrl: string, seedPage?: PageResult | null, fo
   if (!force && state.complete && Date.now() - state.updatedAt < 30 * 60 * 1000) return Promise.resolve();
   state.complete = false;
   const rootUrl = seedPage?.finalUrl || rawUrl;
-  const deadline = Date.now() + 6 * 60 * 60 * 1000;
+  const deadline = Number.MAX_SAFE_INTEGER;
   const visited = new Set<string>();
   type Job = { url: string; score: number; depth: number };
   const queue: Job[] = [];
@@ -2044,7 +2043,7 @@ export async function findInWebSource(rawUrl: string, terms: string[], mediaToke
     const pageScore = Math.max(overlap(page.finalUrl), overlap(page.meta.title));
     for (const candidate of candidates) {
       const score = Math.max(pageScore, overlap(candidate.title), overlap(candidate.context || ''), overlap(candidate.url));
-      if (score < 0.34) continue;
+      if (score <= 0) continue;
       const url = new URL(candidate.url);
       const key = canonicalUrlKey(url);
       if (found.has(key)) continue;
@@ -2103,7 +2102,7 @@ export async function findInWebSource(rawUrl: string, terms: string[], mediaToke
       try {
         const url = parsePublicUrl(raw);
         if (isVideoUrl(url)) {
-          if (overlap(url.toString()) >= 0.34) {
+          if (overlap(url.toString()) > 0) {
             const key = canonicalUrlKey(url);
             collectWebCandidates(rawUrl, [{ url: url.toString(), title: '', posterUrl: '', pageUrl: rootUrl, kind: 'link' }]);
             if (!found.has(key)) found.set(key, { url: url.toString(), title: prettifyFileName(url), posterUrl: '', order: order++ });
@@ -2154,12 +2153,11 @@ export async function findInWebSource(rawUrl: string, terms: string[], mediaToke
       enqueue(result.feeds, job.depth + 1, 12);
       enqueue(result.scripts, job.depth + 1, 10);
     }
-    if ((found.size >= 3 || driveContexts.some((e) => Math.max(overlap(e.title), overlap(e.context)) >= 0.34)) && pages >= 24) break;
   }
   const { host: sourceHost, sourceId: webSourceId } = sourceIdentity(finalRootUrl);
   const channelName = rootPage?.meta.siteName || driveIndexState(finalRootUrl).rootTitle || sourceHost;
   const snapshotMatched = driveMaterializedSnapshot(finalRootUrl).items.filter((item) =>
-    Math.max(overlap(item.title), overlap(item.rawTitle || ''), overlap(item.seriesTitle || ''), overlap(item.description || ''), overlap(item.folderName || '')) >= 0.34);
+    Math.max(overlap(item.title), overlap(item.rawTitle || ''), overlap(item.seriesTitle || ''), overlap(item.description || ''), overlap(item.folderName || '')) > 0);
   const webItems = [...new Map([
     ...snapshotMatched,
     ...[...found.values()].sort((a, b) => a.order - b.order)
@@ -2169,11 +2167,12 @@ export async function findInWebSource(rawUrl: string, terms: string[], mediaToke
   // Espera curta pelo índice de fundo só se ainda não casou nada.
   let index = driveIndexSnapshot(rawUrl).entries;
   const entryScore = (e: DriveIndexEntry) => Math.max(overlap(e.title), overlap(e.context), overlap(e.pageUrl));
-  if (!index.some((e) => entryScore(e) >= 0.34)) {
+  if (!index.some((e) => entryScore(e) > 0)) {
     index = await driveIndexWait(rawUrl, 8000);
   }
   const allEntries = [...new Map([...index, ...driveContexts].map((e) => [`${e.kind}:${e.id}`, e])).values()];
-  const matchedEntries = allEntries.filter((e) => entryScore(e) >= 0.34);
+  const matchedEntries = allEntries.filter((e) => entryScore(e) > 0)
+    .sort((a, b) => entryScore(b) - entryScore(a));
   if (!matchedEntries.length) return webItems;
   const host = new URL(finalRootUrl).hostname.toLowerCase().replace(/^www\./, '');
   const sourceId = webSourceId;
@@ -2213,7 +2212,7 @@ export async function handleWebSourceFind(req: Request, res: Response, mediaToke
     }
   }
   const terms = Array.isArray(body.terms)
-    ? body.terms.filter((value): value is string => typeof value === 'string' && value.trim().length >= 2).map((value) => value.trim().slice(0, 1000))
+    ? body.terms.filter((value): value is string => typeof value === 'string' && value.trim().length >= 1).map((value) => value.trim())
     : [];
   if (!sources.length || !terms.length) {
     res.json({ ok: true, items: [], driveIndexes: [] });
