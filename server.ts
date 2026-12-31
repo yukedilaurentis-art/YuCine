@@ -35,7 +35,7 @@ import {
 } from './server/telegram.js';
 import { isDriveId, proxyDrivePoster, streamDriveVideo, transcodeDriveVideo } from './server/drive.js';
 import { markPlaybackActive } from './server/playbackPriority.js';
-import { handlePdfImport, handleWebSourceFind, handleWebSourceIndex, handleWebSourceScan, streamDailymotionTrailer, streamTrailerSegment, streamWebSource, transcodeWebSource } from './server/webSource.js';
+import { handlePdfImport, handleWebSourceFind, handleWebSourceIndex, handleWebSourceScan, probePublicSiteFrame, streamDailymotionTrailer, streamTrailerSegment, streamWebSource, transcodeWebSource } from './server/webSource.js';
 import { browseYouTubeWorks } from './server/youtubeSource.js';
 import { OFFICIAL_FREE_SITE_SOURCES, browseOfficialSource, type OfficialSourceId } from './server/officialSources.js';
 
@@ -365,6 +365,16 @@ async function bootstrap() {
   // Abrir é sempre navegador; nada é varrido nem extraído deles.
   app.get('/api/sources/official-sites', requireFirebaseAuth, (_req: AuthedRequest, res) => {
     res.json({ ok: true, sources: OFFICIAL_FREE_SITE_SOURCES });
+  });
+
+  // Fonte de fora desconhecida: só descobre se o site bloqueia frame
+  // de verdade (X-Frame-Options/CSP), com validação SSRF. Não varre,
+  // não faz login e não extrai vídeo; "Abrir site" só aparece se
+  // frameBlocked vier true.
+  app.post('/api/sources/probe-site', requireFirebaseAuth, async (req: AuthedRequest, res) => {
+    const url = typeof req.body?.url === 'string' ? req.body.url.slice(0, 8192) : '';
+    const probe = await probePublicSiteFrame(url);
+    res.json({ ok: true, probe });
   });
 
   app.get('/api/trailer/dailymotion/:id', async (req, res) => {
