@@ -85,7 +85,7 @@ const HorizontalRow: React.FC<{
 
       <div
         ref={scrollRef}
-        className="no-scrollbar flex gap-3.5 overflow-x-auto px-4 sm:px-7 scroll-px-4 pb-1 snap-x snap-mandatory"
+        className="no-scrollbar flex items-start gap-3.5 overflow-x-auto px-4 sm:px-7 scroll-px-4 pb-1 snap-x snap-mandatory"
       >
         {children}
       </div>
@@ -361,14 +361,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   key={entry.videoKey}
                   type="button"
                   onClick={() => onPlay(entry.video, recentItems, entry.positionSec)}
-                  className="w-[150px] sm:w-[164px] shrink-0 snap-start text-left group"
+                  className="w-[150px] sm:w-[164px] shrink-0 snap-start yc-card group"
                 >
                   <div className="relative overflow-hidden rounded-2xl border border-[var(--yc-border)]">
                     <VideoPoster
                       src={entry.posterUrl}
                       title={entry.title}
                       year={entry.year}
-                      aspect="square"
+                      aspect="poster"
                       className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
                     />
                     <span className="pointer-events-none absolute inset-0 flex items-center justify-center">
@@ -377,8 +377,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                       </span>
                     </span>
                   </div>
-                  <p className="mt-2 truncate text-[14px] font-semibold text-[var(--yc-text)]">{entry.title}</p>
-                  <div className="mt-1 flex items-center justify-between text-[11.5px] yc-muted font-mono-num">
+                  <p className="yc-card-title text-[13.5px] font-semibold text-[var(--yc-text)]">{entry.title}</p>
+                  <div className="yc-card-sub flex items-center justify-between text-[11.5px] yc-muted font-mono-num">
                     <span>{[entry.year, entry.video.audioType].filter(Boolean).join(' · ')}</span>
                     {entry.durationSec > 0 && <span>{formatRemaining(entry.positionSec, entry.durationSec)}</span>}
                   </div>
@@ -402,23 +402,21 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 key={`nov_${group.seriesKey}`}
                 type="button"
                 onClick={() => onPlay(group.episodes[0], group.episodes)}
-                className="w-[150px] sm:w-[164px] shrink-0 snap-start text-left group"
+                className="w-[150px] sm:w-[164px] shrink-0 snap-start yc-card group"
               >
                 <div className="relative overflow-hidden rounded-2xl border border-[var(--yc-border)]">
                   <VideoPoster
                     src={group.posterUrl}
                     title={group.title}
-                    aspect="square"
+                    aspect="poster"
                     className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
                   />
                   <span className="absolute bottom-2 right-2 rounded-lg bg-black/70 backdrop-blur-md px-1.5 py-0.5 text-[10.5px] text-white font-mono-num">
                     {group.episodes.length} {group.episodes.length === 1 ? 'ep' : 'eps'}
                   </span>
                 </div>
-                <p className="mt-2 truncate text-[13.5px] font-semibold text-[var(--yc-text)]">{group.title}</p>
-                {group.audioType && (
-                  <p className="truncate text-[11.5px] yc-muted">{group.audioType}</p>
-                )}
+                <p className="yc-card-title text-[13.5px] font-semibold text-[var(--yc-text)]">{group.title}</p>
+                <p className="yc-card-sub text-[11.5px] yc-muted">{group.audioType || '\u00a0'}</p>
               </button>
             ))}
           </HorizontalRow>
@@ -429,7 +427,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           {loading && filteredRecent.length === 0
             ? Array.from({ length: 5 }).map((_, i) => (
                 <div key={i} className="w-[150px] sm:w-[164px] shrink-0 space-y-2">
-                  <div className="yc-skeleton aspect-square w-full rounded-2xl" />
+                  <div className="yc-skeleton aspect-[3/4] w-full rounded-2xl" />
                   <div className="yc-skeleton h-4 w-3/4 rounded" />
                 </div>
               ))
@@ -438,14 +436,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   key={item.videoKey}
                   type="button"
                   onClick={() => onPlay(item, filteredRecent)}
-                  className="w-[150px] sm:w-[164px] shrink-0 snap-start text-left group"
+                  className="w-[150px] sm:w-[164px] shrink-0 snap-start yc-card group"
                 >
                   <div className="relative overflow-hidden rounded-2xl border border-[var(--yc-border)]">
                     <VideoPoster
                       src={item.posterUrl}
                       title={item.title}
                       year={item.year}
-                      aspect="square"
+                      aspect="poster"
                       className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
                     />
                     {item.duration > 0 && (
@@ -454,12 +452,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                       </span>
                     )}
                   </div>
-                  <p className="mt-2 truncate text-[13.5px] font-semibold text-[var(--yc-text)]">{item.title}</p>
-                  {(item.year || item.audioType) && (
-                    <p className="truncate text-[11.5px] yc-muted">
-                      {[item.year, item.audioType].filter(Boolean).join(' · ')}
-                    </p>
-                  )}
+                  <p className="yc-card-title text-[13.5px] font-semibold text-[var(--yc-text)]">{item.title}</p>
+                  <p className="yc-card-sub text-[11.5px] yc-muted">
+                    {[item.year, item.audioType].filter(Boolean).join(' · ') || '\u00a0'}
+                  </p>
                 </button>
               ))}
         </HorizontalRow>
@@ -472,14 +468,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 key={`fy_${item.videoKey}`}
                 type="button"
                 onClick={() => onPlay(item, filteredForYou)}
-                className="w-[150px] sm:w-[164px] shrink-0 snap-start text-left group"
+                className="w-[150px] sm:w-[164px] shrink-0 snap-start yc-card group"
               >
                 <div className="relative overflow-hidden rounded-2xl border border-[var(--yc-border)]">
                   <VideoPoster
                     src={item.posterUrl}
                     title={item.title}
                     year={item.year}
-                    aspect="square"
+                    aspect="poster"
                     className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
                   />
                   {item.duration > 0 && (
@@ -488,7 +484,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                     </span>
                   )}
                 </div>
-                <p className="mt-2 truncate text-[13.5px] font-semibold text-[var(--yc-text)]">{item.title}</p>
+                <p className="yc-card-title text-[13.5px] font-semibold text-[var(--yc-text)]">{item.title}</p>
                 {(item.year || item.audioType) && (
                   <p className="truncate text-[11.5px] yc-muted">
                     {[item.year, item.audioType].filter(Boolean).join(' · ')}
@@ -507,14 +503,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 key={`cat_${item.videoKey}`}
                 type="button"
                 onClick={() => onPlay(item, filteredCatalog)}
-                className="w-[150px] sm:w-[164px] shrink-0 snap-start text-left group"
+                className="w-[150px] sm:w-[164px] shrink-0 snap-start yc-card group"
               >
                 <div className="relative overflow-hidden rounded-2xl border border-[var(--yc-border)]">
                   <VideoPoster
                     src={item.posterUrl}
                     title={item.title}
                     year={item.year}
-                    aspect="square"
+                    aspect="poster"
                     className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
                   />
                   {item.duration > 0 && (
@@ -523,7 +519,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                     </span>
                   )}
                 </div>
-                <p className="mt-2 truncate text-[13.5px] font-semibold text-[var(--yc-text)]">{item.title}</p>
+                <p className="yc-card-title text-[13.5px] font-semibold text-[var(--yc-text)]">{item.title}</p>
                 {(item.year || item.audioType) && (
                   <p className="truncate text-[11.5px] yc-muted">
                     {[item.year, item.audioType].filter(Boolean).join(' · ')}

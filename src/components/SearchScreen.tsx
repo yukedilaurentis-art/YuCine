@@ -153,10 +153,10 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
 
         {/* Results Grid */}
         {loading ? (
-          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 items-start">
             {Array.from({ length: 8 }).map((_, i) => (
               <div key={i} className="space-y-2">
-                <div className="yc-skeleton aspect-square w-full rounded-2xl" />
+                <div className="yc-skeleton aspect-[3/4] w-full rounded-2xl" />
                 <div className="yc-skeleton h-4 w-4/5 rounded" />
                 <div className="yc-skeleton h-3 w-1/2 rounded" />
               </div>
@@ -170,13 +170,13 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
             </p>
           </div>
         ) : (
-          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 items-start">
             {results.map((item) => (
               <button
                 key={item.videoKey}
                 type="button"
                 onClick={() => onPlay(item, results)}
-                className="text-left group"
+                className="yc-card group w-full"
               >
                 <div className="relative overflow-hidden rounded-2xl border border-[var(--yc-border)]">
                   <VideoPoster
@@ -184,7 +184,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
                     title={item.title}
                     channelName={item.channelName}
                     year={item.year}
-                    aspect="square"
+                    aspect="poster"
                     className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
                   />
                   {item.duration > 0 && (
@@ -193,8 +193,8 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
                     </span>
                   )}
                 </div>
-                <p className="mt-2 truncate text-[13.5px] font-semibold text-[var(--yc-text)]">{item.title}</p>
-                <div className="flex items-center gap-1.5 text-[12px] yc-muted truncate">
+                <p className="yc-card-title text-[13.5px] font-semibold text-[var(--yc-text)]">{item.title}</p>
+                <div className="yc-card-sub flex items-center gap-1.5 text-[12px] yc-muted">
                   {item.audioType && <span className="font-medium">{item.audioType}</span>}
                   {item.audioType && <span>·</span>}
                   <span className="truncate">{item.channelName}</span>

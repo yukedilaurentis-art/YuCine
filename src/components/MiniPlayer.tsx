@@ -33,7 +33,7 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
           onClick={onExpand}
           className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
         >
-          <div className="h-8 w-8 shrink-0 overflow-hidden rounded-xl border border-white/15">
+          <div className="h-8 w-6 shrink-0 overflow-hidden rounded-xl border border-white/15">
             <VideoPoster src={video.posterUrl} title={video.title} aspect="video" className="h-full w-full" />
           </div>
           <div className="min-w-0 flex-1">

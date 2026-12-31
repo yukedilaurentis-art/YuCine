@@ -105,9 +105,9 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
 
         <div className="mx-auto max-w-6xl px-5 sm:px-7 pt-4 space-y-5">
           {loading ? (
-            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 items-start">
               {Array.from({ length: 8 }).map((_, i) => (
-                <div key={i} className="yc-skeleton aspect-square rounded-2xl" />
+                <div key={i} className="yc-skeleton aspect-[3/4] rounded-2xl" />
               ))}
             </div>
           ) : videos.length === 0 ? (
@@ -117,20 +117,20 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
             </div>
           ) : (
             <>
-              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 items-start">
                 {videos.map((item) => (
                   <button
                     key={item.videoKey}
                     type="button"
                     onClick={() => onPlay(item, videos)}
-                    className="text-left group"
+                    className="yc-card group w-full"
                   >
                     <div className="relative overflow-hidden rounded-2xl border border-[var(--yc-border)]">
                       <VideoPoster
                         src={item.posterUrl}
                         title={item.title}
                         year={item.year}
-                        aspect="square"
+                        aspect="poster"
                         className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
                       />
                       {item.duration > 0 && (
@@ -139,8 +139,8 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
                         </span>
                       )}
                     </div>
-                    <p className="mt-2 truncate text-[13.5px] font-semibold text-[var(--yc-text)]">{item.title}</p>
-                    {item.audioType && <p className="text-[11.5px] yc-muted">{item.audioType}</p>}
+                    <p className="yc-card-title text-[13.5px] font-semibold text-[var(--yc-text)]">{item.title}</p>
+                    <p className="yc-card-sub text-[11.5px] yc-muted">{item.audioType || '\u00a0'}</p>
                   </button>
                 ))}
               </div>

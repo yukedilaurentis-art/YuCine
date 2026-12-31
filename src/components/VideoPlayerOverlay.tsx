@@ -748,7 +748,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
                   onClick={() => onSelectVideo(item)}
                   className="flex w-full items-center gap-3 py-3 text-left hover:opacity-85 transition"
                 >
-                  <div className="h-[72px] w-[72px] shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
+                  <div className="h-[72px] w-[54px] shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
                     <VideoPoster src={item.posterUrl} title={item.title} aspect="video" className="h-full w-full" />
                   </div>
                   <div className="min-w-0 flex-1">

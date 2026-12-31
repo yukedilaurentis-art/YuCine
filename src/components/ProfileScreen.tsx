@@ -363,7 +363,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
                                 onClick={() => onPlay(item, list.items)}
                                 className="flex min-w-0 flex-1 items-center gap-3 text-left"
                               >
-                                <div className="h-16 w-16 shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
+                                <div className="h-16 w-12 shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
                                   <VideoPoster src={item.posterUrl} title={item.title} aspect="video" className="h-full w-full" />
                                 </div>
                                 <div className="min-w-0 flex-1">
@@ -404,7 +404,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
                       onClick={() => onPlay(item, favorites)}
                       className="flex min-w-0 flex-1 items-center gap-3 text-left"
                     >
-                      <div className="h-16 w-16 shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
+                      <div className="h-16 w-12 shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
                         <VideoPoster src={item.posterUrl} title={item.title} aspect="video" className="h-full w-full" />
                       </div>
                       <div className="min-w-0 flex-1">
@@ -498,7 +498,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
                         onClick={() => onPlay(video, undefined, entry.positionSec)}
                         className="flex min-w-0 flex-1 items-center gap-3 text-left"
                       >
-                        <div className="relative h-16 w-16 shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
+                        <div className="relative h-16 w-12 shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
                           <VideoPoster src={entry.posterUrl} title={entry.title} aspect="video" className="h-full w-full" />
                           <span className="absolute inset-0 flex items-center justify-center">
                             <span className="flex h-7 w-7 items-center justify-center rounded-full bg-black/55 text-white">
