@@ -26,6 +26,7 @@ import { YuCineLogo } from './components/YuCineLogo';
 import {
   fetchPublicCatalog,
   fetchPublicSources,
+  fetchTelegramChannelVideos,
   fetchTelegramChannels,
   fetchTelegramStatus,
   getCachedMediaToken,
@@ -123,6 +124,7 @@ function YuCineApp() {
   const [homePublicVideos, setHomePublicVideos] = useState<VideoItem[]>([]);
   const [homeTgVideos, setHomeTgVideos] = useState<VideoItem[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(true);
+  const [telegramLoading, setTelegramLoading] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [searchSource, setSearchSource] = useState('all');
@@ -181,6 +183,49 @@ function YuCineApp() {
     };
   }, []);
 
+  // Home do Telegram: canais + busca vazia + videos recentes de varios canais
+  // seguidos em paralelo, mesclados. Nao depende so de search('').
+  const loadTelegramHome = useCallback(async () => {
+    setTelegramLoading(true);
+    try {
+      const [channels, searchItems] = await Promise.all([
+        fetchTelegramChannels(),
+        searchTelegramApi('').catch(() => [] as VideoItem[]),
+      ]);
+      setTgChannels(channels);
+      if (searchItems.length > 0) setHomeTgVideos(searchItems);
+
+      const targets = channels.filter((c) => c.source === 'telegram' || !c.source).slice(0, 14);
+      const settled = await Promise.allSettled(
+        targets.map((channel) => fetchTelegramChannelVideos(channel.id, 0, 14))
+      );
+      const perChannel = settled.map((result) =>
+        result.status === 'fulfilled' ? result.value.items : []
+      );
+
+      // Intercala os canais para a home nao ficar so com um canal.
+      const interleaved: VideoItem[] = [];
+      const maxLen = Math.max(0, ...perChannel.map((list) => list.length));
+      for (let i = 0; i < maxLen; i++) {
+        for (const list of perChannel) {
+          if (list[i]) interleaved.push(list[i]);
+        }
+      }
+
+      const seen = new Set<string>();
+      const merged: VideoItem[] = [];
+      for (const item of [...interleaved, ...searchItems]) {
+        if (!item.videoKey || seen.has(item.videoKey)) continue;
+        seen.add(item.videoKey);
+        merged.push(item);
+      }
+      if (merged.length > 0) setHomeTgVideos(merged);
+      return channels;
+    } finally {
+      setTelegramLoading(false);
+    }
+  }, []);
+
   // Hydrate authenticated user data & sync encrypted Telegram session
   const loadTelegramData = useCallback(async (u: User) => {
     if (u.isAnonymous) {
@@ -191,20 +236,22 @@ function YuCineApp() {
     }
 
     const cloudEnvelope = await getEncryptedTelegramFromCloud(u);
-    const status = await fetchTelegramStatus(cloudEnvelope || undefined);
+    let status = await fetchTelegramStatus(cloudEnvelope || undefined);
+    // Uma falha transitoria nao pode apagar canais/home: tenta de novo.
+    for (let attempt = 0; !status.connected && attempt < 2; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 1200 * (attempt + 1)));
+      status = await fetchTelegramStatus(cloudEnvelope || undefined);
+    }
     setTelegramStatus(status);
 
     if (status.connected) {
       void refreshMediaToken();
-      const channels = await fetchTelegramChannels();
-      setTgChannels(channels);
-      const tgItems = await searchTelegramApi('');
-      setHomeTgVideos(tgItems);
+      await loadTelegramHome();
     } else {
       setTgChannels([]);
       setHomeTgVideos([]);
     }
-  }, []);
+  }, [loadTelegramHome]);
 
   useEffect(() => {
     if (!user) {
@@ -601,10 +648,7 @@ function YuCineApp() {
         username: res.username,
         connectedAt: res.connectedAt,
       });
-      const channels = await fetchTelegramChannels();
-      setTgChannels(channels);
-      const tgItems = await searchTelegramApi('');
-      setHomeTgVideos(tgItems);
+      await loadTelegramHome();
     }
     return res;
   };
@@ -672,7 +716,7 @@ function YuCineApp() {
           recentItems={homeCombined.slice(0, 14)}
           forYouItems={forYouItems}
           catalogItems={catalogItems}
-          loading={catalogLoading}
+          loading={catalogLoading || telegramLoading}
           onPlay={(v, q, s) => void handlePlayVideo(v, q, s)}
           onToggleFavorite={(v) => void handleToggleFavorite(v)}
           onOpenSearch={() => setActiveTab('search')}
