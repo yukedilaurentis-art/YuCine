@@ -33,7 +33,7 @@ import {
   streamTelegramVideo,
   transcodeTelegramVideo,
 } from './server/telegram.js';
-import { isDriveId, proxyDrivePoster, streamDriveVideo } from './server/drive.js';
+import { isDriveId, proxyDrivePoster, streamDriveVideo, transcodeDriveVideo } from './server/drive.js';
 import { markPlaybackActive } from './server/playbackPriority.js';
 import { handlePdfImport, handleWebSourceFind, handleWebSourceIndex, handleWebSourceScan, streamDailymotionTrailer, streamTrailerSegment, streamWebSource, transcodeWebSource } from './server/webSource.js';
 
@@ -277,6 +277,13 @@ async function bootstrap() {
     const fileId = String(req.params.fileId || '');
     if (!uid || !isDriveId(fileId)) { res.status(401).json({ error: 'Sessão necessária.' }); return; }
     await streamDriveVideo(req, res, fileId);
+  });
+
+  app.get('/api/drive/transcode/:fileId', async (req, res) => {
+    const uid = verifyMediaToken(String(req.query.mt || ''));
+    const fileId = String(req.params.fileId || '');
+    if (!uid || !isDriveId(fileId)) { res.status(401).json({ error: 'Sessão necessária.' }); return; }
+    await transcodeDriveVideo(req, res, fileId);
   });
 
   // Fonte generica por URL: convidado anonimo pode adicionar; convidado
