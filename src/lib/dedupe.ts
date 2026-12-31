@@ -40,37 +40,51 @@ export function normalizeMediaKey(title: string, year = ''): string {
 // Item antigo (snapshot/servidor anterior) com legenda so "13x1" ou
 // "Temporada 13 Ep 1": reconhece temporada/episodio aqui e vincula a
 // serie do canal, para nao sair como filme solto.
-function enrichEpisodeItem(item: VideoItem): VideoItem {
+export function channelSeriesKey(channelId: string, seasonNumber?: number): string {
+  const base = `canal_${String(channelId || '').replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+  return seasonNumber ? `${base}_t${seasonNumber}` : base;
+}
+
+export function enrichEpisodeItem(item: VideoItem): VideoItem {
   if (item.episodes?.length) return item;
   const parsed = parseCleanMediaTitle(item.rawTitle || item.title, item.description || '');
   const episodeNumber = item.episodeNumber || parsed.episodeNumber;
   if (!episodeNumber) return item;
   const seasonNumber = item.seasonNumber || parsed.seasonNumber || 1;
-  if (item.seriesTitle || parsed.seriesTitle) {
+  const namedTitle = parsed.seriesTitle || (item.seriesTitle && item.seriesTitle !== item.channelName ? item.seriesTitle : undefined);
+  if (namedTitle && !item.seriesKey?.startsWith('canal_')) {
     return {
       ...item,
       episodeNumber,
       seasonNumber,
-      seriesTitle: item.seriesTitle || parsed.seriesTitle,
-      seriesKey: item.seriesKey || parsed.seriesKey,
+      seriesTitle: namedTitle,
+      seriesKey: item.seriesKey || parsed.seriesKey || normalizeSeriesKey(namedTitle),
     };
   }
   if (item.source !== 'telegram' && item.source !== 'drive') {
     return { ...item, episodeNumber, seasonNumber };
   }
+  // Legenda so com episodio (13x1, 13x2): identidade e canal+temporada,
+  // nunca o episodio. Chave antiga canal_<id> e normalizada para ca.
   return {
     ...item,
     episodeNumber,
     seasonNumber,
     seriesTitle: item.channelName,
-    seriesKey: item.seriesKey || `canal_${item.channelId.replace(/[^a-zA-Z0-9_-]/g, '_')}`,
+    seriesKey: channelSeriesKey(item.channelId, seasonNumber),
   };
 }
 
 export function groupDuplicateVideos(items: VideoItem[]): VideoItem[] {
   const groups = new Map<string, VideoItem[]>();
 
-  for (const rawItem of items) {
+  const expanded: VideoItem[] = [];
+  const expand = (item: VideoItem) => {
+    if (item.episodes?.length) item.episodes.forEach(expand);
+    else expanded.push(item);
+  };
+  items.forEach(expand);
+  for (const rawItem of expanded) {
     const item = enrichEpisodeItem(rawItem);
     // Drive: cada arquivo e um video; titulo generico igual nao pode
     // agrupar arquivos diferentes num card so. Episodios distintos tambem.
@@ -145,15 +159,25 @@ export function canonicalSeriesTitle(item: VideoItem): string {
 }
 
 export function canonicalSeriesKey(item: VideoItem): string {
-  // Serie vinculada ao canal (legenda so com episodio) mantem a identidade
-  // do canal mesmo depois de renomear; serie com nome agrupa pelo nome.
-  if (item.seriesKey?.startsWith('canal_')) return item.seriesKey;
-  return normalizeSeriesKey(canonicalSeriesTitle(item));
+  const enriched = enrichEpisodeItem(item);
+  // Serie vinculada ao canal (legenda so com episodio): canal+temporada.
+  if (enriched.seriesKey?.startsWith('canal_')) {
+    return channelSeriesKey(enriched.channelId, enriched.seasonNumber || 1);
+  }
+  return normalizeSeriesKey(canonicalSeriesTitle(enriched));
+}
+
+function overrideForSeriesKey(key: string): SeriesOverride | undefined {
+  const direct = seriesOverrides.get(key);
+  if (direct) return direct;
+  // Override salvo com a chave antiga canal_<id> (sem temporada).
+  if (key.startsWith('canal_')) return seriesOverrides.get(key.replace(/_t\d+$/, ''));
+  return undefined;
 }
 
 function normalizeSeriesItem(item: VideoItem): VideoItem {
   if (!item.episodeNumber && !item.folderName && !item.seriesTitle) return item;
-  if (item.seriesKey?.startsWith('canal_')) return item;
+  if (item.seriesKey?.startsWith('canal_') || item.seriesTitle === item.channelName) return enrichEpisodeItem(item);
   const clean = cleanSeriesName(item.folderName || item.seriesTitle || item.title || '');
   if (clean.title.length < 2) return item;
   return {
@@ -234,7 +258,7 @@ export function groupSeriesVideos(items: VideoItem[]): VideoItem[] {
   const placed: Array<{ index: number; item: VideoItem }> = [];
 
   const addCandidate = (rawItem: VideoItem, index: number) => {
-    const item = normalizeSeriesItem(rawItem);
+    const item = normalizeSeriesItem(enrichEpisodeItem(rawItem));
     const title = canonicalSeriesTitle(item);
     const key = canonicalSeriesKey(item);
     if (!key || title.length < 2 || (!item.episodeNumber && !item.folderName)) {
@@ -253,13 +277,13 @@ export function groupSeriesVideos(items: VideoItem[]): VideoItem[] {
   };
 
   items.forEach((item, index) => {
-    if (item.episodes?.length) {
-      // Card ja agrupado (snapshot/temporada separada): achata e reagrupa
-      // com as outras temporadas da mesma serie.
-      item.episodes.forEach((episode) => addCandidate(episode, index));
-      return;
-    }
-    addCandidate(item, index);
+    // Card ja agrupado (snapshot com 1 ep, temporada separada): achata
+    // recursivamente e reagrupa; episodio solto dentro nao vira serie nova.
+    const flatten = (entry: VideoItem) => {
+      if (entry.episodes?.length) entry.episodes.forEach(flatten);
+      else addCandidate(entry, index);
+    };
+    flatten(item);
   });
 
   for (const group of groups) {
@@ -288,7 +312,7 @@ export function groupSeriesVideos(items: VideoItem[]): VideoItem[] {
       continue;
     }
     const first = episodes[0];
-    const override = seriesOverrides.get(group.key);
+    const override = overrideForSeriesKey(group.key);
     const title = override?.title?.trim() || canonicalSeriesTitle(first);
     placed.push({
       index: group.index,
@@ -306,7 +330,7 @@ export function groupSeriesVideos(items: VideoItem[]): VideoItem[] {
         duration: 0,
         episodeNumber: undefined,
         seasonNumber: undefined,
-        episodes,
+        episodes: episodes.map((e) => ({ ...e, seriesKey: group.key, seriesTitle: title })),
       },
     });
   }
