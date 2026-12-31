@@ -54,6 +54,7 @@ service cloud.firestore {
         (!('username' in data) || (data.username is string && data.username.matches('^[a-z0-9][a-z0-9._]{1,22}[a-z0-9]$'))) &&
         (!('accentColor' in data) || data.accentColor in ['purple', 'pink', 'blue', 'orange', 'green', 'red']) &&
         (!('hiddenChannels' in data) || data.hiddenChannels is list) &&
+        (!('seriesOverrides' in data) || (data.seriesOverrides is list && data.seriesOverrides.size() <= 60)) &&
         (!('telegramSources' in data) || (data.telegramSources is map &&
           data.telegramSources.keys().hasOnly(['channels', 'groups', 'saved']) &&
           (!('channels' in data.telegramSources) || data.telegramSources.channels is bool) &&
@@ -215,7 +216,7 @@ service cloud.firestore {
         isOwner(userId) &&
         isValidUserProfile(incoming()) &&
         incoming().keys().hasAll(['ownerId', 'displayName', 'theme', 'autoNextEpisode', 'defaultSpeed', 'defaultQuality', 'wifiOnlyDownloads', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['ownerId', 'displayName', 'photoUrl', 'username', 'hiddenChannels', 'telegramSources', 'theme', 'accentColor', 'autoNextEpisode', 'defaultSpeed', 'defaultQuality', 'wifiOnlyDownloads', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['ownerId', 'displayName', 'photoUrl', 'username', 'hiddenChannels', 'telegramSources', 'seriesOverrides', 'theme', 'accentColor', 'autoNextEpisode', 'defaultSpeed', 'defaultQuality', 'wifiOnlyDownloads', 'createdAt', 'updatedAt']) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isSignedIn() &&
@@ -225,7 +226,7 @@ service cloud.firestore {
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'username', 'hiddenChannels', 'telegramSources', 'theme', 'accentColor', 'autoNextEpisode', 'defaultSpeed', 'defaultQuality', 'wifiOnlyDownloads', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'username', 'hiddenChannels', 'telegramSources', 'seriesOverrides', 'theme', 'accentColor', 'autoNextEpisode', 'defaultSpeed', 'defaultQuality', 'wifiOnlyDownloads', 'updatedAt']);
       allow delete: if isSignedIn() && isValidId(userId) && isOwner(userId);
 
       // Private encrypted Telegram connection (strictly non-anonymous owners only)
