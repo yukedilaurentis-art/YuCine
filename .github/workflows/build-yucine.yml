@@ -1,0 +1,72 @@
+name: Build YuCine APK e IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Build web
+        run: |
+          npm install --legacy-peer-deps
+          npx vite build
+          npm install --no-save --legacy-peer-deps @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+          cat > capacitor.config.json <<'JSON'
+          {"appId":"com.yucine.app","appName":"YuCine","webDir":"dist","server":{"url":"https://yucine-yuapps.pages.dev","cleartext":false}}
+          JSON
+          npx cap add android || true
+          npx cap sync android
+          if [ -f google-services.json ]; then cp google-services.json android/app/google-services.json; fi
+      - name: Build APK
+        run: cd android && ./gradlew assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YuCine-Android-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+
+  ipa:
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build web
+        run: |
+          rm -rf node_modules package-lock.json
+          npm install --legacy-peer-deps
+          npx vite build
+          npm install --no-save --legacy-peer-deps @capacitor/core@6 @capacitor/cli@6 @capacitor/ios@6
+          cat > capacitor.config.json <<'JSON'
+          {"appId":"com.yucine.app","appName":"YuCine","webDir":"dist","server":{"url":"https://yucine-yuapps.pages.dev","cleartext":false}}
+          JSON
+          npx cap add ios || true
+          npx cap sync ios
+          if [ -f GoogleService-Info.plist ]; then cp GoogleService-Info.plist ios/App/App/GoogleService-Info.plist; fi
+      - name: Build unsigned IPA
+        run: |
+          cd ios/App
+          xcodebuild -workspace App.xcworkspace -scheme App -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/App.app Payload/YuCine.app
+          zip -qr ../../YuCine-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YuCine-iOS-Unsigned-IPA
+          path: YuCine-unsigned.ipa
