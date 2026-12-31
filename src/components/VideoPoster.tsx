@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { isSafeMediaUrl, posterGradientFor } from '../lib/format';
 import { getCachedMediaToken, refreshMediaToken, withFreshMediaToken } from '../lib/api';
+import { cleanPosterSearchTitle, fetchWebPoster } from '../lib/webPoster';
 
 interface VideoPosterProps {
   src?: string;
@@ -22,141 +23,11 @@ interface VideoPosterProps {
 // com esperas cada vez maiores, passando do tempo em que o servidor lembra
 // a falha, ate a capa entrar.
 const loadedKeys = new Set<string>();
-const webPosterCache = new Map<string, Promise<string>>();
-const FAIL_COOLDOWN_MS = 30 * 1000;
 const RETRY_DELAYS_MS = [600, 1400, 3000, 6000, 12000, 25000];
 
 function normalizeKey(url?: string): string {
   if (!url) return '';
   return url.split('?')[0];
-}
-
-function cleanForSearch(title: string): string {
-  return title
-    .replace(/[._]+/g, ' ')
-    .replace(/\([^)]*\)/g, ' ')
-    .replace(/\[[^\]]*\]/g, ' ')
-    .replace(/\b(dublado|legendado|dual|audio|dub|leg|nacional|pt-?br|hd|fullhd|1080p|720p|480p|4k|web-?dl|bluray|remux|x264|x265|hevc|completo|completa)\b/gi, ' ')
-    .replace(/\b(temporada|temp|season|episodio|episódio|ep|capitulo|capítulo|cap|parte|part)\s*\d+\b/gi, ' ')
-    .replace(/\bS\d{1,2}E\d{1,3}\b/gi, ' ')
-    .replace(/\b\d{1,2}\s*x\s*\d{1,4}\b/gi, ' ')
-    .replace(/\b(?:t|s)\d{1,2}\s*(?:ep|e)\d{1,4}\b/gi, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function normalizeForMatch(text: string): string {
-  return text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z0-9]+/g, ' ').trim();
-}
-
-function titleMatchScore(candidate: string, wanted: string): number {
-  const c = normalizeForMatch(candidate);
-  const w = normalizeForMatch(wanted);
-  if (!c || !w) return 0;
-  if (c === w) return 100;
-  if (c.startsWith(`${w} `) || w.startsWith(`${c} `)) return 80;
-  if (c.includes(w) || w.includes(c)) return 60;
-  const cWords = new Set(c.split(' '));
-  const hits = w.split(' ').filter((word) => word.length > 2 && cWords.has(word)).length;
-  return hits ? Math.round((hits / Math.max(1, w.split(' ').length)) * 50) : 0;
-}
-
-async function fetchJson(url: string, timeoutMs = 3500): Promise<unknown> {
-  const ctrl = new AbortController();
-  const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, { signal: ctrl.signal });
-    if (!res.ok) return null;
-    return await res.json();
-  } catch {
-    return null;
-  } finally {
-    window.clearTimeout(timer);
-  }
-}
-
-// Capa real de serie: TVmaze (gratis, sem chave) tem o poster oficial.
-async function searchTvMaze(term: string, year?: string): Promise<string> {
-  const data = await fetchJson(`https://api.tvmaze.com/search/shows?q=${encodeURIComponent(term)}`) as
-    Array<{ score?: number; show?: { name?: string; premiered?: string; image?: { original?: string; medium?: string } } }> | null;
-  if (!Array.isArray(data)) return '';
-  let best = '';
-  let bestScore = 0;
-  for (const entry of data) {
-    const show = entry.show;
-    const image = show?.image?.original || show?.image?.medium || '';
-    if (!show?.name || !image) continue;
-    let score = titleMatchScore(show.name, term);
-    if (year && show.premiered?.startsWith(year)) score += 15;
-    if (score > bestScore) { bestScore = score; best = image; }
-  }
-  return bestScore >= 50 ? best : '';
-}
-
-async function searchItunes(term: string, year: string | undefined, series: boolean): Promise<string> {
-  const params = series
-    ? 'media=tvShow&entity=tvSeason&limit=8&country=BR'
-    : 'media=movie&entity=movie,tvSeason&limit=6&country=BR';
-  const data = await fetchJson(
-    `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&${params}`
-  ) as { results?: Array<{ artworkUrl100?: string; releaseDate?: string; collectionName?: string; trackName?: string }> } | null;
-  const results = data?.results || [];
-  let best = '';
-  let bestScore = 0;
-  for (const result of results) {
-    if (!result.artworkUrl100) continue;
-    let score = Math.max(
-      titleMatchScore(result.collectionName || '', term),
-      titleMatchScore(result.trackName || '', term)
-    );
-    if (year && result.releaseDate?.startsWith(year)) score += 15;
-    if (score > bestScore) {
-      bestScore = score;
-      best = result.artworkUrl100.replace('100x100', '600x600');
-    }
-  }
-  // Serie: so aceita capa com nome batendo, para nao trocar a capa por
-  // outra serie parecida. Filme mantem o comportamento anterior.
-  if (series && bestScore < 50) return '';
-  return best || results[0]?.artworkUrl100?.replace('100x100', '600x600') || '';
-}
-
-function fetchWebPoster(cleanTitle: string, year?: string, series = false): Promise<string> {
-  const cacheKey = series
-    ? `yucine-series-poster:v3:${cleanTitle.toLowerCase()}|${year || ''}`
-    : `yucine-poster:${cleanTitle.toLowerCase()}|${year || ''}`;
-  const existing = webPosterCache.get(cacheKey);
-  if (existing) return existing;
-  const promise = (async (): Promise<string> => {
-    try {
-      const cached = localStorage.getItem(cacheKey);
-      if (cached && cached !== '-') return cached;
-      if (cached === '-') localStorage.removeItem(cacheKey);
-    } catch { /* sem cache */ }
-    // Tenta titulo+ano, depois so titulo, depois a parte antes de ':'/'-'.
-    const terms = [
-      year ? `${cleanTitle} ${year}` : cleanTitle,
-      cleanTitle,
-      cleanTitle.split(/[:\-–—]/)[0].trim(),
-    ].filter((t, i, arr) => t.length >= 2 && arr.indexOf(t) === i);
-    for (const term of terms) {
-      const art = series
-        ? (await searchTvMaze(term, year)) || (await searchItunes(term, year, true))
-        : await searchItunes(term, year, false);
-      if (art) {
-        try { localStorage.setItem(cacheKey, art); } catch { /* ignore */ }
-        return art;
-      }
-    }
-    return '';
-  })();
-  webPosterCache.set(cacheKey, promise);
-  // Falha nao fica guardada para sempre: depois do cooldown tenta de novo.
-  void promise.then((art) => {
-    if (!art) window.setTimeout(() => webPosterCache.delete(cacheKey), FAIL_COOLDOWN_MS);
-  });
-  return promise;
 }
 
 function isNearBlack(img: HTMLImageElement): boolean {
@@ -259,7 +130,7 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
     if (!preferWebPoster && !webWanted && displaySrc) return;
     const searchTitle = webPosterTitle || title;
     if (!searchTitle.trim()) return;
-    const cleanTitle = cleanForSearch(searchTitle);
+    const cleanTitle = cleanPosterSearchTitle(searchTitle);
     if (cleanTitle.length < 2) return;
     let active = true;
     void fetchWebPoster(cleanTitle, year, preferWebPoster).then((art) => {

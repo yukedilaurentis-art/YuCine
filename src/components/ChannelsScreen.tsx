@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, EyeOff, Loader2, Tv } from 'lucide-react';
 import type { ChannelItem, SeriesOverride, VideoItem } from '../../shared/types';
 import { fetchPublicCatalog, fetchTelegramChannelVideos } from '../lib/api';
@@ -36,10 +36,12 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
   const [nextOffsetId, setNextOffsetId] = useState(0);
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
+  const autoPagesRef = useRef(0);
 
   useEffect(() => {
     if (!selectedChannel) return;
     let active = true;
+    autoPagesRef.current = 0;
     setLoading(true);
     setVideos([]);
     setNextOffsetId(0);
@@ -70,6 +72,24 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
     () => groupDuplicateVideos(videos.filter((v) => !(v.duration > 0 && v.duration < 60))),
     [videos, seriesOverrides]
   );
+
+  // Canal de serie com muita temporada: a primeira pagina pode comecar na
+  // temporada 6. Carrega as paginas anteriores sozinho, em segundo plano,
+  // ate a serie comecar da temporada 1 (ou acabar o canal).
+  useEffect(() => {
+    if (!selectedChannel || selectedChannel.source !== 'telegram') return;
+    if (loading || loadingMore || !nextOffsetId || autoPagesRef.current >= 12) return;
+    const missingStart = groupedVideos.some((card) => {
+      if (!card.episodes?.length) return false;
+      const earliest = [...card.episodes].sort((a, b) =>
+        (a.seasonNumber || 1) - (b.seasonNumber || 1) || (a.episodeNumber || 0) - (b.episodeNumber || 0))[0];
+      return (earliest.seasonNumber || 1) > 1 || (earliest.episodeNumber || 1) > 1;
+    });
+    if (!missingStart) return;
+    autoPagesRef.current += 1;
+    void handleLoadMore();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [groupedVideos, nextOffsetId, loading, loadingMore, selectedChannel]);
 
   const handleLoadMore = async () => {
     if (!selectedChannel || selectedChannel.source !== 'telegram' || !nextOffsetId || loadingMore) return;
@@ -146,8 +166,8 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
                         src={item.posterUrl}
                         title={item.title}
                         year={item.year}
-                        preferWebPoster={Boolean(!item.posterIsCustom && (item.episodes?.length || (item.episodeNumber && item.seriesTitle)))}
-                        webPosterTitle={item.seriesTitle || item.title}
+                        preferWebPoster={Boolean(!item.posterIsCustom && (item.posterSearchTitle || (item.episodeNumber && item.seriesTitle && item.seriesTitle !== item.channelName)))}
+                        webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title}
                         aspect="poster"
                         className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
                       />

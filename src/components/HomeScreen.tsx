@@ -11,6 +11,7 @@ export interface NovelinhaGroup {
   title: string;
   posterUrl: string;
   posterIsCustom?: boolean;
+  posterSearchTitle?: string;
   audioType?: VideoItem['audioType'];
   episodes: VideoItem[];
 }
@@ -144,8 +145,8 @@ const VideoCard: React.FC<{
         src={item.posterUrl}
         title={item.title}
         year={item.year}
-        preferWebPoster={Boolean(!item.posterIsCustom && (item.episodes?.length || (item.episodeNumber && item.seriesTitle)))}
-        webPosterTitle={item.seriesTitle || item.title}
+        preferWebPoster={Boolean(!item.posterIsCustom && (item.posterSearchTitle || (item.episodeNumber && item.seriesTitle && item.seriesTitle !== item.channelName)))}
+        webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title}
         aspect="poster"
         priority={priority}
         className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
@@ -251,6 +252,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             seriesKey: group.seriesKey,
             posterUrl: group.posterUrl || group.episodes[0].posterUrl,
             posterIsCustom: group.posterIsCustom,
+            posterSearchTitle: group.posterSearchTitle,
             audioType: group.audioType || group.episodes[0].audioType,
             duration: 0,
             episodeNumber: undefined,

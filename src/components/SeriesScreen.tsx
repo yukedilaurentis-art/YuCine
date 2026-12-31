@@ -141,7 +141,7 @@ export const SeriesScreen: React.FC<SeriesScreenProps> = ({ series, history, onB
       <div className="mx-auto max-w-3xl px-5 sm:px-7 pt-5 space-y-5">
         <div className="flex items-end gap-4">
           <div className="w-[118px] shrink-0 overflow-hidden rounded-2xl border border-[var(--yc-border)]">
-            <VideoPoster src={series.posterUrl} title={series.title} year={series.year} preferWebPoster={!series.posterIsCustom} webPosterTitle={series.seriesTitle || series.title} aspect="poster" priority className="w-full" />
+            <VideoPoster src={series.posterUrl} title={series.title} year={series.year} preferWebPoster={!series.posterIsCustom && Boolean(series.posterSearchTitle || (series.seriesTitle && series.seriesTitle !== series.channelName))} webPosterTitle={series.posterSearchTitle || series.seriesTitle || series.title} aspect="poster" priority className="w-full" />
           </div>
           <div className="min-w-0 space-y-2 pb-1">
             <h2 className="font-display text-[22px] font-bold leading-tight text-[var(--yc-text)]">{series.title}</h2>
