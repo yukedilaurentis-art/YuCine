@@ -70,6 +70,8 @@ export interface VideoItem {
   isNovelinha?: boolean;
   folderName?: string;
   posterIsCustom?: boolean;
+  // Nome que a pessoa editou na mao: nome automatico nunca troca.
+  titleIsCustom?: boolean;
   // Nome limpo da serie para pesquisar a capa real na internet ao agrupar.
   posterSearchTitle?: string;
   // Card de serie: episodios ordenados dentro de um card so.
