@@ -29,6 +29,7 @@ import { SearchScreen } from './components/SearchScreen';
 import { SeriesScreen } from './components/SeriesScreen';
 import { CatalogScreen } from './components/CatalogScreen';
 import { fetchCatalogHome, searchCatalog, type CatalogHome } from './lib/catalog';
+import { canonicalCatalogKey, catalogCardsFromLibraryItems, catalogSearchTerms, findSourceForCatalog, linkCatalogCard, linkCatalogItems, linkSourceItems, mergeSourceCards, overrideChannelsForCatalog, sameWork, sourceCardsFromLibraryItems, wrapSourceAsCatalog } from './lib/catalogLink';
 import { EpisodeEditModal } from './components/EpisodeEdit';
 import { SettingsScreen, type SettingsPage } from './components/SettingsScreen';
 import { VideoPlayerOverlay } from './components/VideoPlayerOverlay';
@@ -547,10 +548,18 @@ function YuCineApp() {
 
   useEffect(() => {
     if (user || !localGuest) return;
+    const compact = (item: VideoItem): VideoItem => item.linkedSource
+      ? { ...item, linkedSource: { ...item.linkedSource, episodes: undefined } }
+      : item;
     try {
       localStorage.setItem(
         'yucine-guest-state',
-        JSON.stringify({ favorites, lists, ratings, history })
+        JSON.stringify({
+          favorites: favorites.map(compact),
+          lists: lists.map((list) => ({ ...list, items: list.items.map(compact) })),
+          ratings,
+          history,
+        })
       );
     } catch {
       // ignore storage quota errors
@@ -577,11 +586,103 @@ function YuCineApp() {
     return groupDuplicateVideos(stripHidden([...homeTgVideos, ...homePublicVideos].filter(longEnough)));
   }, [homeTgVideos, homePublicVideos, stripHidden, effectiveSeriesOverrides, autoArtNonce]);
 
+  // Biblioteca vinculada: tudo do Telegram/Drive e reconhecido e entra
+  // dentro do filme/serie certo do catalogo (nome original, nome editado,
+  // capa editada, ano e tipo). O que nao casa com o catalogo vira card
+  // proprio da biblioteca, com a fonte dentro para assistir. Um card por
+  // obra em todas as fileiras, sem duplicar fonte de um lado e catalogo
+  // do outro.
+  const catalogPool = useMemo(() => [
+    ...catalogHome.releases,
+    ...catalogHome.movies,
+    ...catalogHome.series,
+    ...catalogHome.genres.flatMap((row) => row.items),
+  ], [catalogHome]);
+  const linkedCatalogHome = useMemo<CatalogHome>(() => {
+    const pools = [
+      catalogHome.releases,
+      catalogHome.movies,
+      catalogHome.series,
+      ...catalogHome.genres.map((row) => row.items),
+    ];
+    const linked = linkCatalogItems(pools.flat(), homeCombined, effectiveSeriesOverrides);
+    let at = 0;
+    const takePool = (pool: VideoItem[]) => {
+      const items = linked.slice(at, at + pool.length);
+      at += pool.length;
+      return items;
+    };
+    const releases = takePool(catalogHome.releases);
+    const movies = takePool(catalogHome.movies);
+    const series = takePool(catalogHome.series);
+    const genres = catalogHome.genres.map((row) => ({ ...row, items: takePool(row.items) }));
+    return { releases, movies, series, genres };
+  }, [catalogHome, homeCombined, effectiveSeriesOverrides]);
+  const linkedHomeItems = useMemo(
+    () => linkSourceItems(homeCombined, catalogPool, effectiveSeriesOverrides),
+    [homeCombined, catalogPool, effectiveSeriesOverrides]
+  );
+  useEffect(() => {
+    for (const item of [
+      ...linkedHomeItems,
+      ...linkedCatalogHome.releases,
+      ...linkedCatalogHome.movies,
+      ...linkedCatalogHome.series,
+      ...linkedCatalogHome.genres.flatMap((row) => row.items),
+    ]) {
+      if (item.linkedSource) catalogSourceByKeyRef.current.set(item.videoKey, item.linkedSource);
+      if (item.catalogKey && item.linkedSource) catalogSourceByKeyRef.current.set(item.catalogKey, item.linkedSource);
+    }
+  }, [linkedHomeItems, linkedCatalogHome]);
+
+  // Favoritos/listas salvos antes do vinculo (ou com a mesma obra dos
+  // dois lados) sao juntados num card so da biblioteca, com a fonte
+  // dentro. Vale para conta e aparelho, e o resultado e salvo de volta.
+  const normalizeLibraryItems = useCallback((items: VideoItem[]): VideoItem[] => {
+    if (!items.length) return items;
+    const sources = groupDuplicateVideos(sourceCardsFromLibraryItems(items));
+    const catalogs = [...catalogCardsFromLibraryItems(items), ...catalogPool];
+    const fromSources = linkSourceItems(sources, catalogs, effectiveSeriesOverrides);
+    const catalogOnly = items.filter((item) => item.source === 'catalog' && !item.linkedSource && !item.episodes?.length && !item.streamUrl);
+    const fromCatalog = linkCatalogItems(catalogOnly, sources, effectiveSeriesOverrides);
+    const candidates = [...fromSources, ...fromCatalog];
+    const out: VideoItem[] = [];
+    for (const item of items) {
+      const linked = candidates.find((candidate) => sameWork(candidate, item, effectiveSeriesOverrides));
+      if (linked && !out.some((existing) => sameWork(existing, linked, effectiveSeriesOverrides))) {
+        out.push(linked);
+      } else if (!linked && !out.some((existing) => sameWork(existing, item, effectiveSeriesOverrides))) {
+        out.push(item.source === 'catalog' ? item : wrapSourceAsCatalog(item, effectiveSeriesOverrides));
+      }
+    }
+    return out;
+  }, [catalogPool, effectiveSeriesOverrides, autoArtNonce]);
+  const librarySignature = (items: VideoItem[]) => items.map((item) => [
+    item.videoKey,
+    item.catalogKey || '',
+    item.hasSource ? '1' : '0',
+    item.title,
+    item.posterUrl,
+    (item.episodes || []).map((episode) => episode.videoKey).join(','),
+    item.linkedSource?.videoKey || '',
+  ].join('|')).join(';;');
+  useEffect(() => {
+    setFavorites((prev) => {
+      const next = normalizeLibraryItems(prev);
+      return librarySignature(next) === librarySignature(prev) ? prev : next;
+    });
+    setLists((prev) => prev.map((list) => {
+      const next = normalizeLibraryItems(list.items);
+      return librarySignature(next) === librarySignature(list.items) ? list : { ...list, items: next };
+    }));
+  }, [normalizeLibraryItems]);
+
   const completedKeys = useMemo(() => new Set(history.filter((h) => h.completed).map((h) => h.videoKey)), [history]);
 
   const forYouItems = useMemo(() => {
-    return homeCombined.filter((v) => !completedKeys.has(v.videoKey)).slice(0, 14);
-  }, [homeCombined, completedKeys]);
+    return linkedHomeItems.filter((v) => !completedKeys.has(v.videoKey)
+      && !(v.episodes || []).some((episode) => completedKeys.has(episode.videoKey))).slice(0, 14);
+  }, [linkedHomeItems, completedKeys]);
 
   const continueItems = useMemo(() => {
     const kindByChannel = new Map(tgChannels.map((c) => [c.id, c.kind || kindOfItem({ channelId: c.id })]));
@@ -615,7 +716,7 @@ function YuCineApp() {
   // senao o mesmo filme volta duplicado.
   const displayedSearchResults = searchResults;
 
-  const featuredCandidate = homeCombined.find((v) => (v.source === 'telegram' || v.source === 'drive') && v.posterUrl) || homeCombined.find((v) => v.posterUrl) || homeCombined[0] || null;
+  const featuredCandidate = linkedHomeItems.find((v) => v.hasSource && v.posterUrl) || linkedHomeItems.find((v) => v.posterUrl) || linkedHomeItems[0] || null;
   if (
     featuredCandidate &&
     (!featuredRef.current ||
@@ -624,15 +725,16 @@ function YuCineApp() {
   ) {
     featuredRef.current = featuredCandidate;
   }
-  const featuredVideo =
-    featuredRef.current &&
-    !hiddenIds.has(featuredRef.current.channelId) &&
-    sourceKindEnabled(kindOfItem(featuredRef.current), telegramSources)
-      ? featuredRef.current
-      : featuredCandidate;
-  const catalogItems = useMemo(() => homeCombined, [homeCombined]);
+  const featuredVideo = featuredCandidate || featuredRef.current;
+  const catalogItems = linkedHomeItems;
   const homeCombinedRef = useRef<VideoItem[]>([]);
   homeCombinedRef.current = homeCombined;
+  const linkedHomeItemsRef = useRef<VideoItem[]>([]);
+  linkedHomeItemsRef.current = linkedHomeItems;
+  const effectiveSeriesOverridesRef = useRef<SeriesOverride[]>([]);
+  effectiveSeriesOverridesRef.current = effectiveSeriesOverrides;
+  const catalogPoolRef = useRef<VideoItem[]>([]);
+  catalogPoolRef.current = catalogPool;
 
   // Pre-carrega o comeco dos primeiros cards visiveis (destaque,
   // continuar assistindo e primeiras sugestoes) sem travar a tela.
@@ -678,13 +780,13 @@ function YuCineApp() {
   // canais nao ocultos (homeCombined ja vem sem canal oculto).
   const [suggestionSeed] = useState(() => Math.random());
   const searchSuggestions = useMemo(() => {
-    if (catalogHome.movies.length || catalogHome.series.length) {
+    if (linkedCatalogHome.movies.length || linkedCatalogHome.series.length) {
       return {
-        movies: catalogHome.movies.slice(0, 14),
-        series: catalogHome.series.slice(0, 14),
+        movies: linkedCatalogHome.movies.slice(0, 14),
+        series: linkedCatalogHome.series.slice(0, 14),
       };
     }
-    const shuffled = [...homeCombined].sort((a, b) => {
+    const shuffled = [...linkedHomeItems].sort((a, b) => {
       const ha = Math.sin(suggestionSeed * 10000 + a.videoKey.length * 131 + a.videoKey.charCodeAt(0));
       const hb = Math.sin(suggestionSeed * 10000 + b.videoKey.length * 131 + b.videoKey.charCodeAt(0));
       return ha - hb;
@@ -696,7 +798,7 @@ function YuCineApp() {
     if (movies.length === 0 && series.length > 4) { movies = series.slice(0, Math.ceil(series.length / 2)); series = series.slice(movies.length); }
     if (series.length === 0 && movies.length > 4) { series = movies.slice(0, Math.ceil(movies.length / 2)); movies = movies.slice(series.length); }
     return { movies, series };
-  }, [homeCombined, suggestionSeed, catalogHome]);
+  }, [linkedHomeItems, suggestionSeed, linkedCatalogHome]);
 
   // Search across Telegram channels & public domain sources, deduplicating duplicates
   const runSearch = useCallback(
@@ -748,54 +850,32 @@ function YuCineApp() {
           .filter((v) => (v.source !== 'telegram' && v.source !== 'drive') || sourceKindEnabled(kindOfItem(v), telegramSourcesRef.current))
           .map((v) => v.alternatives ? { ...v, alternatives: v.alternatives.filter((a) => !hiddenIdsRef.current.has(a.channelId) && sourceKindEnabled(kindOfItem(a), telegramSourcesRef.current)) } : v));
         if (sourceId !== 'all') {
-          // Filtro de um canal/fonte: mostra os videos daquela fonte.
-          setSearchResults(sourceResults);
+          // Filtro de um canal/fonte: cada video daquele canal ja vem
+          // vinculado ao filme/serie da biblioteca, com a fonte dentro.
+          const linked = linkSourceItems(sourceResults, catalogPoolRef.current, effectiveSeriesOverridesRef.current);
+          for (const item of linked) {
+            if (item.linkedSource) catalogSourceByKeyRef.current.set(item.videoKey, item.linkedSource);
+          }
+          setSearchResults(linked);
           return;
         }
         // Busca geral: resultado e do catalogo do mundo. A fonte da
         // pessoa nao vira outro card: ela entra no mesmo filme/serie
         // do catalogo e so serve para assistir dentro dele. Titulo que
         // so existe na fonte tambem vira um card so, com a fonte dentro.
+        // O vinculo reconhece nome original, nome editado, capa editada,
+        // ano e tipo, e junta varias fontes da mesma obra num card so.
         const catalogResults = merged.filter((v) => v.source === 'catalog');
-        const usedSources = new Set<string>();
-        const findSource = (catalogItem: VideoItem): VideoItem | undefined => {
-          const titleYear = normalizeMediaKey(catalogItem.title, catalogItem.year);
-          const titleOnly = normalizeMediaKey(catalogItem.title, '');
-          return sourceResults.find((v) => !usedSources.has(v.videoKey) && (
-            normalizeMediaKey(v.title, v.year) === titleYear
-            || normalizeMediaKey(v.seriesTitle || v.title, '') === titleOnly
-            || normalizeMediaKey(v.title, '') === titleOnly
-          ));
-        };
-        const results: VideoItem[] = [];
-        for (const catalogItem of catalogResults) {
-          const source = findSource(catalogItem);
-          if (source) {
-            usedSources.add(source.videoKey);
-            catalogSourceByKeyRef.current.set(catalogItem.videoKey, source);
-            results.push({ ...catalogItem, hasSource: true });
-          } else {
-            results.push(catalogItem);
+        const linkedCatalog = linkCatalogItems(catalogResults, sourceResults, effectiveSeriesOverridesRef.current);
+        const catalogKeys = new Set(linkedCatalog.map((item) => item.catalogKey || canonicalCatalogKey(item)));
+        const sourceOnly = linkSourceItems(sourceResults, catalogResults, effectiveSeriesOverridesRef.current)
+          .filter((item) => !catalogKeys.has(item.catalogKey || canonicalCatalogKey(item)));
+        const results = [...linkedCatalog, ...sourceOnly];
+        for (const item of results) {
+          if (item.linkedSource) {
+            catalogSourceByKeyRef.current.set(item.videoKey, item.linkedSource);
+            if (item.catalogKey) catalogSourceByKeyRef.current.set(item.catalogKey, item.linkedSource);
           }
-        }
-        for (const source of sourceResults) {
-          if (usedSources.has(source.videoKey)) continue;
-          const isSeries = Boolean(source.episodes?.length || source.episodeNumber || source.seriesKey);
-          const wrapped: VideoItem = {
-            ...source,
-            videoKey: `catalog_${isSeries ? 'series' : 'movie'}_fonte_${normalizeMediaKey(source.seriesTitle || source.title, source.year)}`,
-            source: 'catalog',
-            catalogKind: isSeries ? 'series' : 'movie',
-            catalogOnly: true,
-            hasSource: true,
-            title: source.seriesTitle || source.title,
-            streamUrl: '',
-            episodes: undefined,
-            episodeNumber: undefined,
-            seasonNumber: undefined,
-          };
-          catalogSourceByKeyRef.current.set(wrapped.videoKey, source);
-          results.push(wrapped);
         }
         setSearchResults(results);
       } finally {
@@ -912,26 +992,64 @@ function YuCineApp() {
       // Item do catálogo: abre a tela dele (trailer, avaliar, episódios).
       // Assistir só se a fonte da pessoa tiver o título; procura na hora.
       if (rawVideo.source === 'catalog' || rawVideo.catalogOnly) {
-        setOpenCatalog(rawVideo);
-        setCatalogSource(null);
-        const titleKey = normalizeMediaKey(rawVideo.title, rawVideo.year);
-        const titleOnlyKey = normalizeMediaKey(rawVideo.title, '');
-        const matchesTitle = (v: VideoItem) =>
-          normalizeMediaKey(v.title, v.year) === titleKey
-          || normalizeMediaKey(v.title, '') === titleOnlyKey
-          || (v.seriesTitle ? normalizeMediaKey(v.seriesTitle, '') === titleOnlyKey : false);
-        const local = catalogSourceByKeyRef.current.get(rawVideo.videoKey)
-          || homeCombinedRef.current.find(matchesTitle) || null;
-        if (local) { setCatalogSource(local); return; }
+        // Vinculo na abertura: fonte ja dentro do card, fonte carregada
+        // na Home ou fonte guardada de busca/favorito. Nome editado e
+        // capa editada contam como identidade da obra.
+        const overrides = effectiveSeriesOverridesRef.current;
+        const linked = rawVideo.linkedSource
+          ? linkCatalogCard(rawVideo, [rawVideo.linkedSource], overrides)
+          : linkCatalogItems([rawVideo], homeCombinedRef.current, overrides)[0];
+        setOpenCatalog(linked);
+        const local = linked.linkedSource
+          || catalogSourceByKeyRef.current.get(rawVideo.videoKey)
+          || (rawVideo.catalogKey ? catalogSourceByKeyRef.current.get(rawVideo.catalogKey) : undefined)
+          || findSourceForCatalog(linked, homeCombinedRef.current, overrides);
+        setCatalogSource(local || null);
+        if (local) {
+          setOpenCatalog(linkCatalogCard(linked, [local], overrides));
+          return;
+        }
         if (telegramStatus.connected && user && !user.isAnonymous) {
           setCatalogSearchingSource(true);
           try {
+            // Procura pelo nome da biblioteca, nome original e nome
+            // editado. Canal sem nome na legenda nao volta por nome:
+            // a edicao guardada aponta o canal, entao ele e lido e
+            // agrupado, e o nome editado faz o vinculo.
+            const terms = catalogSearchTerms(linked, overrides);
+            const overrideChannels = overrideChannelsForCatalog(linked, overrides)
+              .filter((entry) => !hiddenIdsRef.current.has(entry.channelId));
+            const [searched, channelItems] = await Promise.all([
+              Promise.all(terms.map((term) =>
+                searchTelegramApi(term, undefined, telegramSourcesRef.current).catch(() => [] as VideoItem[]))),
+              Promise.all(overrideChannels.map(async (entry) => {
+                const [byName, page] = await Promise.all([
+                  entry.title
+                    ? searchTelegramApi(entry.title, entry.channelId, telegramSourcesRef.current).catch(() => [] as VideoItem[])
+                    : Promise.resolve([] as VideoItem[]),
+                  fetchTelegramChannelVideos(entry.channelId, 0, 200, true)
+                    .then((res) => res.items)
+                    .catch(() => [] as VideoItem[]),
+                ]);
+                return [...byName, ...page];
+              })),
+            ]);
             const found = groupDuplicateVideos(
-              (await searchTelegramApi(rawVideo.title, undefined, telegramSourcesRef.current))
+              [...searched.flat(), ...channelItems.flat()]
                 .filter(longEnough)
                 .filter((v) => !hiddenIdsRef.current.has(v.channelId))
+                .filter((v) => (v.source !== 'telegram' && v.source !== 'drive')
+                  || sourceKindEnabled(kindOfItem(v), telegramSourcesRef.current))
             );
-            setCatalogSource(found.find(matchesTitle) || null);
+            const source = findSourceForCatalog(linked, found, overrides);
+            setCatalogSource(source);
+            if (source) {
+              catalogSourceByKeyRef.current.set(linked.videoKey, source);
+              if (linked.catalogKey) catalogSourceByKeyRef.current.set(linked.catalogKey, source);
+              setOpenCatalog((prev) => prev && prev.videoKey === linked.videoKey
+                ? linkCatalogCard(prev, [source], overrides)
+                : prev);
+            }
           } catch { setCatalogSource(null); }
           finally { setCatalogSearchingSource(false); }
         }
@@ -1002,7 +1120,7 @@ function YuCineApp() {
       setPlayerStartAt(resumeAt);
       if (expand) setPlayerExpanded(true);
     },
-    [history, user, completeSeriesFromSeasonOne]
+    [history, user, completeSeriesFromSeasonOne, telegramStatus.connected]
   );
 
   // Switch between alternative channels for the same movie while preserving current playback time
@@ -1034,9 +1152,13 @@ function YuCineApp() {
   // Serie favoritada/listada como um item so (capa/nome da serie,
   // episodios dentro); na nuvem guarda o primeiro episodio como entrada.
   const asSeriesItem = (video: VideoItem): VideoItem => {
-    if (!video.episodes?.length) return video;
+    // Card da biblioteca ja guarda identidade do catalogo e fonte dentro.
+    if (video.source === 'catalog' || video.catalogOnly) return video;
+    if (!video.episodes?.length) {
+      return linkSourceItems([video], catalogPool, effectiveSeriesOverrides)[0] || wrapSourceAsCatalog(video, effectiveSeriesOverrides);
+    }
     const first = video.episodes[0];
-    return {
+    const sourceCard: VideoItem = {
       ...first,
       videoKey: `serie_${(video.seriesKey || canonicalSeriesKey(video)).replace(/[^a-zA-Z0-9_-]/g, '_')}`,
       title: video.title,
@@ -1045,11 +1167,14 @@ function YuCineApp() {
       seriesKey: video.seriesKey || canonicalSeriesKey(video),
       posterUrl: video.posterUrl || first.posterUrl,
       posterIsCustom: video.posterIsCustom,
+      titleIsCustom: video.titleIsCustom,
       duration: 0,
       episodeNumber: undefined,
       seasonNumber: undefined,
       episodes: video.episodes,
     };
+    return linkSourceItems([sourceCard], catalogPool, effectiveSeriesOverrides)[0]
+      || wrapSourceAsCatalog(sourceCard, effectiveSeriesOverrides);
   };
 
   const savedItemSeriesKey = (item: VideoItem): string => {
@@ -1060,6 +1185,7 @@ function YuCineApp() {
     return '';
   };
   const sameSavedItem = (a: VideoItem, b: VideoItem): boolean => {
+    if (sameWork(a, b, effectiveSeriesOverrides)) return true;
     if (a.videoKey && a.videoKey === b.videoKey) return true;
     const aKeys = new Set([a.videoKey, ...(a.episodes || []).map((e) => e.videoKey)]);
     if (aKeys.has(b.videoKey) || (b.episodes || []).some((e) => aKeys.has(e.videoKey))) return true;
@@ -1075,12 +1201,13 @@ function YuCineApp() {
     return false;
   };
 
-  // Favoritos/listas sempre como serie reconhecida: reagrupa episodios,
-  // completa com o catalogo ja carregado (favorito antigo da nuvem) e usa
-  // nome/capa editados (pessoais ou globais do canal).
+  // Favoritos/listas sempre como obra da biblioteca: fonte reconhecida e
+  // vinculada ao filme/serie do catalogo, episodios completados com o que
+  // ja carregou, nome/capa editados mandando. Favorito antigo so com o
+  // primeiro episodio vira serie completa sem perder a identidade.
   const normalizeSavedItems = useCallback((items: VideoItem[]): VideoItem[] => {
     if (!items.length) return items;
-    const catalogPool = [
+    const sourcePool = [
       ...homeCombined,
       ...novelinhaGroups.map((group) => ({
         ...(group.episodes[0] || ({} as VideoItem)),
@@ -1097,26 +1224,17 @@ function YuCineApp() {
         seasonNumber: undefined,
         episodes: group.episodes,
       } satisfies VideoItem)),
-    ].filter((item) => item.episodes?.length);
-    return groupDuplicateVideos(items, true).map((grouped) => {
-      const catalog = catalogPool.find((card) => sameSavedItem(card, grouped)
-        || (grouped.channelId && card.channelId === grouped.channelId
-          && seriesBaseKey(card.title) === seriesBaseKey(grouped.title)));
-      const enriched = catalog && (catalog.episodes?.length || 0) > (grouped.episodes?.length || 0)
-        ? {
-            ...catalog,
-            // Catalogo ja vem sem videos curtos; os salvos curtos continuam
-            // guardados na conta, so ficam ocultos na tela.
-            episodes: [
-              ...(catalog.episodes || []),
-              ...(grouped.episodes || []).filter((ep) => !(catalog.episodes || []).some((c) => c.videoKey === ep.videoKey)),
-            ].sort((a, b) => (a.seasonNumber || 1) - (b.seasonNumber || 1) || (a.episodeNumber || 0) - (b.episodeNumber || 0)),
-            ...(grouped.posterIsCustom ? { posterUrl: grouped.posterUrl, posterIsCustom: true } : {}),
-          }
-        : grouped;
-      return asSeriesItem(enriched);
+    ].filter((item) => item.videoKey);
+    return normalizeLibraryItems(items).map((item) => {
+      const loadedSource = findSourceForCatalog(item, sourcePool, effectiveSeriesOverrides);
+      if (!loadedSource) return item;
+      const merged = mergeSourceCards([
+        ...(item.linkedSource ? [item.linkedSource] : []),
+        loadedSource,
+      ]);
+      return merged ? linkCatalogCard(item, [merged], effectiveSeriesOverrides) : item;
     });
-  }, [homeCombined, novelinhaGroups, effectiveSeriesOverrides, autoArtNonce]);
+  }, [homeCombined, novelinhaGroups, effectiveSeriesOverrides, normalizeLibraryItems]);
 
   const savedFavorites = useMemo(
     () => normalizeSavedItems(favorites),
@@ -1341,40 +1459,114 @@ function YuCineApp() {
     void handleUpdatePrefs({ hiddenChannels: next });
   };
 
-  const handleSaveSeriesOverride = async (series: VideoItem, override: { title?: string; posterUrl?: string }) => {
-    const id = series.seriesKey || canonicalSeriesKey(series);
-    if (!id) return;
-    const entry: SeriesOverride = {
-      id,
-      channelId: series.channelId || series.episodes?.[0]?.channelId,
-      ...(override.title?.trim() ? { title: override.title.trim().slice(0, 90) } : {}),
-      ...(override.posterUrl ? { posterUrl: override.posterUrl } : {}),
-      updatedAt: Date.now(),
+  // Editar nome/capa grava dos dois lados: na obra da biblioteca e na
+  // fonte vinculada. Assim renomear o Telegram para o nome da serie
+  // vincula na biblioteca, e renomear na biblioteca nao solta a fonte.
+  const overrideEntriesForEdit = (
+    item: VideoItem,
+    title: string | undefined,
+    posterUrl: string | undefined,
+    kind?: MediaKind
+  ): SeriesOverride[] => {
+    const cleanTitle = title?.trim().slice(0, 90);
+    const manual = kind === 'movie' || !cleanTitle ? null : parseManualEpisodeTitle(cleanTitle);
+    const entries: SeriesOverride[] = [];
+    const addEntry = (id: string, channelId?: string) => {
+      if (!id) return;
+      entries.push({
+        id,
+        channelId,
+        ...(cleanTitle ? { title: cleanTitle } : {}),
+        ...(posterUrl ? { posterUrl } : {}),
+        ...(kind ? { kind } : {}),
+        updatedAt: Date.now(),
+      });
     };
-    const next = [...(prefs.seriesOverrides || []).filter((o) => overrideIdentity(o) !== overrideIdentity(entry)), entry].slice(-300);
-    setGlobalSeriesOverrides((prev) => mergeSeriesOverrideLists(prev, [entry]));
-    setSeriesOverrides(mergeSeriesOverrideLists(next, globalSeriesOverrides, [entry]));
+    const source = item.linkedSource || (item.source !== 'catalog' ? item : null);
+    if (source) {
+      if (source.episodes?.length || source.seriesKey || manual) {
+        addEntry(
+          source.seriesKey || canonicalSeriesKey(source),
+          source.channelId || source.episodes?.[0]?.channelId
+        );
+      } else {
+        addEntry(episodeOverrideId(source.videoKey), source.channelId);
+      }
+    }
+    if (item.source === 'catalog' && !item.videoKey.includes('_fonte_')) {
+      addEntry(episodeOverrideId(item.videoKey), 'catalogo');
+    }
+    const catalogKey = item.catalogKey || (item.source === 'catalog' ? canonicalCatalogKey(item) : '');
+    if (catalogKey) addEntry(episodeOverrideId(catalogKey), 'catalogo');
+    return entries.filter((entry, index) =>
+      entries.findIndex((other) => overrideIdentity(other) === overrideIdentity(entry)) === index);
+  };
+
+  const saveOverrideEntries = async (entries: SeriesOverride[]) => {
+    if (!entries.length) return;
+    const identities = new Set(entries.map(overrideIdentity));
+    const next = [
+      ...(prefs.seriesOverrides || []).filter((o) => !identities.has(overrideIdentity(o))),
+      ...entries,
+    ].slice(-300);
+    setGlobalSeriesOverrides((prev) => mergeSeriesOverrideLists(prev, entries));
+    setSeriesOverrides(mergeSeriesOverrideLists(next, globalSeriesOverrides, entries));
     await handleUpdatePrefs({ seriesOverrides: next });
-    if (user && !user.isAnonymous) await saveGlobalSeriesOverride(user, entry).catch(() => undefined);
+    if (user && !user.isAnonymous) {
+      await Promise.all(entries.map((entry) => saveGlobalSeriesOverride(user, entry).catch(() => undefined)));
+    }
+  };
+
+  const relinkSearchResults = (prev: VideoItem[], entries: SeriesOverride[]): VideoItem[] => {
+    if (!prev.length) return prev;
+    const overrides = mergeSeriesOverrideLists(effectiveSeriesOverrides, entries);
+    const sources = groupDuplicateVideos(sourceCardsFromLibraryItems(prev));
+    const catalogs = catalogCardsFromLibraryItems(prev);
+    if (!catalogs.length) return linkSourceItems(sources, catalogPool, overrides);
+    const linkedCatalog = linkCatalogItems(catalogs, sources, overrides);
+    const catalogKeys = new Set(linkedCatalog.map((item) => item.catalogKey || canonicalCatalogKey(item)));
+    const sourceOnly = linkSourceItems(sources, catalogs, overrides)
+      .filter((item) => !catalogKeys.has(item.catalogKey || canonicalCatalogKey(item)));
+    return [...linkedCatalog, ...sourceOnly];
+  };
+
+  const handleSaveSeriesOverride = async (series: VideoItem, override: { title?: string; posterUrl?: string }) => {
+    const entries = overrideEntriesForEdit(series, override.title, override.posterUrl, 'series');
+    if (!entries.length) return;
+    await saveOverrideEntries(entries);
+    const entry = entries[0];
     const displayTitle = entry.title ? seriesBaseTitle(entry.title) : '';
-    if (featuredRef.current && (featuredRef.current.seriesKey === id || canonicalSeriesKey(featuredRef.current) === id)) {
+    if (featuredRef.current && sameWork(featuredRef.current, series, effectiveSeriesOverrides)) {
       featuredRef.current = { ...featuredRef.current, title: displayTitle || featuredRef.current.title, seriesTitle: displayTitle || featuredRef.current.seriesTitle, posterUrl: entry.posterUrl || featuredRef.current.posterUrl, posterIsCustom: Boolean(entry.posterUrl) };
     }
-    setOpenSeries((prev) => prev ? {
+    const applySeriesEdit = (prev: VideoItem): VideoItem => ({
       ...prev,
       title: displayTitle || prev.title,
+      titleIsCustom: Boolean(displayTitle) || prev.titleIsCustom,
       seriesTitle: displayTitle || prev.seriesTitle,
       posterUrl: entry.posterUrl || prev.posterUrl,
-      posterIsCustom: Boolean(entry.posterUrl),
+      posterIsCustom: Boolean(entry.posterUrl) || prev.posterIsCustom,
       episodes: prev.episodes?.map((e) => ({ ...e, seriesTitle: displayTitle || e.seriesTitle, ...(entry.posterUrl ? { posterUrl: entry.posterUrl, posterIsCustom: true } : {}) })),
-    } : prev);
+      linkedSource: prev.linkedSource ? {
+        ...prev.linkedSource,
+        title: displayTitle || prev.linkedSource.title,
+        titleIsCustom: Boolean(displayTitle) || prev.linkedSource.titleIsCustom,
+        seriesTitle: displayTitle || prev.linkedSource.seriesTitle,
+        posterUrl: entry.posterUrl || prev.linkedSource.posterUrl,
+        posterIsCustom: Boolean(entry.posterUrl) || prev.linkedSource.posterIsCustom,
+        episodes: prev.linkedSource.episodes?.map((e) => ({ ...e, seriesTitle: displayTitle || e.seriesTitle, ...(entry.posterUrl ? { posterUrl: entry.posterUrl, posterIsCustom: true } : {}) })),
+      } : prev.linkedSource,
+    });
+    setOpenSeries((prev) => prev && sameWork(prev, series, effectiveSeriesOverrides) ? applySeriesEdit(prev) : prev);
+    setOpenCatalog((prev) => prev && sameWork(prev, series, effectiveSeriesOverrides) ? applySeriesEdit(prev) : prev);
+    if (catalogSource && sameWork(catalogSource, series, effectiveSeriesOverrides)) {
+      setCatalogSource(applySeriesEdit(catalogSource));
+    }
     // Favoritos da serie (inclusive temporada que fundiu pelo nome)
     // acompanham nome/capa novos.
     await refreshSavedCollections();
-    // Resultados ja na tela reagrupam com nome/capa novos.
-    setSearchResults((prev) => prev.length
-      ? groupDuplicateVideos(prev.flatMap((v) => v.episodes?.length ? v.episodes : [v]))
-      : prev);
+    // Resultados ja na tela revinculam com nome/capa novos.
+    setSearchResults((prev) => relinkSearchResults(prev, entries));
   };
 
   // Filme/episodio solto editado: nome simples muda o filme; nome no
@@ -1385,27 +1577,29 @@ function YuCineApp() {
       await handleSaveSeriesOverride(item, { title, posterUrl });
       return;
     }
-    const id = episodeOverrideId(item.videoKey);
-    const entry: SeriesOverride = {
-      id,
-      channelId: item.channelId,
-      title: title.trim().slice(0, 90),
-      ...(posterUrl ? { posterUrl } : {}),
-      ...(kind ? { kind } : {}),
-      updatedAt: Date.now(),
-    };
-    const next = [...(prefs.seriesOverrides || []).filter((o) => overrideIdentity(o) !== overrideIdentity(entry)), entry].slice(-300);
-    setGlobalSeriesOverrides((prev) => mergeSeriesOverrideLists(prev, [entry]));
-    setSeriesOverrides(mergeSeriesOverrideLists(next, globalSeriesOverrides, [entry]));
-    await handleUpdatePrefs({ seriesOverrides: next });
-    if (user && !user.isAnonymous) await saveGlobalSeriesOverride(user, entry).catch(() => undefined);
-    const manual = kind === 'movie' ? null : parseManualEpisodeTitle(entry.title || '');
-    const displayTitle = manual?.seriesTitle || entry.title || item.title;
+    const entries = overrideEntriesForEdit(item, title, posterUrl, kind);
+    await saveOverrideEntries(entries);
+    const manual = kind === 'movie' ? null : parseManualEpisodeTitle(title.trim());
+    const displayTitle = manual?.seriesTitle || title.trim() || item.title;
     // Catálogo editado: nome, capa e filme/série mudam na hora e ficam
-    // salvos para todos (edição global do canal "catalogo").
+    // salvos para todos (edição global do canal "catalogo"), junto da
+    // fonte vinculada para nao soltar o Telegram da obra.
     if (item.source === 'catalog') {
       const applyEdit = (v: VideoItem): VideoItem => v.videoKey === item.videoKey
-        ? { ...v, title: displayTitle, titleIsCustom: true, ...(posterUrl ? { posterUrl, posterIsCustom: true } : {}), ...(kind ? { catalogKind: kind, kindOverride: kind } : {}) }
+        ? {
+            ...v,
+            title: displayTitle,
+            titleIsCustom: true,
+            ...(posterUrl ? { posterUrl, posterIsCustom: true } : {}),
+            ...(kind ? { catalogKind: kind, kindOverride: kind } : {}),
+            linkedSource: v.linkedSource ? {
+              ...v.linkedSource,
+              title: displayTitle,
+              titleIsCustom: true,
+              ...(posterUrl ? { posterUrl, posterIsCustom: true } : {}),
+              ...(kind ? { kindOverride: kind } : {}),
+            } : v.linkedSource,
+          }
         : v;
       setOpenCatalog((prev) => (prev ? applyEdit(prev) : prev));
       setCatalogHome((prev) => ({
@@ -1414,7 +1608,6 @@ function YuCineApp() {
         series: prev.series.map(applyEdit),
         genres: prev.genres.map((row) => ({ ...row, items: row.items.map(applyEdit) })),
       }));
-      setSearchResults((prev) => prev.map(applyEdit));
     }
     setActiveVideo((prev) => prev && prev.videoKey === item.videoKey ? {
       ...prev,
@@ -1428,10 +1621,7 @@ function YuCineApp() {
       ...(posterUrl ? { posterUrl, posterIsCustom: true } : {}),
     } : prev);
     await refreshSavedCollections();
-    setSearchResults((prev) => prev.length
-      ? [...groupDuplicateVideos(prev.filter((v) => v.source !== 'catalog').flatMap((v) => v.episodes?.length ? v.episodes : [v])),
-         ...prev.filter((v) => v.source === 'catalog')]
-      : prev);
+    setSearchResults((prev) => relinkSearchResults(prev, entries));
     // Editou episodio dentro da serie aberta: fecha para mostrar ja fundido.
     setOpenSeries(null);
   };
@@ -1563,13 +1753,13 @@ function YuCineApp() {
           favorites={visibleSavedFavorites}
           ratings={ratings}
           channels={visibleChannels}
-          recentItems={homeCombined.slice(0, 14)}
+          recentItems={linkedHomeItems.slice(0, 14)}
           forYouItems={forYouItems}
           catalogItems={catalogItems}
-          catalogReleases={catalogHome.releases}
-          catalogMovies={catalogHome.movies}
-          catalogSeries={catalogHome.series}
-          catalogGenres={catalogHome.genres}
+          catalogReleases={linkedCatalogHome.releases}
+          catalogMovies={linkedCatalogHome.movies}
+          catalogSeries={linkedCatalogHome.series}
+          catalogGenres={linkedCatalogHome.genres}
           loading={catalogLoading || telegramLoading}
           onPlay={(v, q, s) => void handlePlayVideo(v, q, s)}
           onToggleFavorite={(v) => void handleToggleFavorite(v)}
@@ -1626,6 +1816,7 @@ function YuCineApp() {
           onPlay={(v, q) => void handlePlayVideo(v, q)}
           onOpenTelegramSettings={() => setSettingsOpen('telegram')}
           seriesOverrides={effectiveSeriesOverrides}
+          catalogItems={catalogPool}
           onEditEpisode={setEditingItem}
         />
         </div>
