@@ -36,7 +36,8 @@ import {
 import { isDriveId, proxyDrivePoster, streamDriveVideo, transcodeDriveVideo } from './server/drive.js';
 import { markPlaybackActive } from './server/playbackPriority.js';
 import { handlePdfImport, handleWebSourceFind, handleWebSourceIndex, handleWebSourceScan, streamDailymotionTrailer, streamTrailerSegment, streamWebSource, transcodeWebSource } from './server/webSource.js';
-import { fetchYouTubeHomeMovies, findNativeYouTubeItems } from './server/youtubeSource.js';
+import { browseYouTubeWorks, fetchYouTubeHomeMovies, findNativeYouTubeItems } from './server/youtubeSource.js';
+import { browseOfficialSource, type OfficialSourceId } from './server/officialSources.js';
 
 // Erro de fundo (varredura/materialização/Telegram) nunca derruba o
 // servidor inteiro: registra e continua atendendo. Sem isto, uma
@@ -343,6 +344,37 @@ async function bootstrap() {
   app.get('/api/youtube/home', requireFirebaseAuth, async (_req: AuthedRequest, res) => {
     const items = await fetchYouTubeHomeMovies().catch(() => []);
     res.json({ ok: true, items });
+  });
+
+  // Browse infinito do YouTube: sem query, filmes/séries completos
+  // variados; com query, busca interna pelo título. Cursor opaco e
+  // limitado; query limitada. Só embed oficial, sem login/link.
+  app.post('/api/youtube/browse', requireFirebaseAuth, async (req: AuthedRequest, res) => {
+    const body = (req.body || {}) as { query?: unknown; cursor?: unknown };
+    const query = typeof body.query === 'string' ? body.query.slice(0, 160) : '';
+    const cursor = typeof body.cursor === 'string' && body.cursor.length <= 8192
+      ? body.cursor
+      : '';
+    const result = await browseYouTubeWorks(query, cursor)
+      .catch(() => ({ items: [], nextCursor: '' }));
+    res.json({ ok: true, items: result.items, nextCursor: result.nextCursor });
+  });
+
+  // Fontes oficiais gratuitas: YouTube no centro, Dailymotion e
+  // PeerTube (SepiaSearch) ao lado. Sem Archive/Wikimedia/NASA/
+  // Pexels/Pixabay e sem Vimeo (busca exige token). Só embed oficial.
+  app.post('/api/sources/browse', requireFirebaseAuth, async (req: AuthedRequest, res) => {
+    const body = (req.body || {}) as { source?: unknown; query?: unknown; cursor?: unknown };
+    const source: OfficialSourceId = body.source === 'dailymotion' || body.source === 'peertube'
+      ? body.source
+      : 'youtube';
+    const query = typeof body.query === 'string' ? body.query.slice(0, 160) : '';
+    const cursor = typeof body.cursor === 'string' && body.cursor.length <= 8192
+      ? body.cursor
+      : '';
+    const result = await browseOfficialSource(source, query, cursor)
+      .catch(() => ({ items: [], nextCursor: '' }));
+    res.json({ ok: true, items: result.items, nextCursor: result.nextCursor });
   });
 
   app.get('/api/trailer/dailymotion/:id', async (req, res) => {
