@@ -34,6 +34,7 @@ import {
 import firebaseConfig from '../../firebase-applet-config.json';
 import type {
   ThemeMode,
+  HiddenChannel,
   UserPreferences,
   UserRatingRecord,
   UserWatchList,
@@ -179,6 +180,7 @@ export async function logoutUser(): Promise<void> {
 }
 
 export const DEFAULT_PREFERENCES: UserPreferences = {
+  hiddenChannels: [],
   theme: 'oled-pro',
   accentColor: 'purple',
   autoNextEpisode: true,
@@ -195,7 +197,10 @@ export async function loadOrCreateProfile(user: User): Promise<UserPreferences> 
     if (snap.exists()) {
       const d = snap.data();
       return {
-        theme: (d.theme === 'light' ? 'light' : 'oled-pro') as ThemeMode,
+        hiddenChannels: Array.isArray(d.hiddenChannels)
+          ? d.hiddenChannels.filter((c: any) => c && typeof c.id === 'string' && c.id).slice(0, 200).map((c: any) => ({ id: String(c.id).slice(0, 64), title: String(c.title || 'Canal').slice(0, 120), photoUrl: typeof c.photoUrl === 'string' ? c.photoUrl.slice(0, 500) : undefined, source: c.source || 'telegram' } as HiddenChannel))
+          : [],
+        theme: ((() => { try { const s = localStorage.getItem('yucine-theme'); if (s === 'light' || s === 'oled-pro') return s; } catch {} return d.theme === 'light' ? 'light' : 'oled-pro'; })()) as ThemeMode,
         accentColor: (['purple', 'pink', 'blue', 'orange', 'green', 'red'].includes(d.accentColor)
           ? d.accentColor
           : (() => { try { const s = localStorage.getItem('yucine-accent'); return ['purple','pink','blue','orange','green','red'].includes(s || '') ? s : 'purple'; } catch { return 'purple'; } })()) as UserPreferences['accentColor'],
@@ -212,6 +217,7 @@ export async function loadOrCreateProfile(user: User): Promise<UserPreferences> 
       ownerId: user.uid,
       displayName,
       photoUrl,
+      hiddenChannels: [],
       theme: DEFAULT_PREFERENCES.theme,
       accentColor: DEFAULT_PREFERENCES.accentColor,
       autoNextEpisode: DEFAULT_PREFERENCES.autoNextEpisode,
@@ -227,11 +233,23 @@ export async function loadOrCreateProfile(user: User): Promise<UserPreferences> 
   }
 }
 
+export async function loadUserProfileInfo(uid: string): Promise<{ displayName: string; photoUrl: string }> {
+  try {
+    const snap = await getDoc(doc(db, 'users', uid));
+    if (!snap.exists()) return { displayName: '', photoUrl: '' };
+    const d = snap.data();
+    return { displayName: String(d.displayName || '').slice(0, 80), photoUrl: String(d.photoUrl || '').slice(0, 500) };
+  } catch { return { displayName: '', photoUrl: '' }; }
+}
+
 export async function saveUserPreferences(uid: string, patch: Partial<UserPreferences>): Promise<void> {
   const path = `users/${uid}`;
   try {
     const ref = doc(db, 'users', uid);
     const updatePayload: Record<string, unknown> = { updatedAt: serverTimestamp() };
+    if (Array.isArray(patch.hiddenChannels)) {
+      updatePayload.hiddenChannels = patch.hiddenChannels.slice(0, 200).map((c) => ({ id: String(c.id).slice(0, 64), title: String(c.title || 'Canal').slice(0, 120), ...(c.photoUrl ? { photoUrl: c.photoUrl.slice(0, 500) } : {}), source: c.source || 'telegram' }));
+    }
     if (patch.theme && ['oled-pro', 'light'].includes(patch.theme)) {
       updatePayload.theme = patch.theme;
     }
