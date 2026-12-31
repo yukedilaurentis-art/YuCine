@@ -957,6 +957,48 @@ function findAdjacentPhotoMap(messages: Api.Message[]): Map<number, number> {
   return photoMap;
 }
 
+// Entidade em cache pode ficar velha (access hash muda, cliente reconecta):
+// a leitura falhava e o canal inteiro voltava vazio, mesmo tendo videos.
+// Esquece a entidade, recarrega os dialogos e tenta de novo antes de desistir.
+function forgetChannelEntity(client: TelegramClient, channelId: string) {
+  entityCache.get(client)?.delete(channelId);
+}
+
+async function fetchChannelMessages(
+  entry: ActiveClientEntry,
+  channelId: string,
+  offsetId: number,
+  limit: number,
+  search?: string
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+): Promise<{ entity: any; messages: Api.Message[] }> {
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const entity: any = await resolveChannelEntity(entry.client, channelId);
+      const messages = await entry.client.getMessages(entity, {
+        limit,
+        offsetId: offsetId || undefined,
+        ...(search !== undefined ? { search: search || undefined } : {}),
+      });
+      return {
+        entity,
+        messages: messages.filter((m): m is Api.Message => m instanceof Api.Message),
+      };
+    } catch (err) {
+      lastError = err;
+      forgetChannelEntity(entry.client, channelId);
+      if (attempt === 0) await warmUpDialogsOnce(entry.client).catch(() => undefined);
+      if (attempt === 1 && !entry.client.connected) {
+        await entry.client.connect().catch(() => undefined);
+      }
+      if (attempt < 2) await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('CHANNEL_FETCH_FAILED');
+}
+
 export async function getChannelVideos(
   uid: string,
   channelId: string,
@@ -964,52 +1006,80 @@ export async function getChannelVideos(
   offsetId = 0,
   limit = 24,
   fast = false
-): Promise<{ items: VideoItem[]; nextOffsetId: number; channel?: ChannelItem }> {
+): Promise<{ items: VideoItem[]; nextOffsetId: number; channel?: ChannelItem; error?: boolean }> {
   const entry = await getActiveClient(uid);
-  if (!entry) return { items: [], nextOffsetId: 0 };
+  if (!entry) return { items: [], nextOffsetId: 0, error: true };
 
   try {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const entity: any = await resolveChannelEntity(entry.client, channelId);
-    const telegramKind: TelegramSourceKind =
-      channelId === SAVED_MESSAGES_ID ? 'saved'
-      : entity instanceof Api.Channel ? (entity.megagroup ? 'group' : 'channel')
-      : entity instanceof Api.Chat ? 'group'
-      : kindForChannelId(channelId);
-    const channelName =
-      telegramKind === 'saved' ? 'Mensagens salvas'
-      : entity?.title || (telegramKind === 'group' ? 'Grupo' : 'Canal');
-    // Fetch recent mixed messages so adjacent cover photos can pair with videos
-    const messages = await entry.client.getMessages(entity, {
-      limit: Math.min(Math.max(limit * 2, 100), 300),
-      offsetId: offsetId || undefined,
-    });
-
-    const msgList = messages.filter((m): m is Api.Message => m instanceof Api.Message);
-    const photoMap = findAdjacentPhotoMap(msgList);
-
+    const firstPageMessages = Math.min(Math.max(limit * 2, 100), 300);
+    // Pagina do canal: se as mensagens recentes forem so texto/foto/aviso,
+    // continua para tras ate achar videos (antes parava na primeira pagina
+    // e o canal parecia vazio). Home (fast) nao espera essa varredura.
+    const maxScannedMessages = fast ? firstPageMessages : Math.max(firstPageMessages, 1500);
+    const msgList: Api.Message[] = [];
     const items: VideoItem[] = [];
+    const seenMessageIds = new Set<number>();
+    let cursor = offsetId;
     let lastId = 0;
-    for (const msg of msgList) {
-      lastId = msg.id;
-      const item = extractVideoMeta(msg, channelId, channelName, mediaToken, photoMap.get(msg.id), telegramKind);
-      if (item) items.push(item);
+    let hasMore = false;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let entity: any = null;
+    let telegramKind: TelegramSourceKind = kindForChannelId(channelId);
+    let channelName = telegramKind === 'saved' ? 'Mensagens salvas' : 'Canal';
+
+    while (msgList.length < maxScannedMessages) {
+      const pageSize = Math.min(firstPageMessages, maxScannedMessages - msgList.length);
+      const page = await fetchChannelMessages(entry, channelId, cursor, pageSize);
+      entity = page.entity;
+      telegramKind =
+        channelId === SAVED_MESSAGES_ID ? 'saved'
+        : entity instanceof Api.Channel ? (entity.megagroup ? 'group' : 'channel')
+        : entity instanceof Api.Chat ? 'group'
+        : kindForChannelId(channelId);
+      channelName =
+        telegramKind === 'saved' ? 'Mensagens salvas'
+        : entity?.title || (telegramKind === 'group' ? 'Grupo' : 'Canal');
+
+      const fresh = page.messages.filter((m) => !seenMessageIds.has(m.id));
+      for (const m of fresh) seenMessageIds.add(m.id);
+      msgList.push(...fresh);
+      if (fresh.length) lastId = fresh[fresh.length - 1].id;
+      hasMore = page.messages.length >= pageSize && fresh.length > 0;
+
+      const photoMap = findAdjacentPhotoMap(fresh);
+      for (const msg of fresh) {
+        try {
+          const item = extractVideoMeta(msg, channelId, channelName, mediaToken, photoMap.get(msg.id), telegramKind);
+          if (item) items.push(item);
+        } catch {
+          // Uma legenda/midia estranha nao pode apagar o canal inteiro.
+        }
+      }
+
+      if (!hasMore || items.length >= limit) break;
+      if (fast) break;
+      cursor = lastId;
     }
-    // Links do Drive postados no canal entram junto, na ordem da data.
-    const driveItems = offsetId
-      ? await driveItemsInMessages(msgList, channelId, channelName, mediaToken, undefined, 1000, telegramKind)
-      : await scanChannelDriveItems(uid, entry.client, entity, channelId, channelName, mediaToken, telegramKind, fast);
+
+    // Links do Drive entram junto, mas falha do Drive nunca apaga os
+    // videos do Telegram que ja foram encontrados.
+    let driveItems: VideoItem[] = [];
+    try {
+      driveItems = offsetId
+        ? await driveItemsInMessages(msgList, channelId, channelName, mediaToken, undefined, 1000, telegramKind)
+        : await scanChannelDriveItems(uid, entry.client, entity, channelId, channelName, mediaToken, telegramKind, fast);
+    } catch {
+      driveItems = [];
+    }
     const seenKeys = new Set<string>();
     const merged = [...items, ...driveItems]
       .sort((a, b) => (b.date || 0) - (a.date || 0))
       .filter((it) => !seenKeys.has(it.videoKey) && seenKeys.add(it.videoKey));
-    items.length = 0;
-    items.push(...merged);
 
-    warmVideoPosters(uid, items);
+    warmVideoPosters(uid, merged);
     return {
-      items,
-      nextOffsetId: msgList.length >= 20 ? lastId : 0,
+      items: merged,
+      nextOffsetId: hasMore ? lastId : 0,
       channel: {
         id: channelId,
         title: channelName,
@@ -1021,7 +1091,9 @@ export async function getChannelVideos(
       },
     };
   } catch {
-    return { items: [], nextOffsetId: 0 };
+    // error:true separa "falhou agora" de "canal realmente sem videos":
+    // o app tenta de novo em vez de mostrar vazio.
+    return { items: [], nextOffsetId: 0, error: true };
   }
 }
 
@@ -1052,18 +1124,15 @@ export async function searchTelegramVideos(
       slice.map(async (ch) => {
         try {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const entity: any = await resolveChannelEntity(entry.client, ch.id);
+          let entity: any = null;
           // Busca paginada no Telegram (3 paginas) sem filtro de video:
           // mensagem com link do Drive tambem entra.
           const msgList: Api.Message[] = [];
           let searchOffset: number | undefined;
           for (let page = 0; page < (channelId ? 5 : queryText ? 3 : 1); page++) {
-            const messages = await entry.client.getMessages(entity, {
-              search: queryText || undefined,
-              limit: 100,
-              offsetId: searchOffset,
-            });
-            const batch = messages.filter((m): m is Api.Message => m instanceof Api.Message);
+            const page = await fetchChannelMessages(entry, ch.id, searchOffset || 0, 100, queryText || '');
+            entity = page.entity;
+            const batch = page.messages;
             if (!batch.length) break;
             msgList.push(...batch);
             const lastId = batch[batch.length - 1].id;
