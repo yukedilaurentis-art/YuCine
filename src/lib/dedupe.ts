@@ -17,31 +17,92 @@ export function longEnoughVideo(item: VideoItem): boolean {
   return !isKnownTooShortDuration(item.duration);
 }
 
+export interface WithoutTooShortOptions {
+  // Fileiras da fonte/canal: card de catalogo cuja unica fonte conhecida
+  // e curta tambem nao aparece ali.
+  requireVisibleSource?: boolean;
+  // Home/busca/listas: obra do catalogo com duracao conhecida menor que
+  // 2 minutos tambem fica fora da exibicao.
+  hideShortCatalog?: boolean;
+}
+
 // Esconde sem apagar: serie com episodios curtos e longos mostra so os
-// longos; serie so de episodios curtos some inteira da tela.
-export function withoutTooShortVideos(items: VideoItem[]): VideoItem[] {
+// longos; serie so de episodios curtos some inteira da tela. A fonte e a
+// associacao originais continuam guardadas fora desta copia de exibicao.
+// Exatamente 120s aparece; duracao desconhecida (0) tambem aparece.
+export function withoutTooShortVideos(
+  items: VideoItem[],
+  options: WithoutTooShortOptions = {}
+): VideoItem[] {
   const out: VideoItem[] = [];
   for (const item of items) {
     const alternatives = item.alternatives?.filter((alt) => !isKnownTooShortDuration(alt.duration));
+    const visibleAlternative = alternatives?.[0];
     const linkedSource = item.linkedSource
-      ? withoutTooShortVideos([item.linkedSource])[0]
+      ? withoutTooShortVideos([item.linkedSource], { requireVisibleSource: true })[0]
       : undefined;
+    const sourceOnlyCard = item.videoKey.includes('_fonte_');
+    const genuineCatalog = (item.source === 'catalog' || item.catalogOnly) && !sourceOnlyCard;
+    const itemTooShort = isKnownTooShortDuration(item.duration);
+
     if (item.episodes?.length) {
       const episodes = withoutTooShortVideos(item.episodes);
       if (episodes.length) {
-        out.push({ ...item, episodes, alternatives, linkedSource, hasSource: Boolean(linkedSource) || item.hasSource });
-      } else if (item.source === 'catalog' || item.catalogOnly) {
+        out.push({
+          ...item,
+          episodes,
+          alternatives,
+          linkedSource,
+          hasSource: Boolean(linkedSource || episodes.length || visibleAlternative),
+        });
+      } else if (genuineCatalog && !options.requireVisibleSource
+        && !(options.hideShortCatalog && itemTooShort)) {
         // Obra da biblioteca continua; so a fonte curta fica oculta.
         out.push({ ...item, episodes: undefined, alternatives, linkedSource: undefined, hasSource: false });
       }
-    } else if (!isKnownTooShortDuration(item.duration) || item.source === 'catalog' || item.catalogOnly) {
-      out.push({
-        ...item,
-        alternatives,
-        linkedSource,
-        hasSource: item.linkedSource ? Boolean(linkedSource) : item.hasSource,
-      });
+      continue;
     }
+
+    const hasVisibleSource = Boolean(
+      linkedSource
+      || visibleAlternative
+      || (item.source !== 'catalog' && !itemTooShort)
+      || (item.hasSource && item.streamUrl && !itemTooShort && !item.linkedSource)
+    );
+    if (options.requireVisibleSource && !hasVisibleSource) continue;
+
+    if (itemTooShort && !visibleAlternative) {
+      if (genuineCatalog && !options.hideShortCatalog) {
+        out.push({ ...item, alternatives, linkedSource: undefined, hasSource: false });
+      }
+      continue;
+    }
+
+    // Primaria curta com outra fonte longa/desconhecida da mesma obra:
+    // mostra a obra ja apontando para a fonte que pode aparecer/tocar.
+    const useAlternative = itemTooShort && visibleAlternative;
+    out.push({
+      ...item,
+      ...(useAlternative ? {
+        ...(genuineCatalog ? {} : {
+          videoKey: visibleAlternative.videoKey,
+          source: visibleAlternative.source,
+          channelId: visibleAlternative.channelId,
+          channelName: visibleAlternative.channelName,
+          channelPhotoUrl: visibleAlternative.channelPhotoUrl,
+          telegramKind: visibleAlternative.telegramKind,
+        }),
+        streamUrl: visibleAlternative.streamUrl,
+        duration: visibleAlternative.duration,
+        sizeBytes: visibleAlternative.sizeBytes,
+        audioType: visibleAlternative.audioType || item.audioType,
+      } : {}),
+      alternatives,
+      linkedSource,
+      hasSource: item.linkedSource || visibleAlternative
+        ? Boolean(linkedSource || visibleAlternative)
+        : item.hasSource,
+    });
   }
   return out;
 }
