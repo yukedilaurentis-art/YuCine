@@ -255,12 +255,15 @@ const INITIAL_SNAPSHOT = typeof window !== 'undefined' ? readHomeSnapshot() : nu
 const INITIAL_HINT = typeof window !== 'undefined' ? readSessionHint() : null;
 const longEnough = longEnoughVideo;
 function stableMergeVideos(prev: VideoItem[], next: VideoItem[]): VideoItem[] {
-  next = next.filter(longEnough); prev = prev.filter(longEnough);
-  if (!prev.length) return next;
-  const byKey = new Map(next.map((v) => [v.videoKey, v]));
-  const kept = prev.map((v) => { const n = byKey.get(v.videoKey); return n ? { ...v, ...n, posterUrl: n.posterUrl || v.posterUrl } : v; });
-  const seen = new Set(kept.map((v) => v.videoKey));
-  return [...kept, ...next.filter((v) => !seen.has(v.videoKey))];
+  // Novo primeiro: cache/snapshot nunca enterra midia recem-chegada.
+  if (!next.length) return prev;
+  const prevByKey = new Map(prev.map((v) => [v.videoKey, v]));
+  const fresh = next.map((v) => {
+    const old = prevByKey.get(v.videoKey);
+    return old ? { ...old, ...v, posterUrl: v.posterUrl || old.posterUrl } : v;
+  });
+  const seen = new Set(fresh.map((v) => v.videoKey));
+  return [...fresh, ...prev.filter((v) => !seen.has(v.videoKey))];
 }
 
 function YuCineApp() {
@@ -304,6 +307,16 @@ function YuCineApp() {
   const [homeTgVideos, setHomeTgVideos] = useState<VideoItem[]>(INITIAL_SNAPSHOT?.homeTgVideos || []);
   const [catalogLoading] = useState(false);
   const [telegramLoading, setTelegramLoading] = useState(false);
+  const [sourcesRefreshing, setSourcesRefreshing] = useState(false);
+  const [sourcesUpdatedAt, setSourcesUpdatedAt] = useState<number>(() => {
+    try { return Number(localStorage.getItem('yucine-sources-updated-at') || 0); } catch { return 0; }
+  });
+  const [sourcesRefreshError, setSourcesRefreshError] = useState(false);
+  const tgChannelsRef = useRef<ChannelItem[]>(INITIAL_SNAPSHOT?.tgChannels || []);
+  const userRef = useRef<User | null>(null);
+  const telegramStatusRef = useRef<TelegramStatus>({ configured: false, connected: false });
+  const sourcesRefreshInFlightRef = useRef<Promise<boolean> | null>(null);
+  const lastSourcesRefreshRef = useRef(0);
 
   const [searchQuery, setSearchQuery] = useState('');
   const searchSeqRef = useRef(0);
@@ -410,69 +423,85 @@ function YuCineApp() {
     return unsub;
   }, []);
 
+  useEffect(() => { userRef.current = user; }, [user]);
+  useEffect(() => { telegramStatusRef.current = telegramStatus; }, [telegramStatus]);
+  useEffect(() => { tgChannelsRef.current = tgChannels; }, [tgChannels]);
+
   // Home do Telegram: canais + busca vazia + videos recentes de varios canais
   // seguidos em paralelo, mesclados. Nao depende so de search('').
-  const loadTelegramHome = useCallback(async (replace = false) => {
+  const loadTelegramHome = useCallback(async (replace = false, force = false): Promise<boolean> => {
     const sources = telegramSourcesRef.current;
     if (!sources.channels && !sources.groups && !sources.saved) {
       setTgChannels([]);
+      tgChannelsRef.current = [];
       setHomeTgVideos([]);
-      return [];
+      return true;
     }
     setTelegramLoading(true);
     try {
-      const channels = await fetchTelegramChannels(sources);
-      setTgChannels(channels);
-      if (replace) setHomeTgVideos([]);
+      const fetched = await fetchTelegramChannels(sources, force);
+      // Falha/vazio passageiro nunca apaga canal nem midia ja na tela:
+      // usa a lista anterior como alvo e tenta as midias mesmo assim.
+      const channels = fetched && fetched.length ? fetched : tgChannelsRef.current;
+      if (fetched && fetched.length) {
+        setTgChannels(fetched);
+        tgChannelsRef.current = fetched;
+      }
       const targets = channels
         .filter((c) => (c.source === 'telegram' || !c.source) && !hiddenIdsRef.current.has(c.id));
+      if (!targets.length) return Boolean(fetched);
+      let anyItems = false;
+      let anyError = fetched === null;
       // Progressivo: 4 canais por vez, cada resposta ja entra na tela.
-      // fast=1: Drive vem do cache do servidor; varredura nova roda em
-      // segundo plano e entra na proxima atualizacao, sem travar a home.
-      let firstBatch = true;
       for (let i = 0; i < targets.length; i += 4) {
         const slice = targets.slice(i, i + 4);
         await Promise.allSettled(slice.map(async (channel, j) => {
-          const { items } = await fetchTelegramChannelVideos(channel.id, 0, i + j < 6 ? 60 : 36, true);
-          if (items.length) {
-            setHomeTgVideos((prev) => stableMergeVideos(firstBatch && replace ? [] : prev, items));
+          const res = await fetchTelegramChannelVideos(channel.id, 0, i + j < 6 ? 60 : 36, true, force, force);
+          if (res.error) anyError = true;
+          if (res.items.length) {
+            anyItems = true;
+            setHomeTgVideos((prev) => stableMergeVideos(prev, res.items));
           }
         }));
-        firstBatch = false;
-        // Home ja utilizavel: nao segura o indicador pelos canais restantes.
         if (i === 0) setTelegramLoading(false);
       }
-      return channels;
+      return anyItems || !anyError;
+    } catch {
+      return false;
     } finally {
       setTelegramLoading(false);
     }
   }, []);
 
   // Hydrate authenticated user data & sync encrypted Telegram session
-  const loadTelegramData = useCallback(async (u: User) => {
+  const loadTelegramData = useCallback(async (u: User, force = false): Promise<boolean> => {
     if (u.isAnonymous) {
       setTelegramStatus({ configured: false, connected: false });
+      telegramStatusRef.current = { configured: false, connected: false };
       setTgChannels([]);
+      tgChannelsRef.current = [];
       setHomeTgVideos([]);
-      return;
+      return true;
     }
-
-    const cloudEnvelope = await getEncryptedTelegramFromCloud(u);
+    const cloudEnvelope = await getEncryptedTelegramFromCloud(u).catch(() => null);
     let status = await fetchTelegramStatus(cloudEnvelope || undefined);
-    // Uma falha transitoria nao pode apagar canais/home: tenta de novo.
     for (let attempt = 0; !status.connected && attempt < 2; attempt++) {
       await new Promise((resolve) => setTimeout(resolve, 1200 * (attempt + 1)));
       status = await fetchTelegramStatus(cloudEnvelope || undefined);
     }
-    setTelegramStatus(status);
-
     if (status.connected) {
-      void refreshMediaToken();
-      await loadTelegramHome();
-    } else {
-      setTgChannels([]);
-      setHomeTgVideos([]);
+      setTelegramStatus(status);
+      telegramStatusRef.current = status;
+      void refreshMediaToken(force);
+      return loadTelegramHome(false, force);
     }
+    // Nao conectado agora pode ser servidor atualizando/sessao restaurando:
+    // mantem canais e midias ja carregados, sem fingir que sumiu tudo.
+    if (!tgChannelsRef.current.length) {
+      setTelegramStatus(status);
+      telegramStatusRef.current = status;
+    }
+    return false;
   }, [loadTelegramHome]);
 
   useEffect(() => {
@@ -631,7 +660,7 @@ function YuCineApp() {
   const homeCombined = useMemo(() => {
     // Fontes da pessoa (Telegram/Drive/site) só para vincular e
     // assistir dentro do card do catálogo; não focam a Home.
-    return groupDuplicateVideos(stripHidden([...homeTgVideos, ...webSourceItems, ...homePublicVideos].filter(longEnough)));
+    return groupDuplicateVideos(stripHidden([...homeTgVideos, ...webSourceItems, ...homePublicVideos]), true);
   }, [homeTgVideos, webSourceItems, homePublicVideos, stripHidden, effectiveSeriesOverrides, autoArtNonce]);
 
   // Biblioteca vinculada: tudo do Telegram/Drive e reconhecido e entra
@@ -830,41 +859,120 @@ function YuCineApp() {
   const webSourcesRef = useRef<WebSource[]>([]);
   webSourcesRef.current = prefs.webSources || [];
   const [driveIndexingIds, setDriveIndexingIds] = useState<Set<string>>(new Set());
-  const driveIndexRunRef = useRef('');
-  useEffect(() => {
-    const sources = prefs.webSources || [];
-    if (!sources.length || !authResolved) return;
-    const runKey = sources.map((x)=>x.url).join('|');
-    if (driveIndexRunRef.current === runKey) return;
-    driveIndexRunRef.current = runKey;
-    let cancelled = false;
-    const run = async () => {
-      if (!auth.currentUser) await loginAsGuest().catch(()=>undefined);
-      if (!auth.currentUser || cancelled) return;
-      for (const waitMs of [8000, 8000, 15000, 15000]) {
-        if (cancelled) return;
-        setDriveIndexingIds(new Set(webSourcesRef.current.map((x)=>x.id)));
-        const indexes = await indexWebSources(webSourcesRef.current.map((x)=>({url:x.url,driveIndex:x.driveIndex||[]})), waitMs);
-        if (cancelled || !indexes.length) continue;
-        const next = webSourcesRef.current.map((source)=>{
-          const upd = indexes.find((e:any)=>e.url===source.url);
+
+  const refreshWebSources = useCallback(async (force = false): Promise<boolean> => {
+    const sources = webSourcesRef.current;
+    if (!sources.length) return true;
+    if (!auth.currentUser) await loginAsGuest().catch(() => undefined);
+    if (!auth.currentUser) return false;
+    setDriveIndexingIds(new Set(sources.map((x) => x.id)));
+    let ok = false;
+    try {
+      // Site: reler rapido em paralelo, mesclando sem apagar o achado.
+      const scans = await Promise.allSettled(sources.map((source) => scanWebSource(source.url)));
+      let next = webSourcesRef.current.map((source, i) => {
+        const res = scans[i];
+        if (res.status !== 'fulfilled' || !res.value.ok) return source;
+        ok = true;
+        const fresh = res.value.source;
+        const items = [...new Map([...source.items, ...(fresh.items || [])].map((item) => [item.videoKey, item])).values()];
+        const driveIndex = [...new Map([...(source.driveIndex || []), ...(fresh.driveIndex || [])].map((e) => [`${e.kind}:${e.id}`, e])).values()];
+        return { ...source, title: fresh.title || source.title, items, driveIndex, driveLinkCount: driveIndex.length, driveIndexComplete: Boolean(source.driveIndexComplete || fresh.driveIndexComplete), driveIndexUpdatedAt: Date.now(), updatedAt: Date.now() };
+      });
+      webSourcesRef.current = next; saveWebSourcesLocal(next);
+      setPrefs((prev) => ({ ...prev, webSources: next }));
+      // Drive: indice progressivo em segundo plano, sem travar.
+      for (const waitMs of [8000, 8000, 15000]) {
+        const indexes = await indexWebSources(webSourcesRef.current.map((x) => ({ url: x.url, driveIndex: x.driveIndex || [] })), waitMs, force);
+        if (!indexes.length) break;
+        ok = true;
+        next = webSourcesRef.current.map((source) => {
+          const upd = indexes.find((e: any) => e.url === source.url);
           if (!upd) return source;
-          const byKey=new Map((source.driveIndex||[]).map((e)=>[`${e.kind}:${e.id}`,e]));
-          for (const e of upd.entries||[]) byKey.set(`${e.kind}:${e.id}`,e);
-          const driveIndex=[...byKey.values()];
-          return {...source,driveIndex,driveLinkCount:driveIndex.length,driveIndexComplete:Boolean(source.driveIndexComplete||upd.complete),driveIndexUpdatedAt:Date.now(),updatedAt:Date.now()};
+          const byKey = new Map((source.driveIndex || []).map((e) => [`${e.kind}:${e.id}`, e]));
+          for (const e of upd.entries || []) byKey.set(`${e.kind}:${e.id}`, e);
+          const driveIndex = [...byKey.values()];
+          return { ...source, driveIndex, driveLinkCount: driveIndex.length, driveIndexComplete: Boolean(upd.complete), driveIndexUpdatedAt: Date.now(), updatedAt: Date.now() };
         });
-        webSourcesRef.current=next; saveWebSourcesLocal(next);
-        setPrefs((prev)=>({...prev,webSources:next}));
-        if (auth.currentUser && !auth.currentUser.isAnonymous) void saveUserPreferences(auth.currentUser.uid,{webSources:next}).catch(()=>undefined);
-        if (indexes.every((e:any)=>e.complete)) break;
-        await new Promise((r)=>setTimeout(r,3000));
+        webSourcesRef.current = next; saveWebSourcesLocal(next);
+        setPrefs((prev) => ({ ...prev, webSources: next }));
+        if (indexes.every((e: any) => e.complete)) break;
+        await new Promise((r) => setTimeout(r, 2000));
       }
-      if (!cancelled) setDriveIndexingIds(new Set());
+      if (auth.currentUser && !auth.currentUser.isAnonymous) {
+        void saveUserPreferences(auth.currentUser.uid, { webSources: webSourcesRef.current }).catch(() => undefined);
+      }
+      return ok;
+    } catch {
+      return false;
+    } finally {
+      setDriveIndexingIds(new Set());
+    }
+  }, []);
+
+  const refreshAllSources = useCallback((force = false): Promise<boolean> => {
+    if (sourcesRefreshInFlightRef.current) return sourcesRefreshInFlightRef.current;
+    const now = Date.now();
+    if (!force && now - lastSourcesRefreshRef.current < 60_000) return Promise.resolve(true);
+    lastSourcesRefreshRef.current = now;
+    setSourcesRefreshing(true);
+    const run = (async (): Promise<boolean> => {
+      const jobs: Array<Promise<boolean>> = [refreshWebSources(force)];
+      const currentUser = userRef.current || auth.currentUser;
+      if (currentUser && !currentUser.isAnonymous) jobs.push(loadTelegramData(currentUser, force));
+      const results = await Promise.allSettled(jobs);
+      const ok = results.every((r) => r.status === 'fulfilled' && r.value);
+      if (ok) {
+        const at = Date.now();
+        setSourcesUpdatedAt(at);
+        try { localStorage.setItem('yucine-sources-updated-at', String(at)); } catch { /* ignore */ }
+      }
+      setSourcesRefreshError(!ok);
+      return ok;
+    })().finally(() => {
+      sourcesRefreshInFlightRef.current = null;
+      setSourcesRefreshing(false);
+    });
+    sourcesRefreshInFlightRef.current = run;
+    return run;
+  }, [refreshWebSources, loadTelegramData]);
+
+  // Fontes atualizam sozinhas: abrir, voltar ao app, ficar aberto,
+  // voltar a internet e depois de atualizacao do app/PWA. Sem travar:
+  // tudo em segundo plano e o que ja esta na tela continua visivel.
+  useEffect(() => {
+    if (!authResolved) return;
+    let buildChanged = false;
+    try {
+      const script = document.querySelector('script[src*="/assets/index-"]')?.getAttribute('src') || '';
+      const previous = localStorage.getItem('yucine-build-id') || '';
+      if (script && previous && previous !== script) buildChanged = true;
+      if (script) localStorage.setItem('yucine-build-id', script);
+    } catch { /* ignore */ }
+    void refreshAllSources(buildChanged);
+    const maybeRefresh = () => {
+      if (document.visibilityState !== 'visible') return;
+      void navigator.serviceWorker?.getRegistration?.().then((r) => r?.update()).catch(() => undefined);
+      void refreshAllSources(false);
     };
-    void run();
-    return ()=>{cancelled=true;};
-  }, [prefs.webSources?.length, authResolved]);
+    const onVisible = () => { if (document.visibilityState === 'visible') maybeRefresh(); };
+    const onController = () => { void refreshAllSources(true); };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', maybeRefresh);
+    window.addEventListener('pageshow', maybeRefresh);
+    window.addEventListener('online', maybeRefresh);
+    navigator.serviceWorker?.addEventListener?.('controllerchange', onController);
+    const timer = window.setInterval(maybeRefresh, 5 * 60 * 1000);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', maybeRefresh);
+      window.removeEventListener('pageshow', maybeRefresh);
+      window.removeEventListener('online', maybeRefresh);
+      navigator.serviceWorker?.removeEventListener?.('controllerchange', onController);
+      window.clearInterval(timer);
+    };
+  }, [authResolved, user?.uid, refreshAllSources]);
+
   const catalogPoolRef = useRef<VideoItem[]>([]);
   catalogPoolRef.current = catalogPool;
 
@@ -925,19 +1033,48 @@ function YuCineApp() {
       const hay = norm(`${item.title} ${item.rawTitle || ''} ${item.posterSearchTitle || ''}`);
       return norm(clean).split(/\s+/).filter((w) => w.length >= 2).every((w) => hay.includes(w));
     });
-    if (cached.length || local.length) setSearchResults([...local, ...cached.filter((c) => !local.some((l) => l.videoKey === c.videoKey))]);
+    const normWords = norm(clean).split(/\s+/).filter((w) => w.length >= 2);
+    const localSource = linkedHomeItemsRef.current.filter((item) => {
+      const hay = norm(`${item.title} ${item.rawTitle || ''} ${item.seriesTitle || ''} ${item.channelName || ''} ${item.linkedSource?.rawTitle || ''}`);
+      return normWords.every((w) => hay.includes(w));
+    });
+    const mergeResults = (...lists: VideoItem[][]) => {
+      const seen = new Set<string>();
+      const out: VideoItem[] = [];
+      for (const list of lists) for (const item of list) {
+        const key = item.catalogKey || item.videoKey;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(item);
+      }
+      return out;
+    };
+    if (cached.length || local.length || localSource.length) {
+      setSearchResults(mergeResults(localSource, local, cached));
+    }
     setSearchLoading(true);
+    // Midia dos canais entra na busca tambem, sem esperar o catalogo.
+    const currentUser = userRef.current || auth.currentUser;
+    if (currentUser && !currentUser.isAnonymous && telegramStatusRef.current.connected) {
+      void searchTelegramApi(clean, undefined, telegramSourcesRef.current)
+        .then((items) => {
+          if (searchSeqRef.current !== seq || controller.signal.aborted || !items.length) return;
+          const linked = linkSourceItems(groupDuplicateVideos(items, true), catalogPoolRef.current, effectiveSeriesOverridesRef.current);
+          setSearchResults((prev) => mergeResults(linked, prev));
+        })
+        .catch(() => undefined);
+    }
     try {
       const results = await searchCatalog(clean, {
         signal: controller.signal,
         onPartial: (items) => {
           if (searchSeqRef.current === seq && !controller.signal.aborted) {
-            setSearchResults(items);
+            setSearchResults((prev) => mergeResults(prev.filter((i) => i.source !== 'catalog'), items, prev));
           }
         },
       });
       if (searchSeqRef.current === seq && !controller.signal.aborted) {
-        setSearchResults(results);
+        setSearchResults((prev) => mergeResults(prev.filter((i) => i.source !== 'catalog'), results, prev));
       }
     } finally {
       if (searchSeqRef.current === seq) setSearchLoading(false);
@@ -1813,9 +1950,7 @@ function YuCineApp() {
         setSelectedChannel(null);
       }
       if (telegramStatus.connected && user && !user.isAnonymous) {
-        setTgChannels([]);
-        setHomeTgVideos([]);
-        await loadTelegramHome(true);
+        await loadTelegramHome(true, true);
       } else {
         setTgChannels((prev) => prev.filter((c) => sourceKindEnabled(c.kind || kindOfItem({ channelId: c.id }), nextSources)));
         setHomeTgVideos((prev) => prev.filter((v) => sourceKindEnabled(kindOfItem(v), nextSources)));
@@ -1905,6 +2040,10 @@ function YuCineApp() {
           favorites={visibleSavedFavorites}
           ratings={ratings}
           channels={visibleChannels}
+          sourceItems={linkedHomeItems}
+          sourcesRefreshing={sourcesRefreshing}
+          sourcesUpdatedAt={sourcesUpdatedAt}
+          sourcesRefreshError={sourcesRefreshError}
           catalogReleases={linkedCatalogHome.releases}
           catalogHighlights={linkedCatalogHome.highlights || []}
           catalogNews={linkedCatalogHome.news}
@@ -1976,6 +2115,10 @@ function YuCineApp() {
           publicSources={visiblePublicSources}
           onHideChannel={handleHideChannel}
           telegramConnected={telegramStatus.connected}
+          sourcesRefreshing={sourcesRefreshing}
+          sourcesUpdatedAt={sourcesUpdatedAt}
+          seedVideos={homeTgVideos}
+          onRefreshSources={() => void refreshAllSources(true)}
           isGuest={isGuestUser}
           selectedChannel={selectedChannel}
           onSelectChannel={setSelectedChannel}
@@ -2151,6 +2294,9 @@ function YuCineApp() {
           channels={visibleChannels}
           webSources={prefs.webSources || []}
           driveIndexingIds={driveIndexingIds}
+          sourcesRefreshing={sourcesRefreshing}
+          sourcesUpdatedAt={sourcesUpdatedAt}
+          sourcesRefreshError={sourcesRefreshError}
           onAddWebSource={handleAddWebSource}
           onRemoveWebSource={handleRemoveWebSource}
           onRefreshWebSource={handleRefreshWebSource}
