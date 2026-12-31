@@ -948,9 +948,9 @@ function deepSeedUrls(rootUrl: string): string[] {
   return [...out];
 }
 
-export async function scanWebSource(rawUrl: string): Promise<WebSource> {
+export async function scanWebSource(rawUrl: string, quick = false): Promise<WebSource> {
   const startedAt = Date.now();
-  const deadline = startedAt + WEB_SOURCE_LIMITS.scanTimeoutMs;
+  const deadline = startedAt + (quick ? 12000 : WEB_SOURCE_LIMITS.scanTimeoutMs);
   const rootParsed = parsePublicUrl(rawUrl); // 400 claro antes de qualquer rede
   const rootUrl = rootParsed.toString();
 
@@ -984,6 +984,9 @@ export async function scanWebSource(rawUrl: string): Promise<WebSource> {
   }
   const finalRootUrl = rootPage.finalUrl;
   addCandidates(rootPage.candidates, rootPage.meta);
+  // Adicionar fonte e leve: valida e guarda o site na hora. A procura
+  // da obra acontece depois, individualmente, ao abrir filme ou serie.
+  if (quick) return sourceFromFound(finalRootUrl, rootPage, found);
 
   // Crawl por niveis: profundidade 2, ate 40 paginas, 4 ao mesmo tempo.
   const visited = new Set<string>([canonicalUrlKey(new URL(finalRootUrl))]);
@@ -1089,6 +1092,10 @@ export async function scanWebSource(rawUrl: string): Promise<WebSource> {
   if (!found.size) {
     throw new WebSourceError(422, 'Não há vídeos nesse site.');
   }
+  return sourceFromFound(finalRootUrl, rootPage, found);
+}
+
+function sourceFromFound(finalRootUrl: string, rootPage: PageResult, found: Map<string, FoundVideo>): WebSource {
 
   const host = new URL(finalRootUrl).hostname.toLowerCase().replace(/^www\./, '');
   const siteTitle =
@@ -1145,6 +1152,7 @@ export async function scanWebSource(rawUrl: string): Promise<WebSource> {
 // ---------------------------------------------------------------------------
 
 export function proxyStreamUrl(absoluteUrl: string, mediaToken: string): string {
+  if (mediaToken === 'trailer') return `/api/trailer/stream?url=${encodeURIComponent(absoluteUrl)}`;
   return `/api/web-source/stream?url=${encodeURIComponent(absoluteUrl)}&mt=${encodeURIComponent(mediaToken)}`;
 }
 
@@ -1327,6 +1335,244 @@ export async function streamWebSource(
   }
 }
 
+
+// ---------------------------------------------------------------------------
+// Busca individual por obra numa fonte ja adicionada: rapida e focada no
+// titulo aberto, sem varrer o site inteiro ao adicionar a fonte.
+// ---------------------------------------------------------------------------
+
+function normalizedWords(text: string): string[] {
+  return text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .split(/[^a-z0-9]+/).filter((word) => word.length > 1 && !['de', 'da', 'do', 'das', 'dos', 'e', 'the', 'of'].includes(word));
+}
+
+export async function findInWebSource(rawUrl: string, terms: string[]): Promise<VideoItem[]> {
+  const deadline = Date.now() + 18000;
+  const rootParsed = parsePublicUrl(rawUrl);
+  const rootUrl = rootParsed.toString();
+  const termWords = terms.map(normalizedWords).filter((words) => words.length);
+  if (!termWords.length) return [];
+  const overlap = (text: string) => {
+    const words = new Set(normalizedWords(decodeURIComponent(text).replace(/[-_]+/g, ' ')));
+    return Math.max(...termWords.map((wanted) => wanted.filter((word) => words.has(word)).length / wanted.length), 0);
+  };
+
+  const found = new Map<string, FoundVideo>();
+  let order = 0;
+  const addMatching = (candidates: VideoCandidate[], page: PageResult) => {
+    const pageScore = Math.max(overlap(page.finalUrl), overlap(page.meta.title));
+    for (const candidate of candidates) {
+      const score = Math.max(pageScore, overlap(candidate.title), overlap(candidate.url));
+      if (score < 0.5) continue;
+      const url = new URL(candidate.url);
+      const key = canonicalUrlKey(url);
+      if (found.has(key)) continue;
+      found.set(key, {
+        url: candidate.url,
+        title: candidate.title || usableTitle(page.meta.title) || prettifyFileName(url),
+        posterUrl: candidate.posterUrl,
+        order: order++,
+      });
+    }
+  };
+
+  let rootPage: PageResult;
+  try {
+    rootPage = await fetchPage(rootUrl, rootUrl, deadline);
+  } catch {
+    return [];
+  }
+  const finalRootUrl = rootPage.finalUrl;
+  addMatching(rootPage.candidates, rootPage);
+
+  const query = terms[0];
+  const slug = normalizedWords(query).join('-');
+  const seeds = new Set<string>([
+    new URL(`/?s=${encodeURIComponent(query)}`, finalRootUrl).toString(),
+    new URL(`/search?q=${encodeURIComponent(query)}`, finalRootUrl).toString(),
+    new URL(`/busca?q=${encodeURIComponent(query)}`, finalRootUrl).toString(),
+    new URL(`/pesquisa?q=${encodeURIComponent(query)}`, finalRootUrl).toString(),
+    new URL(`/wp-json/wp/v2/search?search=${encodeURIComponent(query)}&per_page=50`, finalRootUrl).toString(),
+    new URL(`/${slug}`, finalRootUrl).toString(),
+    new URL(`/filme/${slug}`, finalRootUrl).toString(),
+    new URL(`/serie/${slug}`, finalRootUrl).toString(),
+    new URL(`/assistir/${slug}`, finalRootUrl).toString(),
+  ]);
+
+  type Job = { url: string; depth: number; score: number };
+  const visited = new Set<string>([canonicalUrlKey(new URL(finalRootUrl))]);
+  const queue: Job[] = [];
+  const enqueue = (urls: string[], depth: number, bonus: number) => {
+    for (const raw of urls) {
+      try {
+        const url = parsePublicUrl(raw);
+        if (isVideoUrl(url)) {
+          if (overlap(url.toString()) >= 0.5) {
+            const key = canonicalUrlKey(url);
+            if (!found.has(key)) found.set(key, { url: url.toString(), title: prettifyFileName(url), posterUrl: '', order: order++ });
+          }
+          continue;
+        }
+        const key = canonicalUrlKey(url);
+        if (visited.has(key)) continue;
+        visited.add(key);
+        const score = overlap(url.toString()) * 100 + bonus
+          + (PLAYER_HINT_RE.test(`${url.hostname}${url.pathname}`) ? 18 : 0)
+          + (LINK_HINT_RE.test(url.pathname) ? 8 : 0) - depth * 4;
+        queue.push({ url: url.toString(), depth, score });
+      } catch { /* endereco fora */ }
+    }
+  };
+  enqueue([...seeds], 1, 35);
+  enqueue(rootPage.links, 1, 10);
+  enqueue(rootPage.playerLinks, 1, 25);
+  enqueue(rootPage.feeds, 1, 15);
+  // Sitemap filtrado pelo titulo costuma achar a pagina da obra direto.
+  try {
+    const mapLinks = await sitemapLinks(finalRootUrl, Math.min(deadline, Date.now() + 7000), true);
+    enqueue(mapLinks.filter((link) => overlap(link) >= 0.5), 1, 45);
+  } catch { /* sitemap e bonus */ }
+
+  let pages = 0;
+  while (queue.length && pages < 140 && Date.now() < deadline - 800) {
+    queue.sort((a, b) => b.score - a.score);
+    // Depois das sementes, link sem relacao com o titulo nao entra.
+    const batch = queue.splice(0, 10).filter((job) => job.depth <= 1 || job.score >= 25);
+    if (!batch.length) break;
+    pages += batch.length;
+    const results = await Promise.all(batch.map(async (job) => {
+      try { return { job, result: await fetchPage(job.url, finalRootUrl, deadline) }; }
+      catch { return { job, result: null }; }
+    }));
+    for (const { job, result } of results) {
+      if (!result) continue;
+      addMatching(result.candidates, result);
+      if (job.depth >= 4) continue;
+      enqueue(result.playerLinks, job.depth + 1, 30);
+      enqueue(result.links, job.depth + 1, 8);
+      enqueue(result.feeds, job.depth + 1, 12);
+      enqueue(result.scripts, job.depth + 1, 10);
+    }
+  }
+  return sourceFromFound(finalRootUrl, rootPage, found).items;
+}
+
+export async function handleWebSourceFind(req: Request, res: Response): Promise<void> {
+  const body = (req.body || {}) as { sources?: unknown; terms?: unknown };
+  const sources = Array.isArray(body.sources)
+    ? body.sources.filter((value): value is string => typeof value === 'string' && value.length <= 4096).slice(0, 20)
+    : [];
+  const terms = Array.isArray(body.terms)
+    ? body.terms.filter((value): value is string => typeof value === 'string' && value.trim().length >= 2).map((value) => value.trim().slice(0, 160)).slice(0, 5)
+    : [];
+  if (!sources.length || !terms.length) {
+    res.json({ ok: true, items: [] });
+    return;
+  }
+  const lists = await Promise.all(sources.map((source) => findInWebSource(source, terms).catch(() => [] as VideoItem[])));
+  const seen = new Set<string>();
+  const items = lists.flat().filter((item) => {
+    if (seen.has(item.videoKey)) return false;
+    seen.add(item.videoKey);
+    return true;
+  });
+  res.json({ ok: true, items });
+}
+
+// Trailer padrao sem YouTube: resolve o HLS do Dailymotion no servidor e
+// entrega pelo mesmo proxy, sem iframe e sem a tela forbidden.
+export async function streamDailymotionTrailer(req: Request, res: Response, id: string): Promise<void> {
+  if (!/^[a-z0-9]{5,20}$/i.test(id)) {
+    res.status(400).json({ error: 'Trailer inválido.' });
+    return;
+  }
+  try {
+    const metadataUrl = `https://www.dailymotion.com/player/metadata/video/${encodeURIComponent(id)}`;
+    const metadataRes = await fetch(metadataUrl, {
+      headers: { 'User-Agent': UA, Accept: 'application/json' },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!metadataRes.ok) throw new Error(`metadata ${metadataRes.status}`);
+    const text = await metadataRes.text();
+    const data = JSON.parse(text) as { qualities?: { auto?: Array<{ url?: string }> } };
+    const hls = data.qualities?.auto?.find((entry) => entry.url)?.url;
+    if (!hls) throw new Error('sem hls');
+    const host = new URL(hls).hostname.toLowerCase();
+    if (!host.endsWith('.dailymotion.com') && host !== 'dailymotion.com') throw new Error('host fora');
+    await streamTrailerSegment(req, res, hls);
+  } catch (err) {
+    console.error('[trailer]', err);
+    if (!res.headersSent) res.status(502).json({ error: 'Não consegui carregar esse trailer agora.' });
+  }
+}
+
+export async function streamTrailerSegment(req: Request, res: Response, rawUrl: string): Promise<void> {
+  let target: URL;
+  try {
+    target = new URL(rawUrl);
+    const host = target.hostname.toLowerCase();
+    const allowed = target.protocol === 'https:' && (host.endsWith('.dailymotion.com') || host === 'dailymotion.com'
+      || host.endsWith('.dmcdn.net') || host === 'dmcdn.net');
+    if (!allowed) throw new Error('host fora');
+  } catch {
+    res.status(400).json({ error: 'Trailer inválido.' });
+    return;
+  }
+  try {
+    const headers: Record<string, string> = { 'User-Agent': UA, Accept: '*/*' };
+    if (typeof req.headers.range === 'string') headers.Range = req.headers.range;
+    const upstream = await fetch(target, {
+      method: req.method === 'HEAD' ? 'HEAD' : 'GET',
+      headers,
+      signal: AbortSignal.timeout(30000),
+    });
+    if (!upstream.ok && upstream.status !== 206) {
+      console.error('[trailer] upstream', upstream.status, target.hostname);
+      res.status(502).json({ error: 'Não consegui carregar esse trailer agora.' });
+      return;
+    }
+    const type = upstream.headers.get('content-type') || '';
+    const isManifest = target.pathname.toLowerCase().endsWith('.m3u8') || type.toLowerCase().includes('mpegurl');
+    if (isManifest) {
+      const text = await upstream.text();
+      if (!text.trimStart().startsWith('#EXTM3U')) throw new Error('manifest invalido');
+      const rewritten = rewriteHlsManifest(text, upstream.url || target.toString(), 'trailer');
+      res.status(200);
+      res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+      res.setHeader('Cache-Control', 'private, max-age=30');
+      res.setHeader('Content-Length', String(Buffer.byteLength(rewritten)));
+      res.end(req.method === 'HEAD' ? undefined : rewritten);
+      return;
+    }
+    res.status(upstream.status === 206 ? 206 : 200);
+    res.setHeader('Content-Type', type || 'application/octet-stream');
+    res.setHeader('Accept-Ranges', upstream.headers.get('accept-ranges') || 'bytes');
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    for (const name of ['content-range', 'content-length', 'etag', 'last-modified']) {
+      const value = upstream.headers.get(name);
+      if (value) res.setHeader(name, value);
+    }
+    if (req.method === 'HEAD' || !upstream.body) {
+      res.end();
+      return;
+    }
+    const reader = upstream.body.getReader();
+    res.on('close', () => { void reader.cancel().catch(() => undefined); });
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!res.write(Buffer.from(value))) {
+        await new Promise<void>((resolve) => res.once('drain', resolve));
+      }
+    }
+    res.end();
+  } catch (err) {
+    console.error('[trailer] segment', err);
+    if (!res.headersSent) res.status(502).json({ error: 'Não consegui carregar esse trailer agora.' });
+    else if (!res.writableEnded) res.end();
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Handler do scan, sem limite de buscas para a pessoa
 // ---------------------------------------------------------------------------
@@ -1340,7 +1586,7 @@ export async function handleWebSourceScan(req: Request, res: Response, uid: stri
     return;
   }
   try {
-    const source = await scanWebSource(url);
+    const source = await scanWebSource(url, true);
     res.json({ ok: true, source });
   } catch (err) {
     if (err instanceof WebSourceError && err.status === 422) {
