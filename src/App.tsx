@@ -3,6 +3,8 @@ import { onAuthStateChanged, type User } from 'firebase/auth';
 import type {
   ChannelItem,
   HiddenChannel,
+  TelegramSourceKind,
+  TelegramSourcePrefs,
   TelegramStatus,
   ThemeMode,
   AccentColor,
@@ -13,7 +15,7 @@ import type {
   VideoSourceOption,
   WatchProgress,
 } from '../shared/types';
-import { ACCENT_COLORS } from '../shared/types';
+import { ACCENT_COLORS, DEFAULT_TELEGRAM_SOURCES } from '../shared/types';
 import { BottomNav, type AppTab } from './components/BottomNav';
 import { ChannelsScreen } from './components/ChannelsScreen';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -62,6 +64,7 @@ import {
   loadUserProfileInfo,
   loadRatingsFromCloud,
   logoutUser,
+  normalizeTelegramSourcePrefs,
   removeFavoriteFromCloud,
   removeProgressFromCloud,
   removeRatingFromCloud,
@@ -82,6 +85,31 @@ const THEME_COLORS: Record<ThemeMode, string> = {
 };
 const ACCENT_IDS: AccentColor[] = ['purple', 'pink', 'blue', 'orange', 'green', 'red'];
 const HIDDEN_STORAGE_KEY = 'yucine-hidden-channels';
+const TELEGRAM_SOURCES_STORAGE_KEY = 'yucine-telegram-sources';
+
+function getInitialTelegramSources(): TelegramSourcePrefs {
+  try {
+    return (
+      normalizeTelegramSourcePrefs(JSON.parse(localStorage.getItem(TELEGRAM_SOURCES_STORAGE_KEY) || 'null')) ||
+      { ...DEFAULT_TELEGRAM_SOURCES }
+    );
+  } catch { return { ...DEFAULT_TELEGRAM_SOURCES }; }
+}
+
+function saveTelegramSourcesLocal(sources: TelegramSourcePrefs) {
+  try { localStorage.setItem(TELEGRAM_SOURCES_STORAGE_KEY, JSON.stringify(sources)); } catch { /* ignore */ }
+}
+
+function kindOfItem(v: { channelId: string; telegramKind?: TelegramSourceKind }): TelegramSourceKind {
+  if (v.telegramKind) return v.telegramKind;
+  if (v.channelId === 'saved') return 'saved';
+  if (v.channelId.startsWith('chat_')) return 'group';
+  return 'channel';
+}
+
+function sourceKindEnabled(kind: TelegramSourceKind, sources: TelegramSourcePrefs): boolean {
+  return kind === 'channel' ? sources.channels : kind === 'group' ? sources.groups : sources.saved;
+}
 
 function getInitialHidden(): HiddenChannel[] {
   try {
@@ -171,8 +199,9 @@ function YuCineApp() {
     }
   });
 
-  const [prefs, setPrefs] = useState<UserPreferences>({ ...DEFAULT_PREFERENCES, hiddenChannels: getInitialHidden(), theme: getInitialTheme(), accentColor: getInitialAccent() });
+  const [prefs, setPrefs] = useState<UserPreferences>({ ...DEFAULT_PREFERENCES, hiddenChannels: getInitialHidden(), telegramSources: getInitialTelegramSources(), theme: getInitialTheme(), accentColor: getInitialAccent() });
   const hiddenIdsRef = useRef<Set<string>>(new Set(getInitialHidden().map((c) => c.id)));
+  const telegramSourcesRef = useRef<TelegramSourcePrefs>(getInitialTelegramSources());
   const hydratedUidRef = useRef<string>('');
   const featuredRef = useRef<VideoItem | null>(null);
   const [activeTab, setActiveTab] = useState<AppTab>('home');
@@ -264,15 +293,22 @@ function YuCineApp() {
 
   // Home do Telegram: canais + busca vazia + videos recentes de varios canais
   // seguidos em paralelo, mesclados. Nao depende so de search('').
-  const loadTelegramHome = useCallback(async () => {
+  const loadTelegramHome = useCallback(async (replace = false) => {
+    const sources = telegramSourcesRef.current;
+    if (!sources.channels && !sources.groups && !sources.saved) {
+      setTgChannels([]);
+      setHomeTgVideos([]);
+      return [];
+    }
     setTelegramLoading(true);
     try {
       const [channels, searchItems] = await Promise.all([
-        fetchTelegramChannels(),
-        searchTelegramApi('').catch(() => [] as VideoItem[]),
+        fetchTelegramChannels(sources),
+        searchTelegramApi('', undefined, sources).catch(() => [] as VideoItem[]),
       ]);
       setTgChannels(channels);
-      if (searchItems.length > 0) setHomeTgVideos((prev) => stableMergeVideos(prev, searchItems));
+      if (replace) setHomeTgVideos(searchItems.filter(longEnough));
+      else if (searchItems.length > 0) setHomeTgVideos((prev) => stableMergeVideos(prev, searchItems));
 
       const targets = channels.filter((c) => (c.source === 'telegram' || !c.source) && !hiddenIdsRef.current.has(c.id)).slice(0, 14);
       const settled = await Promise.allSettled(
@@ -298,7 +334,8 @@ function YuCineApp() {
         seen.add(item.videoKey);
         merged.push(item);
       }
-      if (merged.length > 0) setHomeTgVideos((prev) => stableMergeVideos(prev, merged));
+      if (merged.length > 0) setHomeTgVideos((prev) => (replace ? merged.filter(longEnough) : stableMergeVideos(prev, merged)));
+      else if (replace) setHomeTgVideos([]);
       return channels;
     } finally {
       setTelegramLoading(false);
@@ -368,7 +405,7 @@ function YuCineApp() {
     let cancelled = false;
     const hydrate = async () => {
       const [profilePrefs, favs, userLists, userRatings, prog, profileInfo] = await Promise.all([
-        loadOrCreateProfile(user).catch(() => ({ ...DEFAULT_PREFERENCES, theme: getInitialTheme(), accentColor: getInitialAccent(), hiddenChannels: getInitialHidden() })),
+        loadOrCreateProfile(user).catch(() => ({ ...DEFAULT_PREFERENCES, theme: getInitialTheme(), accentColor: getInitialAccent(), hiddenChannels: getInitialHidden(), telegramSources: getInitialTelegramSources() })),
         listFavoritesFromCloud(user.uid).catch((): VideoItem[] => []),
         loadListsFromCloud(user.uid).catch((): UserWatchList[] => []),
         loadRatingsFromCloud(user.uid).catch((): Record<string, UserRatingRecord> => ({})),
@@ -405,6 +442,11 @@ function YuCineApp() {
           localStorage.removeItem('yucine-guest-state');
         }
       } catch { /* ignore guest merge errors */ }
+      const accountSources = normalizeTelegramSourcePrefs(profilePrefs.telegramSources) || getInitialTelegramSources();
+      profilePrefs.telegramSources = accountSources;
+      telegramSourcesRef.current = accountSources;
+      saveTelegramSourcesLocal(accountSources);
+      void saveUserPreferences(user.uid, { telegramSources: accountSources }).catch(() => undefined);
       const mergedHidden = [...(profilePrefs.hiddenChannels || [])];
       for (const c of getInitialHidden()) if (!mergedHidden.some((h) => h.id === c.id)) mergedHidden.push(c);
       setPrefs({ ...profilePrefs, hiddenChannels: mergedHidden });
@@ -438,12 +480,17 @@ function YuCineApp() {
 
   // Combined and deduplicated home feed (identical movies across channels merged into 1 card)
   const hiddenIds = useMemo(() => new Set((prefs.hiddenChannels || []).map((c) => c.id)), [prefs.hiddenChannels]);
-  const visibleChannels = useMemo(() => tgChannels.filter((c) => !hiddenIds.has(c.id)), [tgChannels, hiddenIds]);
+  const telegramSources = prefs.telegramSources || DEFAULT_TELEGRAM_SOURCES;
+  const visibleChannels = useMemo(
+    () => tgChannels.filter((c) => !hiddenIds.has(c.id) && sourceKindEnabled(c.kind || kindOfItem({ channelId: c.id }), telegramSources)),
+    [tgChannels, hiddenIds, telegramSources]
+  );
   const visiblePublicSources = useMemo(() => publicSources.filter((c) => !hiddenIds.has(c.id)), [publicSources, hiddenIds]);
   const stripHidden = useCallback((items: VideoItem[]) => items
     .filter((v) => !hiddenIds.has(v.channelId))
-    .map((v) => v.alternatives ? { ...v, alternatives: v.alternatives.filter((a) => !hiddenIds.has(a.channelId)) } : v),
-  [hiddenIds]);
+    .filter((v) => (v.source !== 'telegram' && v.source !== 'drive') || sourceKindEnabled(kindOfItem(v), telegramSources))
+    .map((v) => v.alternatives ? { ...v, alternatives: v.alternatives.filter((a) => !hiddenIds.has(a.channelId) && sourceKindEnabled(kindOfItem(a), telegramSources)) } : v),
+  [hiddenIds, telegramSources]);
 
   const homeCombined = useMemo(() => {
     // Telegram primeiro (com capa na frente), outras fontes depois.
@@ -458,8 +505,14 @@ function YuCineApp() {
   }, [homeCombined, completedKeys]);
 
   const continueItems = useMemo(() => {
+    const kindByChannel = new Map(tgChannels.map((c) => [c.id, c.kind || kindOfItem({ channelId: c.id })]));
     return history
       .filter((h) => !hiddenIds.has(h.channelId) && !h.completed && h.positionSec > 5)
+      .filter((h) => {
+        if (h.source !== 'telegram' && h.source !== 'drive') return true;
+        const kind = kindByChannel.get(h.channelId) || (h.channelId === 'saved' || h.channelId.startsWith('chat_') ? kindOfItem(h) : null);
+        return !kind || sourceKindEnabled(kind, telegramSources);
+      })
       .slice(0, 12)
       .map((h) => ({
         ...h,
@@ -476,15 +529,23 @@ function YuCineApp() {
           year: h.year,
         } satisfies VideoItem,
       }));
-  }, [history]);
+  }, [history, hiddenIds, tgChannels, telegramSources]);
 
   const featuredCandidate = homeCombined.find((v) => (v.source === 'telegram' || v.source === 'drive') && v.posterUrl) || homeCombined.find((v) => v.posterUrl) || homeCombined[0] || null;
-  if (featuredCandidate && (!featuredRef.current || hiddenIds.has(featuredRef.current.channelId))) {
+  if (
+    featuredCandidate &&
+    (!featuredRef.current ||
+      hiddenIds.has(featuredRef.current.channelId) ||
+      !sourceKindEnabled(kindOfItem(featuredRef.current), telegramSources))
+  ) {
     featuredRef.current = featuredCandidate;
   }
-  const featuredVideo = featuredRef.current && !hiddenIds.has(featuredRef.current.channelId)
-    ? featuredRef.current
-    : featuredCandidate;
+  const featuredVideo =
+    featuredRef.current &&
+    !hiddenIds.has(featuredRef.current.channelId) &&
+    sourceKindEnabled(kindOfItem(featuredRef.current), telegramSources)
+      ? featuredRef.current
+      : featuredCandidate;
   const catalogItems = useMemo(() => homeCombined, [homeCombined]);
 
   // Pre-carrega o comeco dos primeiros cards visiveis (destaque,
@@ -504,6 +565,7 @@ function YuCineApp() {
     const bySeries = new Map<string, VideoItem[]>();
     for (const item of homeTgVideos) {
       if (hiddenIds.has(item.channelId)) continue;
+      if (!sourceKindEnabled(kindOfItem(item), telegramSources)) continue;
       if (!item.seriesKey || !item.episodeNumber) continue;
       if (!(item.duration >= 60 && item.duration <= 15 * 60)) continue; // novelinha so ate 15 minutos
       const list = bySeries.get(item.seriesKey) || [];
@@ -528,7 +590,7 @@ function YuCineApp() {
       groups.push({ seriesKey, title, posterUrl, audioType, episodes: sorted });
     }
     return groups.sort((a, b) => Number(Boolean(b.posterUrl)) - Number(Boolean(a.posterUrl)) || b.episodes.length - a.episodes.length);
-  }, [homeTgVideos, hiddenIds]);
+  }, [homeTgVideos, hiddenIds, telegramSources]);
 
   // Sugestoes da tela de pesquisa vazia: Filmes e Series aleatorios dos
   // canais nao ocultos (homeCombined ja vem sem canal oculto).
@@ -562,9 +624,17 @@ function YuCineApp() {
           setSearchResults([]);
           return;
         }
+        if (isTgChannel) {
+          const known = tgChannels.find((c) => c.id === sourceId);
+          const kind = known?.kind || kindOfItem({ channelId: sourceId });
+          if (!sourceKindEnabled(kind, telegramSourcesRef.current)) {
+            setSearchResults([]);
+            return;
+          }
+        }
         if (sourceId === 'all') {
           if (telegramStatus.connected && user && !user.isAnonymous) {
-            tasks.push(searchTelegramApi(q));
+            tasks.push(searchTelegramApi(q, undefined, telegramSourcesRef.current));
           }
           tasks.push(fetchPublicCatalog(q, 'all', 18));
         } else if (isTgChannel) {
@@ -583,12 +653,15 @@ function YuCineApp() {
             if (list[i]) merged.push(list[i]);
           }
         }
-        setSearchResults(groupDuplicateVideos(merged.filter(longEnough).filter((v) => !hiddenIdsRef.current.has(v.channelId)).map((v) => v.alternatives ? { ...v, alternatives: v.alternatives.filter((a) => !hiddenIdsRef.current.has(a.channelId)) } : v)));
+        setSearchResults(groupDuplicateVideos(merged.filter(longEnough)
+          .filter((v) => !hiddenIdsRef.current.has(v.channelId))
+          .filter((v) => (v.source !== 'telegram' && v.source !== 'drive') || sourceKindEnabled(kindOfItem(v), telegramSourcesRef.current))
+          .map((v) => v.alternatives ? { ...v, alternatives: v.alternatives.filter((a) => !hiddenIdsRef.current.has(a.channelId) && sourceKindEnabled(kindOfItem(a), telegramSourcesRef.current)) } : v)));
       } finally {
         setSearchLoading(false);
       }
     },
-    [telegramStatus.connected, user]
+    [telegramStatus.connected, user, tgChannels]
   );
 
   // Direct streaming player launcher (uses cached mediaToken synchronously to preserve user gesture)
@@ -797,14 +870,41 @@ function YuCineApp() {
   };
 
   const handleUpdatePrefs = async (patch: Partial<UserPreferences>) => {
+    const nextSources = patch.telegramSources
+      ? normalizeTelegramSourcePrefs(patch.telegramSources)
+      : null;
+    if (nextSources) patch = { ...patch, telegramSources: nextSources };
     setPrefs((prev) => ({ ...prev, ...patch }));
     try {
       if (patch.theme) localStorage.setItem(THEME_STORAGE_KEY, patch.theme);
       if (patch.accentColor) localStorage.setItem(ACCENT_STORAGE_KEY, patch.accentColor);
       if (patch.hiddenChannels) saveHiddenLocal(patch.hiddenChannels);
+      if (nextSources) saveTelegramSourcesLocal(nextSources);
     } catch { /* ignore */ }
     if (user) {
       await saveUserPreferences(user.uid, patch).catch(() => undefined);
+    }
+    if (nextSources) {
+      telegramSourcesRef.current = nextSources;
+      featuredRef.current = null;
+      if (selectedChannel && !sourceKindEnabled(selectedChannel.kind || kindOfItem({ channelId: selectedChannel.id }), nextSources)) {
+        setSelectedChannel(null);
+      }
+      if (searchSource !== 'all' && !['mec', 'nasa', 'pexels', 'pixabay'].includes(searchSource)) {
+        const known = tgChannels.find((c) => c.id === searchSource);
+        const kind = known?.kind || kindOfItem({ channelId: searchSource });
+        if (!sourceKindEnabled(kind, nextSources)) setSearchSource('all');
+      }
+      setSearchResults([]);
+      setHasSearched(false);
+      if (telegramStatus.connected && user && !user.isAnonymous) {
+        setTgChannels([]);
+        setHomeTgVideos([]);
+        await loadTelegramHome(true);
+      } else {
+        setTgChannels((prev) => prev.filter((c) => sourceKindEnabled(c.kind || kindOfItem({ channelId: c.id }), nextSources)));
+        setHomeTgVideos((prev) => prev.filter((v) => sourceKindEnabled(kindOfItem(v), nextSources)));
+      }
     }
   };
 
