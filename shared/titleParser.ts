@@ -1,4 +1,5 @@
 import type { AudioType } from './types.js';
+import { isCodeJunkTitle } from './workFilter.js';
 
 export interface ParsedTitleResult {
   cleanTitle: string;
@@ -80,7 +81,8 @@ function titleCasePretty(text: string): string {
  * grupo de release nem separadores de arquivo. Ano é extraído à parte
  * por parseCleanMediaTitle/cleanSeriesName; aqui ele só sai do nome.
  */
-export function cleanWorkTitle(rawTitle: string): string {
+function cleanWorkTitleUncached(rawTitle: string): string {
+  if (isCodeJunkTitle(rawTitle)) return '';
   let text = String(rawTitle || '').normalize('NFKC')
     .replace(/https?:\/\/\S+/gi, ' ')
     .replace(/t\.me\/\S+/gi, ' ')
@@ -232,7 +234,7 @@ export interface CleanSeriesName {
 // vira titulo "Show", temporada 2, ano 2020. Dublado/qualidade/temporada
 // nunca fazem parte do nome exibido nem da identidade da serie, para as
 // pastas de temporadas diferentes agruparem numa serie so.
-export function cleanSeriesName(rawName: string): CleanSeriesName {
+function cleanSeriesNameUncached(rawName: string): CleanSeriesName {
   const raw = normalizeSeasonText(rawName || '');
   const audioType = detectAudioType(raw);
   let text = raw
@@ -286,7 +288,7 @@ export function normalizeSeriesKey(rawSeries: string): string {
   );
 }
 
-export function parseEpisodeMetadata(rawText: string): {
+function parseEpisodeMetadataUncached(rawText: string): {
   seriesTitle?: string;
   seriesKey?: string;
   seasonNumber?: number;
@@ -432,7 +434,7 @@ export function parseEpisodeMetadata(rawText: string): {
   };
 }
 
-export function parseCleanMediaTitle(rawTitle: string, rawContext = ''): ParsedTitleResult {
+function parseCleanMediaTitleUncached(rawTitle: string, rawContext = ''): ParsedTitleResult {
   const combined = `${rawTitle || ''} ${rawContext || ''}`.trim();
   const audioType = detectAudioType(combined);
   const fromTitle = parseEpisodeMetadata(rawTitle);
@@ -466,7 +468,7 @@ export function parseCleanMediaTitle(rawTitle: string, rawContext = ''): ParsedT
       ? seasonOnly.title
       : cleanWorkTitle(rawText.replace(/\b(?:canal|sinopse)\b/gi, ' '));
   if (text.length < 2) {
-    text = cleanWorkTitle(rawContext || '') || 'Vídeo';
+    text = cleanWorkTitle(rawContext || '');
   }
   const cleanTitle = text.slice(0, 120).trim();
   const displayTitle = cleanTitle;
@@ -501,4 +503,55 @@ export function parseCleanMediaTitle(rawTitle: string, rawContext = ''): ParsedT
     canonicalKey,
     ...(namedEpisode.episodeNumber ? namedEpisode : {}),
   };
+}
+
+
+// Cache limitado: agrupar/vincular repete o mesmo título muitas vezes e
+// reparsear tudo a cada atualização de fonte travava o toque.
+const cleanWorkTitleCache = new Map<string, string>();
+export function cleanWorkTitle(rawTitle: string): string {
+  const key = String(rawTitle || '');
+  const cached = cleanWorkTitleCache.get(key);
+  if (cached !== undefined) return cached;
+  const result = cleanWorkTitleUncached(key);
+  if (cleanWorkTitleCache.size > 6000) cleanWorkTitleCache.clear();
+  cleanWorkTitleCache.set(key, result);
+  return result;
+}
+
+const cleanSeriesNameCache = new Map<string, CleanSeriesName>();
+export function cleanSeriesName(rawName: string): CleanSeriesName {
+  const key = String(rawName || '');
+  const cached = cleanSeriesNameCache.get(key);
+  if (cached) return { ...cached };
+  const result = cleanSeriesNameUncached(key);
+  if (cleanSeriesNameCache.size > 4000) cleanSeriesNameCache.clear();
+  cleanSeriesNameCache.set(key, result);
+  return { ...result };
+}
+
+const episodeMetadataCache = new Map<string, ReturnType<typeof parseEpisodeMetadataUncached>>();
+export function parseEpisodeMetadata(rawText: string): ReturnType<typeof parseEpisodeMetadataUncached> {
+  const key = String(rawText || '');
+  if (key.length > 2000) return parseEpisodeMetadataUncached(key);
+  const cached = episodeMetadataCache.get(key);
+  if (cached) return { ...cached };
+  const result = parseEpisodeMetadataUncached(key);
+  if (episodeMetadataCache.size > 4000) episodeMetadataCache.clear();
+  episodeMetadataCache.set(key, result);
+  return { ...result };
+}
+
+const cleanMediaTitleCache = new Map<string, ParsedTitleResult>();
+export function parseCleanMediaTitle(rawTitle: string, rawContext = ''): ParsedTitleResult {
+  const title = String(rawTitle || '');
+  const context = String(rawContext || '');
+  if (title.length + context.length > 2500) return parseCleanMediaTitleUncached(title, context);
+  const key = `${title}\0${context}`;
+  const cached = cleanMediaTitleCache.get(key);
+  if (cached) return { ...cached };
+  const result = parseCleanMediaTitleUncached(title, context);
+  if (cleanMediaTitleCache.size > 6000) cleanMediaTitleCache.clear();
+  cleanMediaTitleCache.set(key, result);
+  return { ...result };
 }

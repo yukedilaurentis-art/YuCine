@@ -48,7 +48,7 @@ const GENERIC_WORDS = new Set([
   'master', 'playlist', 'manifest', 'output', 'chunklist', 'segment', 'seg',
   'chunk', 'fragment', 'init', 'variant', 'audio', 'áudio', 'subtitle', 'legenda',
   'thumb', 'thumbnail', 'poster', 'capa', 'cover', 'image', 'imagem', 'foto',
-  'documento', 'document', 'programa', 'pacote', 'trilha', 'link', 'clique', 'aqui', 'abrir', 'ver', 'agora',
+  'documento', 'document', 'programa', 'pacote', 'trilha', 'generico', 'generica', 'generic', 'sem', 'nome', 'titulo', 'untitled', 'link', 'clique', 'aqui', 'abrir', 'ver', 'agora',
   'drive', 'google', 'pasta', 'folder', 'catalogo', 'catálogo', 'colecao',
   'coleção', 'downloads', 'arquivos', 'videos', 'vídeos', 'filmes', 'series',
   'séries', 'novela', 'anime', 'trailer', 'teaser', 'sample', 'preview',
@@ -68,21 +68,72 @@ function titleWords(title: string): string[] {
     .filter(Boolean);
 }
 
+/**
+ * Trecho de JavaScript/CSS/JSON minificado que vazou do script da página
+ * para o título/contexto do link. Não é nome específico de filme/série:
+ * "a return a?a height/a rows:0 SUa=function..." nunca aparece. Título
+ * normal com dois-pontos, interrogação, barra ou parênteses continua.
+ */
+export function isCodeJunkTitle(rawTitle?: string): boolean {
+  const title = String(rawTitle || '').replace(/\s+/g, ' ').trim();
+  if (!title) return false;
+  if (/<\/?[a-z][^>]*>/i.test(title)) return true;
+  if (/\b(?:function\s*\(|function\s+[A-Za-z_$]|[=:(,]\s*function\b|=>|\b(?:var|let|const)\s+[A-Za-z_$][\w$]*\s*=|\b(?:if|for|while|switch|catch)\s*\(|\bconsole\.\w+\s*\(|\b(?:document|window|Math)\.\w+)/.test(title)) return true;
+  if (/\breturn\b/i.test(title) && /[?:;=(){}[\]*\\/]/.test(title)) return true;
+  if (/\b(?:undefined|null|typeof|instanceof|prototype|constructor)\b/i.test(title)
+    && /[=?:;(){}[\].]/.test(title)) return true;
+  // CSS/JSON/config: propriedade: valor; outra: valor.
+  if (/(?:^|[\s{;"'])(?:width|height|rows|cols|margin|padding|display|position|background|color|font-size|line-height|opacity|z-index|overflow|flex|grid|border|top|left|right|bottom)\s*:\s*(?:\d|#|"|')/i.test(title)) return true;
+  if (/[{;]\s*"?[A-Za-z][\w-]*"?\s*:\s*[^\s}]+\s*[;}]/.test(title)) return true;
+  if (/\b[A-Za-z_$][\w$]*\s*=\s*(?:[A-Za-z_$][\w$]*|\d|"|'|\(|\{|\[)/.test(title)
+    && /[?:;{}()\[\]*\\/]/.test(title)) return true;
+  const tokens = title.split(/\s+/).filter(Boolean);
+  const symbols = (title.match(/[?:;=(){}[\]<>*\\/|+&^%$#@~`]/g) || []).length;
+  const codeWords = tokens.filter((token) =>
+    /^(?:return|function|var|let|const|if|else|for|while|switch|case|break|continue|new|typeof|instanceof|undefined|null|true|false|this|void|delete|in|of)$/i.test(token.replace(/[^A-Za-z]/g, ''))).length;
+  if (codeWords >= 2 && symbols >= 2) return true;
+  if (symbols >= 5 && symbols / Math.max(1, title.length) > 0.045) return true;
+  // Minificado: muitos tokens curtíssimos/misturados, quase sem palavra
+  // legível de título, grudados com operador.
+  if (tokens.length >= 6 && symbols >= 3) {
+    const tinyOrMixed = tokens.filter((token) => {
+      const bare = token.replace(/[^A-Za-zÀ-ÿ0-9]/g, '');
+      return bare.length <= 3
+        || (/[a-z]/.test(bare) && /[A-Z]/.test(bare) && bare.length <= 6)
+        || (/\d/.test(bare) && /[A-Za-z]/.test(bare));
+    }).length;
+    if (tinyOrMixed / tokens.length >= 0.55) return true;
+  }
+  return false;
+}
+
 function looksRandomToken(word: string): boolean {
   if (/^\d+$/.test(word)) return true; // número pelado não é título
   if (/^[0-9a-f]{8,}$/i.test(word)) return true; // hash/hex
+  if (/^(?:qwerty|asdf|zxcv|abcdef|abc123|123abc|test|teste|sample|demo|unknown|desconhecido)/.test(word)) return true;
+  if (word.length >= 7 && /(.)\1{3,}/.test(word)) return true;
+  const letters = word.replace(/[^a-z]/g, '');
+  const vowels = (letters.match(/[aeiouy]/g) || []).length;
+  if (letters.length >= 6 && vowels / letters.length < 0.18) return true;
+  if (letters.length >= 11 && vowels / letters.length < 0.28) return true;
+  if (/[^aeiouy]{5,}/.test(letters)) return true;
   if (word.length >= 12 && !/[aeiou]/.test(word)) return true; // consoante pura
-  if (word.length >= 16 && /\d/.test(word) && /[a-z]/.test(word)) return true;
+  if (word.length >= 10 && /\d/.test(word) && /[a-z]/.test(word)) return true;
   return false;
 }
 
 /** Título de obra de verdade: nome de filme/série, não arquivo aleatório. */
 export function isWorkTitle(rawTitle?: string): boolean {
   let title = String(rawTitle || '').trim();
-  if (!title) return false;
+  if (!title || isCodeJunkTitle(title)) return false;
   if (hasNonVideoExtension(title)) return false;
   title = title.replace(VIDEO_EXT_RE, '').trim();
   if (/^https?:\/\//i.test(title)) return false;
+  if (/[@#]/.test(title) || /\b[a-z0-9-]+\.(?:com|net|org|br|io|tv|me|cc|xyz)\b/i.test(title)) return false;
+  if (/^(?:img|vid|mov|dsc|pxl|wa|whatsapp|screen|gravacao|gravação)[-_ ]?\d/i.test(title)) return false;
+  // Legenda/frase comprida do Telegram ou texto da página não é nome de
+  // obra. Catálogo oficial não passa por este filtro de fonte.
+  if (title.length > 110) return false;
   if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(title)) return false; // UUID
   // Segmento/pedaço de stream nunca é obra.
   if (/^(seg|segment|chunk|fragment|part|init|index|master|playlist|variant|audio|video|subtitles?|thumb|poster)[-_ ]?\d*$/i.test(title)) return false;
@@ -95,6 +146,7 @@ export function isWorkTitle(rawTitle?: string): boolean {
   if ((title.match(/#/g) || []).length >= 2) return false;
   const words = titleWords(title);
   if (!words.length) return false;
+  if (words.length > 11) return false;
   const meaningful = words.filter((w) =>
     !GENERIC_WORDS.has(w) && !/^(19|20)\d{2}$/.test(w) && !/^\d{3,4}p$/.test(w)
     && !/^s\d{1,2}e\d{1,3}$/i.test(w) && !/^\d{1,2}x\d{1,3}$/i.test(w)
@@ -121,6 +173,12 @@ export function isWorkTitle(rawTitle?: string): boolean {
   });
   if (gibberish.length && gibberish.length >= originalTokens.length) return false;
   if (meaningful.length >= 3 && readable.length / meaningful.length < 0.5) return false;
+  if (meaningful.length >= 3 && meaningful.every((w) => w.length <= 3)) return false;
+  // Token colado em camelCase/código (nome de arquivo aleatório) não vira
+  // título só porque tem vogais por acaso.
+  const originalWords = title.split(/[^A-Za-zÀ-ÿ0-9]+/).filter(Boolean);
+  if (originalWords.some((w) => w.length >= 9 && (w.match(/[a-zà-ÿ][A-ZÀ-Þ]/g) || []).length >= 2)) return false;
+  if (originalWords.some((w) => w.length >= 8 && /[A-ZÀ-Þ]/.test(w.slice(1)) && /[a-zà-ÿ]/.test(w) && !/[aeiouáéíóúâêôãõàAEIOU]/i.test(w))) return false;
   return true;
 }
 
@@ -135,7 +193,9 @@ export interface SourceWorkLike {
   source?: string;
   titleIsCustom?: boolean;
   documentLink?: boolean;
+  provenVideo?: boolean;
   channelName?: string;
+  posterSearchTitle?: string;
   description?: string;
   duration?: number;
   catalogOnly?: boolean;
@@ -162,7 +222,11 @@ function streamTargetExt(streamUrl?: string): string {
  */
 export function isRealSourceWork(item: SourceWorkLike): boolean {
   if (!item || typeof item !== 'object') return false;
-  if (item.episodes?.length) return item.episodes.some(isRealSourceWork);
+  if (item.episodes?.length) {
+    const parentTitle = [item.title, item.seriesTitle, item.folderName, item.posterSearchTitle]
+      .some((value) => isWorkTitle(value));
+    return parentTitle && item.episodes.some(isRealSourceWork);
+  }
   if (isNonVideoMime(item.mimeType)) return false;
   if (item.rawTitle && hasNonVideoExtension(item.rawTitle)) return false;
   const stream = String(item.streamUrl || '');
@@ -177,12 +241,19 @@ export function isRealSourceWork(item: SourceWorkLike): boolean {
     try {
       const inner = new URL(stream, 'https://yucine.invalid').searchParams.get('url') || '';
       const innerUrl = new URL(inner);
+      const named = /[?&](?:file|video|stream|source|manifest|hls|dash|playurl|video_?url)=([^&]+)/i.exec(innerUrl.search);
+      let namedProof = false;
+      if (named) {
+        try { namedProof = VIDEO_EXT_RE.test(decodeURIComponent(named[1]).split(/[?#]/)[0]); } catch { namedProof = false; }
+      }
       webInnerProof = VIDEO_EXT_RE.test(innerUrl.pathname)
         || /\/(?:hls|dash|manifest|playlist|stream)\/[^/]+$/i.test(innerUrl.pathname)
-        || /(?:^|[?&])(?:format|type|output|ext)=(?:m3u8|mpd|mp4|webm|mov|mkv|hls|dash)\b/i.test(innerUrl.search);
+        || /(?:^|[?&])(?:format|type|output|ext)=(?:m3u8|mpd|mp4|webm|mov|mkv|hls|dash)\b/i.test(innerUrl.search)
+        || namedProof;
     } catch { webInnerProof = false; }
   }
-  const playableProof = /^\/api\/(telegram|drive)\/(stream|transcode)\b/.test(stream)
+  const playableProof = item.provenVideo === true
+    || /^\/api\/(telegram|drive)\/(stream|transcode)\b/.test(stream)
     || webInnerProof
     || (!stream.startsWith('/api/web-source/') && (VIDEO_EXT_RE.test(`.${ext}`)
       || mime.startsWith('video/')
@@ -190,7 +261,9 @@ export function isRealSourceWork(item: SourceWorkLike): boolean {
       || mime.includes('dash+xml')));
   if (!playableProof) return false;
   if (item.titleIsCustom && isWorkTitle(item.title)) return true;
-  if (item.documentLink) return true;
+  // PDF/site/Drive sem nome específico não aparece, mesmo sendo vídeo
+  // real: documentLink não transforma código lixo/genérico em obra.
+  // Se outro campo guarda o nome real, ele salva o item abaixo.
   const channel = String(item.channelName || '').trim().toLowerCase();
   const series = String(item.seriesTitle || '').trim();
   const folder = String(item.folderName || '').trim();
@@ -201,7 +274,9 @@ export function isRealSourceWork(item: SourceWorkLike): boolean {
     || (folder && isWorkTitle(folder))
     || (series && series.toLowerCase() === channel && isWorkTitle(series)))) return true;
   if (folder && isWorkTitle(folder) && item.episodeNumber) return true;
-  if (isWorkTitle(item.title) || isWorkTitle(item.rawTitle)) return true;
+  if (isWorkTitle(item.title) || isWorkTitle(item.rawTitle)
+    || isWorkTitle(item.posterSearchTitle) || isWorkTitle(series)
+    || isWorkTitle(folder)) return true;
   // Título antes do link guardado na descrição (PDF/site): arquivo com
   // nome genérico continua sendo a obra titulada, não some da fonte.
   const contextTitle = String(item.description || '').split('\n')[0]?.trim() || '';

@@ -103,6 +103,7 @@ export interface VideoItem {
   // Link que a pessoa importou de PDF/arquivo/site: vídeo real provado
   // aparece mesmo sem título no documento; título vem do arquivo/catálogo.
   documentLink?: boolean;
+  provenVideo?: boolean;
   // Título de exibição já é o oficial brasileiro (metadado PT-BR),
   // ou ainda é o original interno aguardando metadado PT-BR.
   titleLanguage?: 'pt' | 'original';
@@ -181,7 +182,8 @@ export interface WebSource {
   // título/contexto e tipo; o conteúdo resolve sob demanda ao assistir.
   driveIndex?: DriveIndexEntry[];
   driveLinkCount?: number;
-  // Todos os links de mídia achados na fonte (Drive + vídeos independentes).
+  // Contagem exibida de links: somente links do Drive. Vídeo de servidor
+  // externo/site nunca entra nesta contagem.
   linkCount?: number;
   driveIndexUpdatedAt?: number;
   driveIndexComplete?: boolean;

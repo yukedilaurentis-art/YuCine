@@ -5,18 +5,20 @@
 
 import { officialPtTitle } from './ptTitles.js';
 import { cleanWorkTitle } from './titleParser.js';
-import { isWorkTitle } from './workFilter.js';
+import { isCodeJunkTitle, isWorkTitle } from './workFilter.js';
 
 export function workDisplayTitle(item: {
   title?: string; seriesTitle?: string; channelName?: string; titleIsCustom?: boolean;
   rawTitle?: string; folderName?: string; description?: string; episodeNumber?: number;
-  source?: string; videoKey?: string;
+  source?: string; videoKey?: string; posterSearchTitle?: string;
 }): string {
   const raw = (item.seriesTitle && item.seriesTitle !== item.channelName && item.title === item.seriesTitle
     ? item.seriesTitle : item.title || item.seriesTitle || '').trim();
-  if (item.titleIsCustom) return raw;
+  if (item.titleIsCustom && raw && !isCodeJunkTitle(raw)) return raw;
   // Card do catálogo já tem nome oficial (inclusive número, tipo 1917).
-  if (item.source === 'catalog' && !(item.videoKey || '').includes('_fonte_')) {
+  // Se o nome salvo é código lixo, cai para o nome real guardado abaixo.
+  if (item.source === 'catalog' && !(item.videoKey || '').includes('_fonte_')
+    && raw && !isCodeJunkTitle(raw)) {
     return officialPtTitle(cleanWorkTitle(raw) || raw);
   }
   // Nome igual ao do catálogo vincula; na tela só o nome real limpo.
@@ -27,13 +29,14 @@ export function workDisplayTitle(item: {
     item.seriesTitle && item.seriesTitle !== item.channelName ? item.seriesTitle : '',
     item.folderName || '',
     item.rawTitle || '',
+    item.posterSearchTitle || '',
     (item.description || '').split('\n')[0] || '',
   ];
   for (const candidate of candidates) {
     const clean = cleanWorkTitle(candidate || '');
     if (clean && isWorkTitle(clean)) return officialPtTitle(clean);
   }
-  return item.episodeNumber ? 'Série' : 'Filme';
+  return '';
 }
 
 export interface EpisodeTitleParts {
@@ -48,6 +51,7 @@ export interface EpisodeTitleParts {
   description?: string;
   source?: string;
   videoKey?: string;
+  posterSearchTitle?: string;
 }
 
 export function cleanEpisodeLabel(seasonNumber?: number, episodeNumber?: number): string {
@@ -58,16 +62,28 @@ export function cleanEpisodeLabel(seasonNumber?: number, episodeNumber?: number)
 }
 
 function cleanSeriesDisplayName(item: EpisodeTitleParts): string {
-  const raw = (item.seriesTitle && item.seriesTitle !== item.channelName
-    ? item.seriesTitle
-    : item.title || item.seriesTitle || '').trim();
-  // Legenda só de episódio ("13x1", "Temporada 2 Ep 3", "?") não é nome.
-  if (!raw || /^[?\s._\-–—:|,[\](){}0-9xX]+$/.test(raw)) return '';
-  if (/^(?:temporada|season|series|temp|epis[oó]dio|episode|cap[ií]tulo|parte)\b/i.test(raw)
-    && /\d/.test(raw) && raw.replace(/[^a-zà-ÿ]/gi, '').length <= 12) return '';
-  const clean = cleanWorkTitle(raw).slice(0, 90);
-  if (!item.titleIsCustom && clean && !isWorkTitle(clean)) return '';
-  return item.titleIsCustom ? raw.replace(/\s+/g, ' ').slice(0, 90) : officialPtTitle(clean);
+  const candidates = [
+    item.seriesTitle && item.seriesTitle !== item.channelName ? item.seriesTitle : '',
+    item.title || '',
+    item.folderName || '',
+    item.rawTitle || '',
+    item.posterSearchTitle || '',
+    (item.description || '').split('\n')[0] || '',
+    item.seriesTitle || '',
+  ];
+  for (const candidate of candidates) {
+    const raw = String(candidate || '').trim();
+    // Legenda só de episódio ("13x1", "Temporada 2 Ep 3", "?") ou código
+    // lixo não é nome; outro campo com nome real ainda salva a série.
+    if (!raw || isCodeJunkTitle(raw) || /^[?\s._\-–—:|,[\](){}0-9xX]+$/.test(raw)) continue;
+    if (/^(?:temporada|season|series|temp|epis[oó]dio|episode|cap[ií]tulo|parte)\b/i.test(raw)
+      && /\d/.test(raw) && raw.replace(/[^a-zà-ÿ]/gi, '').length <= 12) continue;
+    const clean = cleanWorkTitle(raw).slice(0, 90);
+    if (!item.titleIsCustom && (!clean || !isWorkTitle(clean))) continue;
+    return item.titleIsCustom && !isCodeJunkTitle(raw)
+      ? raw.replace(/\s+/g, ' ').slice(0, 90) : officialPtTitle(clean);
+  }
+  return '';
 }
 
 export function episodeDisplayTitle(item: EpisodeTitleParts): string {
