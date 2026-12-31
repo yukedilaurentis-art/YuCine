@@ -170,6 +170,8 @@ export interface WebSource {
   // título/contexto e tipo; o conteúdo resolve sob demanda ao assistir.
   driveIndex?: DriveIndexEntry[];
   driveLinkCount?: number;
+  // Todos os links de mídia achados na fonte (Drive + vídeos independentes).
+  linkCount?: number;
   driveIndexUpdatedAt?: number;
   driveIndexComplete?: boolean;
   addedAt: number;

@@ -3,12 +3,15 @@
 // é "Episódio 1", "Episódio 2"... e em Continuar assistindo é
 // "Luzia episódio 1". Sem nome aleatório, sem interrogação.
 
+import { officialPtTitle } from './ptTitles.js';
+
 export interface EpisodeTitleParts {
   title?: string;
   seriesTitle?: string;
   channelName?: string;
   seasonNumber?: number;
   episodeNumber?: number;
+  titleIsCustom?: boolean;
 }
 
 export function cleanEpisodeLabel(seasonNumber?: number, episodeNumber?: number): string {
@@ -26,11 +29,12 @@ function cleanSeriesDisplayName(item: EpisodeTitleParts): string {
   if (!raw || /^[?\s._\-–—:|,[\](){}0-9xX]+$/.test(raw)) return '';
   if (/^(?:temporada|season|series|temp|epis[oó]dio|episode|cap[ií]tulo|parte)\b/i.test(raw)
     && /\d/.test(raw) && raw.replace(/[^a-zà-ÿ]/gi, '').length <= 12) return '';
-  return raw.replace(/\s+/g, ' ').slice(0, 90);
+  const clean = raw.replace(/\s+/g, ' ').slice(0, 90);
+  return item.titleIsCustom ? clean : officialPtTitle(clean);
 }
 
 export function episodeDisplayTitle(item: EpisodeTitleParts): string {
-  if (!item.episodeNumber) return (item.title || '').trim();
+  if (!item.episodeNumber) return item.titleIsCustom ? (item.title || '').trim() : officialPtTitle(item.title || '');
   const series = cleanSeriesDisplayName(item);
   const season = item.seasonNumber && item.seasonNumber > 1
     ? ` T${item.seasonNumber}`
@@ -43,5 +47,5 @@ export function episodeDisplayTitle(item: EpisodeTitleParts): string {
 export function progressDisplayTitle(progress: EpisodeTitleParts): string {
   return progress.episodeNumber
     ? episodeDisplayTitle(progress)
-    : (progress.title || '').trim();
+    : progress.titleIsCustom ? (progress.title || '').trim() : officialPtTitle(progress.title || '');
 }
