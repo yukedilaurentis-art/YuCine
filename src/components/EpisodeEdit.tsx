@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ImagePlus, Pencil, Trash2, X } from 'lucide-react';
 import { VideoPoster } from './VideoPoster';
-import type { VideoItem } from '../../shared/types';
+import type { MediaKind, VideoItem } from '../../shared/types';
 import { getEpisodeOverrideTitle, parseManualEpisodeTitle } from '../lib/dedupe';
 
 // Botaozinho ao lado do card solto (e de cada episodio na tela da serie)
@@ -11,7 +11,7 @@ export const EpisodeEditButton: React.FC<{
   onEditEpisode?: (item: VideoItem) => void;
   className?: string;
 }> = ({ item, onEditEpisode, className = '' }) => {
-  if (!onEditEpisode || item.episodes?.length) return null;
+  if (!onEditEpisode) return null;
   return (
     <button
       type="button"
@@ -41,9 +41,10 @@ function suggestedTitle(item: VideoItem): string {
 export const EpisodeEditModal: React.FC<{
   item: VideoItem | null;
   onClose: () => void;
-  onSave: (item: VideoItem, title: string, posterUrl?: string) => Promise<void>;
+  onSave: (item: VideoItem, title: string, posterUrl?: string, kind?: MediaKind) => Promise<void>;
 }> = ({ item, onClose, onSave }) => {
   const [title, setTitle] = useState('');
+  const [kind, setKind] = useState<MediaKind>('movie');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const [poster, setPoster] = useState('');
@@ -53,6 +54,8 @@ export const EpisodeEditModal: React.FC<{
   useEffect(() => {
     if (item) {
       setTitle(suggestedTitle(item));
+      setKind(item.kindOverride || item.catalogKind
+        || (item.episodes?.length || item.episodeNumber || item.seriesKey ? 'series' : 'movie'));
       setPoster(item.posterIsCustom ? item.posterUrl : '');
       setPosterLink(item.posterIsCustom && /^https?:\/\//i.test(item.posterUrl) ? item.posterUrl : '');
       setError('');
@@ -131,7 +134,7 @@ export const EpisodeEditModal: React.FC<{
     }
     setSaving(true);
     try {
-      await onSave(item, clean, link || poster || undefined);
+      await onSave(item, clean, link || poster || undefined, kind);
       onClose();
     } catch {
       setError('Não foi possível salvar agora.');
@@ -163,6 +166,18 @@ export const EpisodeEditModal: React.FC<{
             className="w-full rounded-2xl bg-black/25 border border-[var(--yc-border)] px-3.5 py-3 text-[15px] text-[var(--yc-text)] outline-none focus:border-violet-400"
           />
         </label>
+        <div className="flex gap-2" role="group" aria-label="Filme ou série">
+          {([['movie', 'Filme'], ['series', 'Série']] as Array<[MediaKind, string]>).map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              onClick={() => setKind(value)}
+              className={`h-10 flex-1 rounded-full text-[13.5px] font-semibold transition ${kind === value ? 'bg-white text-black' : 'yc-surface text-[var(--yc-text)]'}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
         <div className="flex items-center gap-3">
           <div className="w-[54px] shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
             <VideoPoster src={posterLink.trim() || poster || item.posterUrl} title={title || item.title} aspect="poster" customPoster={Boolean(posterLink.trim() || poster)} className="w-full" />

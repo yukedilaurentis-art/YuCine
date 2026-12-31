@@ -29,6 +29,10 @@ interface HomeScreenProps {
   recentItems: VideoItem[];
   forYouItems: VideoItem[];
   catalogItems: VideoItem[];
+  // Catálogo público: lançamentos, filmes e séries do mundo.
+  catalogReleases?: VideoItem[];
+  catalogMovies?: VideoItem[];
+  catalogSeries?: VideoItem[];
   loading: boolean;
   onPlay: (video: VideoItem, queue?: VideoItem[], startAt?: number) => void;
   onToggleFavorite: (video: VideoItem) => void;
@@ -42,6 +46,8 @@ interface HomeScreenProps {
 const ROW_LIMIT = 14;
 
 function isSeriesItem(item: VideoItem): boolean {
+  if (item.kindOverride) return item.kindOverride === 'series';
+  if (item.catalogKind) return item.catalogKind === 'series';
   return Boolean(
     item.episodes?.length ||
     item.seriesKey ||
@@ -155,15 +161,15 @@ const VideoCard: React.FC<{
         priority={priority}
         className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
       />
-      {(item.episodes?.length || item.duration > 0) && (
+      {(item.catalogOnly || item.episodes?.length || item.duration > 0) && (
         <span className="absolute bottom-2 right-2 rounded-lg bg-black/70 backdrop-blur-md px-1.5 py-0.5 text-[10.5px] text-white font-mono-num">
-          {item.episodes?.length ? `${item.episodes.length} eps` : formatDuration(item.duration)}
+          {item.catalogOnly ? 'Trailer' : item.episodes?.length ? `${item.episodes.length} eps` : formatDuration(item.duration)}
         </span>
       )}
     </div>
     <p className="yc-card-title text-[13.5px] font-semibold text-[var(--yc-text)]">{item.title}</p>
     <p className="yc-card-sub text-[11.5px] yc-muted">
-      {[item.year, item.audioType].filter(Boolean).join(' · ') || '\u00a0'}
+      {[item.year, item.catalogOnly ? item.genre : item.audioType].filter(Boolean).join(' · ') || '\u00a0'}
     </p>
   </button>
   <EpisodeEditButton item={item} onEditEpisode={onEditEpisode} />
@@ -180,6 +186,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   recentItems,
   forYouItems,
   catalogItems,
+  catalogReleases = [],
+  catalogMovies = [],
+  catalogSeries = [],
   loading,
   onPlay,
   onOpenSearch,
@@ -276,14 +285,26 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     // mas pega recomendacoes diferentes, sem repetir as novidades.
     const novidades = take([...filteredRecent, ...filteredCatalog]);
     const paraVoce = take([...filteredForYou, ...filteredCatalog, ...novelinhaCards]);
+    // Lançamentos do catálogo público (filme e série do mundo, com capa).
+    // Título que a pessoa já tem na fonte não repete: vale o da fonte.
+    const sourceTitles = new Set(filteredCatalog.map((item) =>
+      `media:${normalizeMediaKey(item.title, item.year)}`));
+    const catalogOnly = (items: VideoItem[]) => activeFilter === 'telegram' || activeFilter === 'favorites'
+      ? []
+      : items.filter((item) => !sourceTitles.has(`media:${normalizeMediaKey(item.title, item.year)}`));
+    const lancamentos = take(catalogOnly(catalogReleases));
     const series = take([
       ...filteredCatalog.filter(isSeriesItem),
       ...novelinhaCards,
+      ...catalogOnly(catalogSeries),
     ]);
-    const filmes = take(filteredCatalog.filter((item) => !isSeriesItem(item)));
+    const filmes = take([
+      ...filteredCatalog.filter((item) => !isSeriesItem(item)),
+      ...catalogOnly(catalogMovies),
+    ]);
 
-    return { paraVoce, novidades, series, filmes };
-  }, [activeFilter, continueItems, favorites, filteredCatalog, filteredForYou, filteredRecent, novelinhaGroups]);
+    return { paraVoce, novidades, lancamentos, series, filmes };
+  }, [activeFilter, catalogMovies, catalogReleases, catalogSeries, continueItems, favorites, filteredCatalog, filteredForYou, filteredRecent, novelinhaGroups]);
 
   const renderRow = (title: string, items: VideoItem[], priorityCount = 0) => (
     items.length > 0 && (
@@ -444,10 +465,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           renderRow('Novidades', homeRows.novidades, 4)
         )}
 
-        {/* 4. Series (inclui novelinhas) */}
+        {/* 4. Lançamentos do catálogo */}
+        {renderRow('Lançamentos', homeRows.lancamentos)}
+
+        {/* 5. Series (inclui novelinhas e catálogo) */}
         {renderRow('Séries', homeRows.series)}
 
-        {/* 5. Filmes */}
+        {/* 6. Filmes (fonte e catálogo) */}
         {renderRow('Filmes', homeRows.filmes)}
 
         {/* Seus canais do Telegram */}

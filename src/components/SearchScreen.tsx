@@ -167,13 +167,11 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
                     <button type="button" onClick={() => onPlay(item, items)} className="yc-card group w-full">
                       <div className="relative overflow-hidden rounded-2xl border border-[var(--yc-border)]">
                         <VideoPoster src={item.posterUrl} title={item.title} channelName={item.channelName} year={item.year} customPoster={item.posterIsCustom} preferWebPoster={Boolean(!item.posterIsCustom && (item.posterSearchTitle || (item.episodeNumber && item.seriesTitle && item.seriesTitle !== item.channelName)))} webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title} aspect="poster" className="w-full transition-transform duration-300 group-hover:scale-[1.03]" />
-                        {(item.episodes?.length || item.duration > 0) && <span className="absolute bottom-2 right-2 rounded-lg bg-black/75 px-2 py-0.5 text-[11px] font-medium text-white font-mono-num">{item.episodes?.length ? `${item.episodes.length} eps` : formatDuration(item.duration)}</span>}
+                        {(item.catalogOnly || item.episodes?.length || item.duration > 0) && <span className="absolute bottom-2 right-2 rounded-lg bg-black/75 px-2 py-0.5 text-[11px] font-medium text-white font-mono-num">{item.catalogOnly ? 'Trailer' : item.episodes?.length ? `${item.episodes.length} eps` : formatDuration(item.duration)}</span>}
                       </div>
                       <p className="yc-card-title text-[13.5px] font-semibold text-[var(--yc-text)]">{item.title}</p>
                       <div className="yc-card-sub flex items-center gap-1.5 text-[12px] yc-muted">
-                        {item.audioType && <span className="font-medium">{item.audioType}</span>}
-                        {item.audioType && <span>·</span>}
-                        <span className="truncate">{item.channelName}</span>
+                        <span className="truncate">{item.catalogOnly ? [item.year, item.genre].filter(Boolean).join(' · ') : item.channelName}</span>
                       </div>
                     </button>
                     <EpisodeEditButton item={item} onEditEpisode={onEditEpisode} />
@@ -223,17 +221,15 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
                     aspect="poster"
                     className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
                   />
-                  {(item.episodes?.length || item.duration > 0) && (
+                  {(item.catalogOnly || item.episodes?.length || item.duration > 0) && (
                     <span className="absolute bottom-2 right-2 rounded-lg bg-black/75 px-2 py-0.5 text-[11px] font-medium text-white font-mono-num">
-                      {item.episodes?.length ? `${item.episodes.length} eps` : formatDuration(item.duration)}
+                      {item.catalogOnly ? 'Trailer' : item.episodes?.length ? `${item.episodes.length} eps` : formatDuration(item.duration)}
                     </span>
                   )}
                 </div>
                 <p className="yc-card-title text-[13.5px] font-semibold text-[var(--yc-text)]">{item.title}</p>
                 <div className="yc-card-sub flex items-center gap-1.5 text-[12px] yc-muted">
-                  {item.audioType && <span className="font-medium">{item.audioType}</span>}
-                  {item.audioType && <span>·</span>}
-                  <span className="truncate">{item.channelName}</span>
+                  <span className="truncate">{item.catalogOnly ? [item.year, item.genre].filter(Boolean).join(' · ') : item.channelName}</span>
                 </div>
               </button>
               <EpisodeEditButton item={item} onEditEpisode={onEditEpisode} />
