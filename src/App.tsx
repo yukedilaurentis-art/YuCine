@@ -727,7 +727,7 @@ function YuCineApp() {
     const kind = openCatalog.catalogKind || openCatalog.kindOverride;
     const genres = new Set((openCatalog.genre || '').split('·').map((g) => g.trim().toLowerCase()).filter(Boolean));
     const seen = new Set<string>();
-    return [...searchResults, ...catalogPool]
+    const candidates = [...searchResults, ...catalogPool]
       .filter((candidate) => {
         if (candidate.videoKey === openCatalog.videoKey) return false;
         if (candidate.title.toLowerCase() === openCatalog.title.toLowerCase()
@@ -751,6 +751,7 @@ function YuCineApp() {
         return score(b) - score(a);
       })
       .slice(0, 24);
+    return withoutTooShortVideos(candidates, { hideShortCatalog: true });
   }, [openCatalog, searchResults, catalogPool]);
   const linkedHomeItems = useMemo(() => {
     const linked = linkSourceItems(homeCombined, catalogPool, effectiveSeriesOverrides);
@@ -763,6 +764,30 @@ function YuCineApp() {
     }
     return [...byWork.values()];
   }, [homeCombined, catalogPool, effectiveSeriesOverrides]);
+  // Copias de exibicao: curto conhecido fora da Home/busca/listas, sem
+  // apagar fonte nem associacao dos dados internos acima.
+  const visibleLinkedHomeItems = useMemo(
+    () => withoutTooShortVideos(linkedHomeItems, { requireVisibleSource: true, hideShortCatalog: true }),
+    [linkedHomeItems]
+  );
+  const visibleCatalogHome = useMemo<CatalogHome>(() => {
+    const visible = (items: VideoItem[]) => withoutTooShortVideos(items, { hideShortCatalog: true });
+    return {
+      releases: visible(linkedCatalogHome.releases),
+      news: visible(linkedCatalogHome.news),
+      movies: visible(linkedCatalogHome.movies),
+      series: visible(linkedCatalogHome.series),
+      genres: linkedCatalogHome.genres.map((row) => ({ ...row, items: visible(row.items) })),
+      highlights: visible(linkedCatalogHome.highlights || []),
+      nowPlaying: visible(linkedCatalogHome.nowPlaying || []),
+      upcoming: visible(linkedCatalogHome.upcoming || []),
+      trendingMovies: visible(linkedCatalogHome.trendingMovies || []),
+      trendingSeries: visible(linkedCatalogHome.trendingSeries || []),
+      popularMovies: visible(linkedCatalogHome.popularMovies || []),
+      popularSeries: visible(linkedCatalogHome.popularSeries || []),
+      newEpisodes: visible(linkedCatalogHome.newEpisodes || []),
+    };
+  }, [linkedCatalogHome]);
   useEffect(() => {
     for (const item of [
       ...linkedHomeItems,
@@ -856,7 +881,10 @@ function YuCineApp() {
 
   // Resultado da busca é só catálogo, sem fonte dentro do card. A fonte
   // é procurada ao abrir o título e só libera o Assistir lá dentro.
-  const displayedSearchResults = searchResults;
+  const displayedSearchResults = useMemo(
+    () => withoutTooShortVideos(searchResults, { hideShortCatalog: true }),
+    [searchResults]
+  );
   const homeCombinedRef = useRef<VideoItem[]>([]);
   homeCombinedRef.current = homeCombined;
   const linkedHomeItemsRef = useRef<VideoItem[]>([]);
@@ -1019,10 +1047,10 @@ function YuCineApp() {
 
   // Tela vazia da busca: Filmes, Séries e Gêneros do catálogo.
   const searchSuggestions = useMemo(() => ({
-    movies: linkedCatalogHome.movies.slice(0, 14),
-    series: linkedCatalogHome.series.slice(0, 14),
-    genres: linkedCatalogHome.genres,
-  }), [linkedCatalogHome]);
+    movies: visibleCatalogHome.movies.slice(0, 14),
+    series: visibleCatalogHome.series.slice(0, 14),
+    genres: visibleCatalogHome.genres,
+  }), [visibleCatalogHome]);
 
   // Busca rápida só no catálogo: cache na hora, resultado progressivo,
   // busca antiga cancelada/ignorada e mais popular primeiro.
@@ -1504,9 +1532,9 @@ function YuCineApp() {
   );
   // Exibicao sem videos conhecidos de menos de 2 minutos, sem apagar nada
   // da conta: favoritos, listas e historico continuam salvos por dentro.
-  const visibleSavedFavorites = useMemo(() => withoutTooShortVideos(savedFavorites), [savedFavorites]);
+  const visibleSavedFavorites = useMemo(() => withoutTooShortVideos(savedFavorites, { hideShortCatalog: true }), [savedFavorites]);
   const visibleSavedLists = useMemo(
-    () => savedLists.map((list) => ({ ...list, items: withoutTooShortVideos(list.items) })),
+    () => savedLists.map((list) => ({ ...list, items: withoutTooShortVideos(list.items, { hideShortCatalog: true }) })),
     [savedLists]
   );
   const visibleHistory = useMemo(
@@ -2057,16 +2085,16 @@ function YuCineApp() {
           favorites={visibleSavedFavorites}
           ratings={ratings}
           channels={visibleChannels}
-          sourceItems={linkedHomeItems}
+          sourceItems={visibleLinkedHomeItems}
           sourcesRefreshing={sourcesRefreshing}
           sourcesUpdatedAt={sourcesUpdatedAt}
           sourcesRefreshError={sourcesRefreshError}
-          catalogReleases={linkedCatalogHome.releases}
-          catalogHighlights={linkedCatalogHome.highlights || []}
-          catalogNews={linkedCatalogHome.news}
-          catalogMovies={linkedCatalogHome.movies}
-          catalogSeries={linkedCatalogHome.series}
-          catalogGenres={linkedCatalogHome.genres}
+          catalogReleases={visibleCatalogHome.releases}
+          catalogHighlights={visibleCatalogHome.highlights || []}
+          catalogNews={visibleCatalogHome.news}
+          catalogMovies={visibleCatalogHome.movies}
+          catalogSeries={visibleCatalogHome.series}
+          catalogGenres={visibleCatalogHome.genres}
           loading={catalogLoading || telegramLoading}
           onPlay={(v, q, s) => void handlePlayVideo(v, q, s)}
           onToggleFavorite={(v) => void handleToggleFavorite(v)}
@@ -2106,16 +2134,16 @@ function YuCineApp() {
         <CinemaScreen
           userName={userName}
           userPhoto={userPhoto}
-          highlights={linkedCatalogHome.highlights || []}
-          nowPlaying={linkedCatalogHome.nowPlaying || []}
-          upcoming={linkedCatalogHome.upcoming || []}
-          releases={linkedCatalogHome.releases}
-          trendingMovies={linkedCatalogHome.trendingMovies || []}
-          trendingSeries={linkedCatalogHome.trendingSeries || []}
-          popularMovies={linkedCatalogHome.popularMovies || linkedCatalogHome.movies}
-          popularSeries={linkedCatalogHome.popularSeries || linkedCatalogHome.series}
-          newEpisodes={linkedCatalogHome.newEpisodes || []}
-          genres={linkedCatalogHome.genres}
+          highlights={visibleCatalogHome.highlights || []}
+          nowPlaying={visibleCatalogHome.nowPlaying || []}
+          upcoming={visibleCatalogHome.upcoming || []}
+          releases={visibleCatalogHome.releases}
+          trendingMovies={visibleCatalogHome.trendingMovies || []}
+          trendingSeries={visibleCatalogHome.trendingSeries || []}
+          popularMovies={visibleCatalogHome.popularMovies || visibleCatalogHome.movies}
+          popularSeries={visibleCatalogHome.popularSeries || visibleCatalogHome.series}
+          newEpisodes={visibleCatalogHome.newEpisodes || []}
+          genres={visibleCatalogHome.genres}
           favorites={visibleSavedFavorites}
           loading={catalogLoading}
           onPlay={(v, q) => void handlePlayVideo(v, q)}
