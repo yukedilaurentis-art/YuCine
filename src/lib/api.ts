@@ -61,7 +61,7 @@ function captureTokenFromUrl(url?: string) {
   const raw = url.slice(idx + 3).split('&')[0];
   try {
     const decoded = decodeURIComponent(raw);
-    if (decoded) {
+    if (decoded && decoded !== cachedMediaToken) {
       cachedMediaToken = decoded;
       cachedMediaTokenAt = Date.now(); persistMediaToken();
     }
