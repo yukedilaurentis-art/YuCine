@@ -194,17 +194,29 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     }
   }, [video.title, video.channelName, video.posterUrl]);
 
-  // Attempt Picture-in-Picture when user leaves the app while playing
+  // Picture-in-Picture ao sair do app tocando (iPhone web app usa webkit)
   useEffect(() => {
-    const onVisibility = () => {
-      if (document.hidden && videoRef.current && !videoRef.current.paused) {
-        if (document.pictureInPictureEnabled && !document.pictureInPictureElement) {
-          void videoRef.current.requestPictureInPicture().catch(() => undefined);
+    const enterPiP = () => {
+      const el = videoRef.current as (HTMLVideoElement & { webkitSetPresentationMode?: (m: string) => void; webkitPresentationMode?: string }) | null;
+      if (!el || el.paused || el.ended) return;
+      try {
+        if (el.webkitSetPresentationMode && el.webkitPresentationMode !== 'picture-in-picture') {
+          el.webkitSetPresentationMode('picture-in-picture');
+        } else if (document.pictureInPictureEnabled && !document.pictureInPictureElement && el.requestPictureInPicture) {
+          void el.requestPictureInPicture().catch(() => undefined);
         }
-      }
+      } catch { /* sistema decide */ }
     };
+    const onVisibility = () => { if (document.hidden) enterPiP(); };
+    const onPageHide = () => enterPiP();
     document.addEventListener('visibilitychange', onVisibility);
-    return () => document.removeEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('blur', onPageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('blur', onPageHide);
+    };
   }, []);
 
   const togglePlay = () => {
@@ -255,16 +267,32 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     }
   };
 
-  const handlePiP = async () => {
-    const el = videoRef.current as (HTMLVideoElement & { webkitSetPresentationMode?: (m: string) => void }) | null;
+  // PiP sincrono no toque: no web app do iPhone qualquer await antes
+  // faz o sistema descartar o gesto e recusar o PiP
+  const handlePiP = () => {
+    const el = videoRef.current as (HTMLVideoElement & { webkitSetPresentationMode?: (m: string) => void; webkitPresentationMode?: string; webkitEnterFullscreen?: () => void }) | null;
     if (!el) return;
     try {
+      if (el.paused) void el.play().catch(() => undefined);
       if (document.pictureInPictureElement) {
-        await document.exitPictureInPicture();
-      } else if (document.pictureInPictureEnabled && el.requestPictureInPicture) {
-        await el.requestPictureInPicture();
-      } else if (el.webkitSetPresentationMode) {
+        void document.exitPictureInPicture().catch(() => undefined);
+        return;
+      }
+      if (el.webkitSetPresentationMode) {
         el.webkitSetPresentationMode('picture-in-picture');
+        // Se o web app recusar direto, tenta de novo no mesmo toque
+        // depois de um instante curtinho com o video ja tocando
+        window.setTimeout(() => {
+          try {
+            if (el.webkitPresentationMode !== 'picture-in-picture' && !el.paused) {
+              el.webkitSetPresentationMode?.('picture-in-picture');
+            }
+          } catch { /* sistema decide */ }
+        }, 120);
+        return;
+      }
+      if (document.pictureInPictureEnabled && el.requestPictureInPicture) {
+        void el.requestPictureInPicture().catch(() => undefined);
       }
     } catch {
       // ignore PiP errors on restricted devices
@@ -346,9 +374,11 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
               key={activeSrc}
               ref={videoRef}
               src={activeSrc}
-              playsInline
-              preload="metadata"
+              controls
               autoPlay
+              // @ts-expect-error autoPictureInPicture ainda nao esta nos tipos
+              autoPictureInPicture
+              preload="auto"
               className="h-full w-full object-contain bg-black"
               onLoadedMetadata={(e) => {
                 const el = e.currentTarget;
