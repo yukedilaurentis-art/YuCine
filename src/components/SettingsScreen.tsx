@@ -56,6 +56,8 @@ interface SettingsScreenProps {
     password?: string
   ) => Promise<{ ok: boolean; needsPassword?: boolean; error?: string }>;
   onDisconnectTelegram: () => Promise<void>;
+  hasPasswordProvider?: boolean;
+  onUpdatePassword?: (newPassword: string, currentPassword?: string) => Promise<{ ok: boolean; error?: string }>;
 }
 
 const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2];
@@ -78,6 +80,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onSendTelegramCode,
   onVerifyTelegramCode,
   onDisconnectTelegram,
+  hasPasswordProvider = false,
+  onUpdatePassword,
 }) => {
   const [page, setPage] = useState<SettingsPage>(initialPage);
   const [openedTgFromAccount, setOpenedTgFromAccount] = useState(false);
@@ -92,6 +96,27 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [twoFaPassword, setTwoFaPassword] = useState('');
   const [tgBusy, setTgBusy] = useState(false);
   const [tgError, setTgError] = useState('');
+  const [curPassword, setCurPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [pwdBusy, setPwdBusy] = useState(false);
+  const [pwdMsg, setPwdMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const handleSavePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onUpdatePassword) return;
+    if (newPassword.length < 6) { setPwdMsg({ ok: false, text: 'A senha precisa ter pelo menos 6 caracteres.' }); return; }
+    if (newPassword !== confirmPassword) { setPwdMsg({ ok: false, text: 'As senhas não conferem.' }); return; }
+    setPwdBusy(true); setPwdMsg(null);
+    const res = await onUpdatePassword(newPassword, hasPasswordProvider ? curPassword : undefined);
+    setPwdBusy(false);
+    if (res.ok) {
+      setCurPassword(''); setNewPassword(''); setConfirmPassword('');
+      setPwdMsg({ ok: true, text: 'Senha salva.' });
+    } else {
+      setPwdMsg({ ok: false, text: res.error || 'Erro ao definir senha.' });
+    }
+  };
 
   const handleBack = () => {
     setTgError('');
@@ -322,6 +347,22 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 </button>
               )}
             </div>
+
+            {!isGuest && onUpdatePassword && (
+              <form onSubmit={handleSavePassword} className="rounded-[26px] yc-glass-panel p-5 space-y-4">
+                <p className="font-display text-[16px] font-semibold text-[var(--yc-text)]">{hasPasswordProvider ? 'Alterar senha' : 'Definir senha'}</p>
+                {hasPasswordProvider && (
+                  <input type="password" value={curPassword} onChange={(e) => setCurPassword(e.target.value)} placeholder="Senha atual" className="h-12 w-full rounded-2xl yc-surface px-4 text-[15px] text-[var(--yc-text)] focus:outline-none focus:border-violet-500" />
+                )}
+                <input type="password" required minLength={6} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="Nova senha (mínimo 6 caracteres)" className="h-12 w-full rounded-2xl yc-surface px-4 text-[15px] text-[var(--yc-text)] focus:outline-none focus:border-violet-500" />
+                <input type="password" required minLength={6} value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} placeholder="Confirmar senha" className="h-12 w-full rounded-2xl yc-surface px-4 text-[15px] text-[var(--yc-text)] focus:outline-none focus:border-violet-500" />
+                {pwdMsg && <p className={`text-[13.5px] ${pwdMsg.ok ? 'text-emerald-400' : 'text-rose-400'}`}>{pwdMsg.text}</p>}
+                <button type="submit" disabled={pwdBusy} className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-gradient-to-r from-blue-600 to-violet-600 text-[15px] font-semibold text-white disabled:opacity-60">
+                  {pwdBusy && <Loader2 className="h-4 w-4 animate-spin" />}
+                  <span>{hasPasswordProvider ? 'Atualizar senha' : 'Definir senha'}</span>
+                </button>
+              </form>
+            )}
 
             <button
               type="button"

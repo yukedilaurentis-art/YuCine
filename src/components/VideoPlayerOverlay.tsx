@@ -299,16 +299,19 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     }
   };
 
-  const handleFullscreen = async () => {
+  // Tela cheia sincrona no toque: no iPhone abre o player do iOS,
+  // que e onde o PiP ao sair do app acontece
+  const handleFullscreen = () => {
     const el = videoRef.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
     const box = playerBoxRef.current;
     try {
+      if (el?.paused) void el.play().catch(() => undefined);
       if (document.fullscreenElement) {
-        await document.exitFullscreen();
-      } else if (box?.requestFullscreen) {
-        await box.requestFullscreen();
+        void document.exitFullscreen().catch(() => undefined);
       } else if (el?.webkitEnterFullscreen) {
         el.webkitEnterFullscreen();
+      } else if (box?.requestFullscreen) {
+        void box.requestFullscreen().catch(() => undefined);
       }
     } catch {
       // ignore
@@ -374,7 +377,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
               key={activeSrc}
               ref={videoRef}
               src={activeSrc}
-              controls
+              playsInline
               autoPlay
               // @ts-expect-error autoPictureInPicture ainda nao esta nos tipos
               autoPictureInPicture

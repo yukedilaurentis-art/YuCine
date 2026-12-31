@@ -23,13 +23,47 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
 }) => {
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [webPoster, setWebPoster] = useState('');
+  const [webFailed, setWebFailed] = useState(false);
 
   useEffect(() => {
     setLoaded(false);
     setFailed(false);
+    setWebFailed(false);
   }, [src]);
 
-  const usable = Boolean(src && isSafeMediaUrl(src) && !failed);
+  // Capa: foto/thumbnail do Telegram primeiro (src). Sem capa ou se falhar,
+  // busca rapida por titulo+ano no iTunes (sem chave), com cache e timeout
+  // curto. Se nada vier, fica o titulo bonito com gradiente, nunca preto.
+  useEffect(() => {
+    setWebPoster('');
+    if ((src && isSafeMediaUrl(src) && !failed) || !title.trim()) return;
+    const cleanTitle = title.replace(/\(\d{4}\)/g, '').replace(/\b(dublado|legendado)\b/gi, '').trim();
+    if (cleanTitle.length < 2) return;
+    const cacheKey = `yucine-poster:${cleanTitle.toLowerCase()}|${year || ''}`;
+    try {
+      const cached = localStorage.getItem(cacheKey);
+      if (cached) { if (cached !== '-') setWebPoster(cached); return; }
+    } catch { /* sem cache */ }
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), 2500);
+    const term = encodeURIComponent(year ? `${cleanTitle} ${year}` : cleanTitle);
+    fetch(`https://itunes.apple.com/search?term=${term}&media=movie&entity=movie,tvSeason&limit=5&country=BR`, { signal: ctrl.signal })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        const results: Array<{ artworkUrl100?: string; releaseDate?: string }> = data?.results || [];
+        const match = (year && results.find((x) => x.releaseDate?.startsWith(year))) || results[0];
+        const art = match?.artworkUrl100?.replace('100x100', '600x600') || '';
+        try { localStorage.setItem(cacheKey, art || '-'); } catch { /* ignore */ }
+        if (art) setWebPoster(art);
+      })
+      .catch(() => undefined)
+      .finally(() => window.clearTimeout(timer));
+    return () => { window.clearTimeout(timer); ctrl.abort(); };
+  }, [src, failed, title, year]);
+
+  const effectiveSrc = src && isSafeMediaUrl(src) && !failed ? src : webPoster && !webFailed ? webPoster : '';
+  const usable = Boolean(effectiveSrc);
   const aspectClass = aspect === 'poster' ? 'aspect-[2/3]' : aspect === 'hero' ? 'aspect-[16/10]' : 'aspect-video';
 
   return (
@@ -61,13 +95,13 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
 
       {usable && (
         <img
-          src={src}
+          src={effectiveSrc}
           alt={title}
           loading={priority ? 'eager' : 'lazy'}
           decoding="async"
           referrerPolicy="no-referrer"
           onLoad={() => setLoaded(true)}
-          onError={() => setFailed(true)}
+          onError={() => { if (effectiveSrc === src) setFailed(true); else setWebFailed(true); }}
           className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-300 ${
             loaded ? 'opacity-100' : 'opacity-0'
           }`}

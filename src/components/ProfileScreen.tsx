@@ -679,13 +679,6 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
     { id: 'ratings', label: 'Minhas avaliações', icon: Star, onClick: () => openSubpage('ratings') },
     { id: 'continue', label: 'Continuar assistindo', icon: PlayCircle, onClick: () => openSubpage('continue') },
     { id: 'edit-profile', label: 'Editar perfil', icon: UserIcon, onClick: () => openSubpage('edit-profile') },
-    {
-      id: 'set-password',
-      label: 'Definir senha',
-      icon: Lock,
-      onClick: () => openSubpage('set-password'),
-      hidden: isGuest,
-    },
     { id: 'settings', label: 'Configurações', icon: Settings, onClick: onOpenSettings },
     { id: 'logout', label: 'Sair', icon: LogOut, onClick: onLogout, danger: true },
   ];
