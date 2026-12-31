@@ -9,7 +9,14 @@
     <meta property="og:description" content="Player de vídeos dos seus canais do Telegram e acervos em domínio público." />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="theme-color" content="#050a18" id="meta-theme-color" />
+    <meta name="theme-color" content="#000000" id="meta-theme-color" />
+    <script>
+      try {
+        var t = localStorage.getItem('yucine-theme');
+        if (t === 'light') { document.documentElement.classList.remove('dark','theme-oled-pro'); document.documentElement.classList.add('theme-light'); }
+        else { document.documentElement.classList.add('dark','theme-oled-pro'); }
+      } catch (e) {}
+    </script>
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
