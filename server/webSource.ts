@@ -9,12 +9,13 @@ import type { Request, Response } from 'express';
 import { cleanWorkTitle, normalizeSeriesKey, parseCleanMediaTitle, parseExplicitEpisodeMetadata } from '../shared/titleParser.js';
 import { mimeForExtension, needsTranscodeForIphone, playbackExtension } from '../shared/playbackFormat.js';
 import { titleAliases } from '../shared/ptTitles.js';
-import type { DriveIndexEntry, VideoItem, VideoSourceOption } from '../shared/types.js';
+import type { DriveIndexEntry, SourceOpenMode, VideoItem, VideoSourceOption } from '../shared/types.js';
 import { downloadDriveFileBuffer, driveItemsFromLinks, extractDriveLinks, getDriveFileName, isGoogleDriveHost, listDriveFolder, probeDriveFileIsVideo, type DriveLink } from './drive.js';
 import { hasNonVideoExtension, hasVideoExtension, isCodeJunkTitle, isNonVideoMime, isRandomCodeTitle, isRealSourceWork, isWorkTitle, VIDEO_EXT_PATTERN } from '../shared/workFilter.js';
 import { waitForPlaybackIdleServer } from './playbackPriority.js';
 import { isPdfBuffer, parsePdf } from './pdfSource.js';
 import { isYouTubeHost, isYouTubeSourceUrl } from './youtubeSource.js';
+import { isProtectedOfficialHost as isProtectedOfficialRegistryHost } from './officialSources.js';
 
 // Fonte generica por URL: a pessoa cola o endereco de um site e o servidor
 // procura videos publicos nas paginas dele (mp4/webm/mov/m4v/m3u8), sem
@@ -36,6 +37,9 @@ export interface WebSource {
   url: string;
   host: string;
   sourceKind?: 'website' | 'pdf' | 'pdf-file' | 'youtube';
+  // Intenção escolhida: internal lê catálogo no servidor e nunca vira
+  // navegador se não carregar; external é só navegador, sem varredura.
+  openMode?: SourceOpenMode;
   pdfLinkCount?: number;
   items: VideoItem[];
   driveIndex?: DriveIndexEntry[];
@@ -651,11 +655,9 @@ export function cleanOfficialPageUrl(raw?: string): string {
 // Player oficial protegido (login/DRM): nunca varrer nem extrair stream.
 // Só página oficial titulada para abrir no site, se o título for público.
 export function isProtectedOfficialHost(hostname: string): boolean {
-  const host = String(hostname || '').toLowerCase().replace(/^www\./, '').replace(/\.$/, '');
-  return host === 'pluto.tv' || host.endsWith('.pluto.tv')
-    || host === 'mercadoplay.com.br' || host.endsWith('.mercadoplay.com.br')
-    || host.startsWith('play.mercadolibre.') || host.startsWith('play.mercadolivre.')
-    || host === 'mercadoplay.mercadolivre.com.br';
+  // Lista única dos oficiais protegidos (login/DRM/anúncio) fica em
+  // officialSources.ts, junto do registro testado das Fontes de fora.
+  return isProtectedOfficialRegistryHost(hostname);
 }
 
 function isProtectedRootUrl(rawUrl: string): boolean {
@@ -2301,7 +2303,7 @@ function driveIndexState(rawUrl: string): DriveIndexState {
 
 const sourceRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 function scheduleSourceRetry(rawUrl: string, mediaToken = '', delayMs = 30_000): void {
-  if (isPdfImportUrl(rawUrl) || isYouTubeSourceUrl(rawUrl)) return; // arquivo já foi lido; YouTube atualiza no refresh
+  if (isPdfImportUrl(rawUrl) || isYouTubeSourceUrl(rawUrl)) return; // arquivo já foi lido; YouTube não é fonte colada
   const key = driveIndexKey(rawUrl);
   if (sourceRetryTimers.has(key)) return;
   const timer = setTimeout(() => {
@@ -3126,8 +3128,9 @@ async function waitMaterialized(rawUrl: string, waitMs: number): Promise<void> {
 }
 
 export async function scanWebSource(rawUrl: string, quick = false, mediaToken = ''): Promise<WebSource> {
-  // YouTube é fonte interna nativa, não fonte colada. Link do YouTube
-  // não vira fonte de site; dentro de um site, só embed oficial conta.
+  // YouTube só existe como fonte oficial em Fontes (busca/browse).
+  // Link do YouTube não vira fonte de site colada; dentro de um site,
+  // só embed oficial conta.
   if (isYouTubeSourceUrl(rawUrl)) throw new Error('youtube-native');
   const startedAt = Date.now();
   const deadline = startedAt + (quick ? 12000 : WEB_SOURCE_LIMITS.scanTimeoutMs);
@@ -3430,6 +3433,7 @@ function sourceFromFound(finalRootUrl: string, rootPage: PageResult | null, foun
     url: finalRootUrl,
     host: isPdfFile ? 'PDF' : host,
     sourceKind: isPdfFile ? 'pdf-file' : isPdf ? 'pdf' : 'website',
+    openMode: 'internal',
     pdfLinkCount: driveIndexState(finalRootUrl).pdfLinkCount || rootPage?.pdfLinkCount || undefined,
     items,
     driveIndex: mergedDriveIndex,
@@ -4043,6 +4047,8 @@ export async function handleWebSourceFind(req: Request, res: Response, mediaToke
       if (typeof value === 'string' && value.length <= 65536) sources.push({ url: value, driveIndex: [] });
       else if (value && typeof value === 'object') {
         const v = value as Record<string, unknown>;
+        // Fonte de fora nunca é varrida, nem para achar uma obra.
+        if (v.openMode === 'external' || v.intent === 'external') continue;
         if (typeof v.url === 'string' && v.url.length <= 65536) {
           sources.push({ url: v.url, driveIndex: Array.isArray(v.driveIndex) ? v.driveIndex as DriveIndexEntry[] : [] });
         }
@@ -4175,7 +4181,12 @@ export async function streamTrailerSegment(req: Request, res: Response, rawUrl: 
 
 
 
-function placeholderWebSource(raw: string, title = '', kind: WebSource['sourceKind'] = 'website'): WebSource {
+function placeholderWebSource(
+  raw: string,
+  title = '',
+  kind: WebSource['sourceKind'] = 'website',
+  openMode: SourceOpenMode = 'internal',
+): WebSource {
   const now = Date.now();
   let url = '';
   let host = kind === 'pdf-file' ? 'PDF' : '';
@@ -4193,21 +4204,31 @@ function placeholderWebSource(raw: string, title = '', kind: WebSource['sourceKi
   }
   const identity = sourceIdentity(url);
   return {
-    id: identity.sourceId,
+    // Fonte de fora leva o prefixo no id: a intenção sobrevive à
+    // normalização/sincronização do cliente, que não guarda openMode.
+    id: openMode === 'external' ? identity.sourceId.replace(/^web_/, 'web_ext_') : identity.sourceId,
     title: title || host || 'Fonte',
     url,
     host: kind === 'pdf-file' ? 'PDF' : host,
     sourceKind: kind,
+    openMode,
     pdfLinkCount: kind?.startsWith('pdf') ? 0 : undefined,
     items: [],
     driveIndex: [],
     driveLinkCount: 0,
     linkCount: 0,
     driveIndexUpdatedAt: now,
-    driveIndexComplete: false,
+    driveIndexComplete: openMode === 'external',
     addedAt: now,
     updatedAt: now,
   };
+}
+
+/** Fonte de fora escolhida: casca salva sem nenhuma varredura. O
+ * servidor não lê, não indexa e não extrai nada dela; abrir é sempre
+ * navegador (interno quando o site permite frame, fora quando não). */
+export function externalWebSource(raw: string): WebSource {
+  return placeholderWebSource(raw, '', 'website', 'external');
 }
 
 export interface PdfImportResult {
@@ -4298,12 +4319,19 @@ export async function handlePdfImport(req: Request, res: Response, mediaToken = 
 
 export async function handleWebSourceScan(req: Request, res: Response, uid: string, mediaToken = ''): Promise<void> {
   void uid;
-  const body = (req.body || {}) as { url?: unknown };
+  const body = (req.body || {}) as { url?: unknown; intent?: unknown; openMode?: unknown };
   const url = typeof body.url === 'string' ? body.url.trim() : '';
+  // Fonte de fora é intenção escolhida: salva sem varrer nada.
+  if (body.intent === 'external' || body.openMode === 'external') {
+    res.json({ ok: true, source: externalWebSource(url) });
+    return;
+  }
   try {
     const source = await scanWebSource(url, true, mediaToken);
     res.json({ ok: true, source });
   } catch {
+    // Fonte interna que não carregou continua interna, procurando de
+    // novo em segundo plano. Nunca vira navegador sozinha.
     const source = placeholderWebSource(url);
     scheduleSourceRetry(source.url, mediaToken);
     res.json({ ok: true, source });
@@ -4317,6 +4345,7 @@ export async function handleWebSourceIndex(req: Request, res: Response, mediaTok
     if (typeof value === 'string' && value.length <= 65536) sources.push({ url: value, driveIndex: [] });
     else if (value && typeof value === 'object') {
       const v = value as Record<string, unknown>;
+      if (v.openMode === 'external' || v.intent === 'external') continue;
       if (typeof v.url === 'string' && v.url.length <= 65536) {
         sources.push({ url: v.url, driveIndex: Array.isArray(v.driveIndex) ? v.driveIndex as DriveIndexEntry[] : [] });
       }
@@ -4326,7 +4355,7 @@ export async function handleWebSourceIndex(req: Request, res: Response, mediaTok
   const deadline = Date.now() + waitMs;
   await Promise.all(sources.map(async (source) => {
     try { parsePublicUrl(source.url); } catch { return; }
-    if (isYouTubeSourceUrl(source.url)) return; // fonte antiga colada: YouTube agora é interno
+    if (isYouTubeSourceUrl(source.url)) return; // fonte antiga colada: YouTube só em Fontes
     if (source.driveIndex.length) mergeDriveIndexEntries(source.url, source.driveIndex);
     if (isPdfImportUrl(source.url)) driveIndexState(source.url).complete = true;
     else void startDriveIndex(source.url, null, body.force === true);

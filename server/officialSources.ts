@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import type { VideoItem } from '../shared/types.js';
+import type { OfficialFreeSiteSource, VideoItem } from '../shared/types.js';
 import {
   browseYouTubeWorks,
   isCompleteYouTubeWork,
@@ -17,6 +17,163 @@ import {
 
 export type OfficialSourceId = 'youtube' | 'dailymotion' | 'peertube';
 export type OfficialBrowseResult = YouTubeBrowseResult;
+export type { OfficialFreeSiteSource };
+
+// ---------------------------------------------------------------------
+// Sites oficiais gratuitos (Fonte de fora): testados um a um em
+// 2026-12-31 a partir do servidor (status, redirect e cabeçalhos de
+// frame). Todos responderam 200; nenhum foi removido, porque nenhum
+// comprovadamente deixou de abrir no navegador. mode 'iframe' só onde
+// não há X-Frame-Options DENY/SAMEORIGIN nem CSP frame-ancestors
+// restritivo; o resto abre fora. Nenhum ganha catálogo/busca internos
+// fingidos: sem API/embed público real, é só o site oficial, com
+// login só lá dentro. Fora da lista de propósito: Kanopy/Hoopla
+// (cartão de biblioteca estrangeira), Samsung TV Plus (página de
+// marketing, sem player web), Crunchyroll (pago e 403 anti-bot),
+// DocuBay/MagellanTV/Dove/Screambox/Belas Artes/DarkFlix/Oldflix/
+// Looke/Filmicca/MUBI (assinatura, não grátis). SBT/+SBT, TV Brasil/
+// EBC e Globoplay responderam 403 a partir deste servidor (bloqueio
+// geográfico/anti-bot), o que não prova que não abram no navegador da
+// pessoa no Brasil; não entram até serem confirmados no aparelho.
+// ---------------------------------------------------------------------
+
+const LOGIN_NOTE = 'Pode exigir login/assinatura';
+const BRAZIL_NOTE = 'Disponibilidade no Brasil pode variar';
+
+function officialSite(
+  id: string, title: string, url: string, host: string,
+  aliases: string[], mode: 'iframe' | 'external', note: string,
+): OfficialFreeSiteSource {
+  return {
+    id, title, url, host, aliases, mode, note,
+    subtitle: mode === 'iframe'
+      ? `Site oficial dentro do YuCine${note ? ` · ${note}` : ''}`
+      : `Abre no site oficial${note ? ` · ${note}` : ''}`,
+  };
+}
+
+export const OFFICIAL_FREE_SITE_SOURCES: OfficialFreeSiteSource[] = [
+  officialSite('pluto-tv', 'Pluto TV', 'https://pluto.tv/br/', 'pluto.tv',
+    ['pluto', 'pluto tv', 'pluto.tv'], 'iframe', 'sem conta'),
+  // Mercado Play manda X-Frame-Options DENY + frame-ancestors só dos
+  // domínios Mercado Livre: iframe fica branco, então abre fora.
+  officialSite('mercado-play', 'Mercado Play', 'https://play.mercadolivre.com.br/', 'play.mercadolivre.com.br',
+    ['mercado livre play', 'mercadolivre', 'play.mercadolivre.com.br'], 'external',
+    `${LOGIN_NOTE} · login só na página oficial`),
+  officialSite('rakuten-viki', 'Rakuten Viki', 'https://www.viki.com/', 'viki.com',
+    ['viki', 'rakuten viki', 'viki.com'], 'iframe', LOGIN_NOTE),
+  officialSite('iqiyi', 'iQIYI', 'https://www.iq.com/', 'iq.com',
+    ['iqiyi', 'i qiyi', 'aiqiyi', 'iq.com'], 'iframe', LOGIN_NOTE),
+  officialSite('kocowa', 'KOCOWA+', 'https://www.kocowa.com/', 'kocowa.com',
+    ['kocowa', 'kocowa plus', 'kocowa.com'], 'iframe', LOGIN_NOTE),
+  officialSite('libreflix', 'Libreflix', 'https://libreflix.org/', 'libreflix.org',
+    ['libreflix', 'libreflix.org'], 'iframe', 'sem conta'),
+  officialSite('bandplay', 'BandPlay', 'https://www.bandplay.com.br/', 'bandplay.com.br',
+    ['bandplay', 'band play', 'bandplay.com.br'], 'iframe', LOGIN_NOTE),
+  officialSite('sesc-digital', 'Sesc Digital', 'https://sesc.digital/', 'sesc.digital',
+    ['sesc', 'sesc digital', 'sesc.digital'], 'iframe', LOGIN_NOTE),
+  officialSite('cultura-play', 'Cultura Play', 'https://culturaplay.com.br/', 'culturaplay.com.br',
+    ['cultura play', 'tv cultura', 'culturaplay.com.br'], 'iframe', LOGIN_NOTE),
+  officialSite('wetv', 'WeTV', 'https://wetv.vip/', 'wetv.vip',
+    ['we tv', 'wetv', 'wetv.vip'], 'external', LOGIN_NOTE),
+  officialSite('asiancrush', 'AsianCrush', 'https://www.asiancrush.com/', 'asiancrush.com',
+    ['asian crush', 'asiancrush', 'asiancrush.com'], 'external', LOGIN_NOTE),
+  officialSite('plex', 'Plex', 'https://watch.plex.tv/', 'watch.plex.tv',
+    ['plex tv', 'watch plex', 'plex.tv', 'watch.plex.tv'], 'external',
+    `${LOGIN_NOTE} · login só na página oficial`),
+  officialSite('filmzie', 'Filmzie', 'https://filmzie.com/', 'filmzie.com',
+    ['filmzie', 'filmzie.com'], 'external', ''),
+  officialSite('rakuten-tv', 'Rakuten TV', 'https://www.rakuten.tv/br', 'rakuten.tv',
+    ['rakuten tv', 'rakuten.tv'], 'external', LOGIN_NOTE),
+  officialSite('filmrise', 'FilmRise', 'https://filmrise.com/', 'filmrise.com',
+    ['film rise', 'filmrise', 'filmrise.com'], 'external', BRAZIL_NOTE),
+  officialSite('tubi', 'Tubi', 'https://tubitv.com/', 'tubitv.com',
+    ['tubi tv', 'tubi', 'tubitv.com'], 'external', BRAZIL_NOTE),
+  officialSite('roku-channel', 'Roku Channel', 'https://therokuchannel.roku.com/', 'therokuchannel.roku.com',
+    ['roku', 'roku channel', 'the roku channel', 'therokuchannel.roku.com'], 'external', BRAZIL_NOTE),
+  officialSite('spcine-play', 'SPCine Play', 'https://www.spcineplay.com.br/', 'spcineplay.com.br',
+    ['spcine', 'spcine play', 'spcineplay.com.br'], 'external', LOGIN_NOTE),
+  officialSite('vix', 'ViX', 'https://vix.com/', 'vix.com',
+    ['vix', 'vix.com'], 'external', BRAZIL_NOTE),
+  officialSite('canela-tv', 'Canela.TV', 'https://www.canela.tv/', 'canela.tv',
+    ['canela', 'canela tv', 'canela.tv'], 'external', BRAZIL_NOTE),
+  officialSite('xumo-play', 'Xumo Play', 'https://www.xumo.tv/', 'xumo.tv',
+    ['xumo', 'xumo play', 'xumo.tv'], 'external', BRAZIL_NOTE),
+  officialSite('fawesome', 'Fawesome', 'https://fawesome.tv/', 'fawesome.tv',
+    ['fawesome', 'fawesome.tv'], 'external', BRAZIL_NOTE),
+  officialSite('retrocrush', 'RetroCrush', 'https://www.retrocrush.tv/', 'retrocrush.tv',
+    ['retrocrush', 'retro crush', 'retrocrush.tv'], 'external', BRAZIL_NOTE),
+];
+
+// Hosts oficiais protegidos (login/DRM/anúncio): fonte interna nunca
+// varre nem extrai stream deles; no máximo a página oficial titulada
+// entra no catálogo, sem stream fingido. Libreflix fica fora: é
+// catálogo aberto e a leitura interna pode tentar de verdade.
+export const PROTECTED_OFFICIAL_HOSTS = [
+  'pluto.tv', 'mercadoplay.com.br', 'play.mercadolibre.com.br',
+  'play.mercadolivre.com.br', 'viki.com', 'iq.com', 'iqiyi.com',
+  'wetv.vip', 'kocowa.com', 'asiancrush.com', 'plex.tv', 'filmzie.com',
+  'rakuten.tv', 'filmrise.com', 'tubitv.com', 'roku.com', 'vix.com',
+  'canela.tv', 'xumo.tv', 'fawesome.tv', 'retrocrush.tv',
+  'bandplay.com.br', 'bandplay.com', 'sesc.digital', 'culturaplay.com.br',
+  'spcineplay.com.br',
+];
+
+export function isProtectedOfficialHost(hostname: string): boolean {
+  const host = String(hostname || '').toLowerCase().replace(/^www\./, '').replace(/\.$/, '');
+  if (host.startsWith('play.mercadolibre.') || host.startsWith('play.mercadolivre.')) return true;
+  return PROTECTED_OFFICIAL_HOSTS.some((entry) => host === entry || host.endsWith(`.${entry}`));
+}
+
+export interface OfficialSiteProbe {
+  ok: boolean;
+  status: number;
+  finalUrl: string;
+  frameBlocked: boolean;
+  mode: 'iframe' | 'external';
+}
+
+/** Frame bloqueado pelos cabeçalhos? ALLOW-FROM é ignorado pelos
+ * navegadores atuais, então não conta como bloqueio. */
+export function frameBlockedByHeaders(headers: Headers): boolean {
+  const xfo = String(headers.get('x-frame-options') || '').toLowerCase();
+  if (/\b(deny|sameorigin)\b/.test(xfo)) return true;
+  const csp = String(headers.get('content-security-policy') || '');
+  const ancestors = /frame-ancestors\s+([^;]+)/i.exec(csp)?.[1]?.trim().toLowerCase() || '';
+  if (!ancestors) return false;
+  // Só libera se qualquer origem pode embutir.
+  return !ancestors.split(/\s+/).includes('*');
+}
+
+/** Testa se um site oficial abre e se aceita navegador interno. Só lê
+ * cabeçalhos/status da página pública: sem login, sem contornar
+ * captcha/DRM e sem extrair catálogo ou stream. */
+export async function probeOfficialSite(
+  rawUrl: string,
+  fetchImpl: FetchLike = fetch,
+): Promise<OfficialSiteProbe> {
+  try {
+    const url = new URL(String(rawUrl || ''));
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new Error('url');
+    const res = await fetchImpl(url.toString(), {
+      headers: { 'User-Agent': UA, 'Accept-Language': 'pt-BR,pt;q=0.9' },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(12000),
+    });
+    const frameBlocked = frameBlockedByHeaders(res.headers);
+    // Corpo descartado: a checagem é só abertura/frame.
+    await res.body?.cancel().catch(() => undefined);
+    return {
+      ok: res.status >= 200 && res.status < 400,
+      status: res.status,
+      finalUrl: res.url || url.toString(),
+      frameBlocked,
+      mode: frameBlocked ? 'external' : 'iframe',
+    };
+  } catch {
+    return { ok: false, status: 0, finalUrl: String(rawUrl || ''), frameBlocked: true, mode: 'external' };
+  }
+}
 
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -65,6 +222,47 @@ interface OfficialCursorState {
   f: number;
   p: number;
   seen: string[];
+  sid?: string;
+}
+
+// O cursor só carrega as chaves recentes (teto de tamanho); a sessão
+// no servidor guarda todas as já entregues nesta rolagem, para o mesmo
+// vídeo não voltar páginas depois com outro título. Servidor reiniciou:
+// vale o que está no cursor e a rolagem continua sem travar.
+const browseSessions = new Map<string, { seen: Set<string>; at: number }>();
+
+function sessionSeen(sid: string | undefined, cursorSeen: string[]): Set<string> {
+  const seen = new Set(cursorSeen);
+  if (sid) {
+    const session = browseSessions.get(sid);
+    if (session) {
+      session.at = Date.now();
+      for (const key of session.seen) seen.add(key);
+    }
+  }
+  return seen;
+}
+
+function rememberSession(sid: string, keys: Iterable<string>): void {
+  let session = browseSessions.get(sid);
+  if (!session) {
+    session = { seen: new Set(), at: Date.now() };
+    browseSessions.set(sid, session);
+  }
+  session.at = Date.now();
+  for (const key of keys) session.seen.add(key);
+  if (session.seen.size > 4000) {
+    const keep = [...session.seen].slice(-2000);
+    session.seen = new Set(keep);
+  }
+  if (browseSessions.size > 200) {
+    const oldest = [...browseSessions.entries()].sort((a, b) => a[1].at - b[1].at)[0];
+    if (oldest) browseSessions.delete(oldest[0]);
+  }
+}
+
+function newSessionId(): string {
+  return crypto.randomBytes(8).toString('hex');
 }
 
 function cursorHash(source: OfficialSourceId, query: string): string {
@@ -76,6 +274,7 @@ function encodeCursor(source: OfficialSourceId, query: string, state: OfficialCu
   for (;;) {
     const payload = JSON.stringify({
       v: 1, s: source, qh: cursorHash(source, query), f: state.f, p: state.p, seen,
+      sid: state.sid || '',
     });
     const cursor = Buffer.from(payload, 'utf8').toString('base64url');
     if (cursor.length <= MAX_CURSOR_LENGTH || !seen.length) return cursor;
@@ -98,7 +297,10 @@ function decodeCursor(source: OfficialSourceId, query: string, raw?: string): Of
       ? data.seen.filter((entry): entry is string =>
           typeof entry === 'string' && entry.length > 0 && entry.length <= 64).slice(-160)
       : [];
-    return { f, p, seen };
+    const sid = typeof data.sid === 'string' && /^[a-f0-9]{16}$/.test(data.sid)
+      ? data.sid
+      : undefined;
+    return { f, p, seen, sid };
   } catch {
     return fresh;
   }
@@ -106,7 +308,7 @@ function decodeCursor(source: OfficialSourceId, query: string, raw?: string): Of
 
 // Coletor de página: intercala consultas, dedupe dentro da página e
 // contra o cursor, só completo real e (com query) match forte.
-function makeCollector(query: string, seen: string[], pageSize: number) {
+function makeCollector(query: string, seen: Iterable<string>, pageSize: number) {
   const seenKeys = new Set(seen);
   const pageKeys = new Set<string>();
   const out: VideoItem[] = [];
@@ -124,11 +326,17 @@ function makeCollector(query: string, seen: string[], pageSize: number) {
         if (!isCompleteYouTubeWork(item.rawTitle || item.title, item.duration)) continue;
         if (query && !matchesWorkTitle(item, [query])) continue;
         const workKey = workKeyOf(item);
-        if (seenKeys.has(item.videoKey) || seenKeys.has(workKey)
-          || pageKeys.has(item.videoKey) || pageKeys.has(workKey)) continue;
+        // Mesmo vídeo com título diferente: a identidade é o embed
+        // oficial (ID), nunca o título.
+        const embedKey = item.officialEmbedUrl
+          ? `e:${crypto.createHash('sha256').update(item.officialEmbedUrl.split('?')[0]).digest('hex').slice(0, 16)}`
+          : item.videoKey;
+        if (seenKeys.has(item.videoKey) || seenKeys.has(embedKey) || seenKeys.has(workKey)
+          || pageKeys.has(item.videoKey) || pageKeys.has(embedKey) || pageKeys.has(workKey)) continue;
         pageKeys.add(item.videoKey);
+        pageKeys.add(embedKey);
         pageKeys.add(workKey);
-        deliveredKeys.push(item.videoKey, workKey);
+        deliveredKeys.push(item.videoKey, embedKey, workKey);
         out.push(item);
         if (out.length >= pageSize) break;
       }
@@ -321,8 +529,9 @@ export async function browseDailymotionWorks(
 ): Promise<OfficialBrowseResult> {
   const q = normalizeWorkQuery(query);
   const state = decodeCursor('dailymotion', q, cursor);
+  const sid = state.sid || newSessionId();
   const pageSize = q ? 24 : 36;
-  const collector = makeCollector(q, state.seen, pageSize);
+  const collector = makeCollector(q, sessionSeen(state.sid, state.seen), pageSize);
   // Par de consultas por página da API: variedade + paginação real
   // (page/has_more); acabou o par, gira para as próximas consultas.
   for (let attempt = 0; attempt < 3 && collector.out.length < pageSize; attempt++) {
@@ -340,10 +549,11 @@ export async function browseDailymotionWorks(
     }
     if (collector.out.length >= Math.ceil(pageSize * 0.6)) break;
   }
+  rememberSession(sid, collector.deliveredKeys);
   const seen = [...state.seen, ...collector.deliveredKeys].slice(-160);
   return {
     items: collector.out,
-    nextCursor: encodeCursor('dailymotion', q, { f: state.f, p: state.p, seen }),
+    nextCursor: encodeCursor('dailymotion', q, { f: state.f, p: state.p, seen, sid }),
   };
 }
 
@@ -487,8 +697,9 @@ export async function browsePeerTubeWorks(
 ): Promise<OfficialBrowseResult> {
   const q = normalizeWorkQuery(query);
   const state = decodeCursor('peertube', q, cursor);
+  const sid = state.sid || newSessionId();
   const pageSize = q ? 24 : 36;
-  const collector = makeCollector(q, state.seen, pageSize);
+  const collector = makeCollector(q, sessionSeen(state.sid, state.seen), pageSize);
   // Par de consultas por start do SepiaSearch; acabou, gira a consulta.
   for (let attempt = 0; attempt < 3 && collector.out.length < pageSize; attempt++) {
     const texts = [0, 1].map((offset) => (q
@@ -505,10 +716,11 @@ export async function browsePeerTubeWorks(
     }
     if (collector.out.length >= Math.ceil(pageSize * 0.6)) break;
   }
+  rememberSession(sid, collector.deliveredKeys);
   const seen = [...state.seen, ...collector.deliveredKeys].slice(-160);
   return {
     items: collector.out,
-    nextCursor: encodeCursor('peertube', q, { f: state.f, p: state.p, seen }),
+    nextCursor: encodeCursor('peertube', q, { f: state.f, p: state.p, seen, sid }),
   };
 }
 
