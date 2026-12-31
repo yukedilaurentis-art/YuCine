@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { workDisplayTitle } from '../../shared/displayTitle';
+import { isRealSourceWork } from '../../shared/workFilter';
 import { ChevronLeft, Globe, Loader2, Play, Search } from 'lucide-react';
 import type { SeriesOverride, VideoItem, WebSource } from '../../shared/types';
 import { groupDuplicateVideos, withoutTooShortVideos } from '../lib/dedupe';
@@ -34,7 +35,7 @@ export const WebSourceScreen: React.FC<WebSourceScreenProps> = ({
 }) => {
   const [query, setQuery] = useState('');
   const displayItems = useMemo(() => {
-    const grouped = groupDuplicateVideos(source.items || [], true);
+    const grouped = groupDuplicateVideos((source.items || []).filter(isRealSourceWork), true);
     const linked = linkSourceItems(grouped, catalogItems, seriesOverrides);
     return withoutTooShortVideos(linked, {
       requireVisibleSource: true,
@@ -60,11 +61,8 @@ export const WebSourceScreen: React.FC<WebSourceScreenProps> = ({
     });
   }, [displayItems, query]);
 
-  const linkCount = Math.max(
-    source.linkCount || 0,
-    (source.driveIndex?.length || 0)
-      + (source.items || []).filter((item) => item.source === 'website').length
-  );
+  const linkCount = (source.driveIndex?.length || 0)
+    + (source.items || []).filter((item) => item.source === 'website' && isRealSourceWork(item)).length;
   const hasVideos = displayItems.length > 0;
 
   const openItem = (item: VideoItem) => {

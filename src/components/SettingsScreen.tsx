@@ -39,6 +39,7 @@ import type {
 import { DEFAULT_TELEGRAM_SOURCES } from '../../shared/types';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { ACCENT_COLORS } from '../../shared/types';
+import { isRealSourceWork } from '../../shared/workFilter';
 import { isVerifiedAccount } from '../lib/verified';
 import { isKnownTooShortDuration } from '../lib/dedupe';
 
@@ -481,17 +482,14 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 </button>
 
                 {webSources.map((source) => {
-                  const visibleItems = (source.items || []).filter((item) =>
+                  const visibleItems = (source.items || []).filter(isRealSourceWork).filter((item) =>
                     item.episodes?.length
                       ? item.episodes.some((episode) => !isKnownTooShortDuration(episode.duration))
                       : !isKnownTooShortDuration(item.duration));
                   const hasVideos = visibleItems.length > 0;
                   const indexing = driveIndexingIds.has(source.id) || sourcesRefreshing;
-                  const linkCount = Math.max(
-                    source.linkCount || 0,
-                    (source.driveIndex?.length || 0)
-                      + (source.items || []).filter((item) => item.source === 'website').length
-                  );
+                  const linkCount = (source.driveIndex?.length || 0)
+                    + (source.items || []).filter((item) => item.source === 'website' && isRealSourceWork(item)).length;
                   return (
                     <div key={source.id} className="flex items-center gap-2 px-2 py-2">
                       <button
