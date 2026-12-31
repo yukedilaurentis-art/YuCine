@@ -175,6 +175,11 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
   const playTarget = isSeries ? (resumeEpisode || firstSourceEpisode) : movieSource;
   const playStartAt = resumeEntry && playTarget ? resumeEntry.positionSec : undefined;
   useEffect(() => {
+    if (!pendingCenterPlay) return;
+    const t = window.setTimeout(() => { setPendingCenterPlay(false); setCenterPlaySawSearch(false); }, 65000);
+    return () => window.clearTimeout(t);
+  }, [pendingCenterPlay]);
+  useEffect(() => {
     if (pendingCenterPlay && searchingSource) setCenterPlaySawSearch(true);
     if (!pendingCenterPlay || searchingSource || !centerPlaySawSearch) return;
     setPendingCenterPlay(false);
