@@ -1,5 +1,15 @@
 import { auth } from './firebase';
-import type { ChannelItem, TelegramStatus, VideoItem } from '../../shared/types';
+import type { ChannelItem, TelegramSourcePrefs, TelegramStatus, VideoItem } from '../../shared/types';
+import { DEFAULT_TELEGRAM_SOURCES } from '../../shared/types';
+
+export function telegramSourcesParam(sources?: TelegramSourcePrefs): string {
+  const v = sources || DEFAULT_TELEGRAM_SOURCES;
+  const parts: string[] = [];
+  if (v.channels) parts.push('channels');
+  if (v.groups) parts.push('groups');
+  if (v.saved) parts.push('saved');
+  return parts.join(',');
+}
 
 async function authHeaders(): Promise<Record<string, string>> {
   const user = auth.currentUser;
@@ -170,10 +180,14 @@ export async function requestTelegramDisconnect(): Promise<void> {
   });
 }
 
-export async function fetchTelegramChannels(): Promise<ChannelItem[]> {
+export async function fetchTelegramChannels(sources?: TelegramSourcePrefs): Promise<ChannelItem[]> {
   let res: Response;
   try {
-    res = await fetchWithRetry('/api/telegram/channels', { headers: await authHeaders() });
+    const qs = telegramSourcesParam(sources);
+    res = await fetchWithRetry(
+      `/api/telegram/channels${qs ? `?sources=${encodeURIComponent(qs)}` : '?sources=none'}`,
+      { headers: await authHeaders() }
+    );
   } catch {
     return [];
   }
@@ -210,9 +224,14 @@ export async function fetchTelegramChannelVideos(
   return data;
 }
 
-export async function searchTelegramApi(query: string, channelId?: string): Promise<VideoItem[]> {
+export async function searchTelegramApi(
+  query: string,
+  channelId?: string,
+  sources?: TelegramSourcePrefs
+): Promise<VideoItem[]> {
   const params = new URLSearchParams({ q: query });
   if (channelId) params.set('channelId', channelId);
+  else params.set('sources', telegramSourcesParam(sources) || 'none');
   let res: Response;
   try {
     res = await fetchWithRetry(`/api/telegram/search?${params.toString()}`, { headers: await authHeaders() }, 2);

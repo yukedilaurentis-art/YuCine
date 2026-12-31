@@ -33,7 +33,9 @@ import {
   where,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { DEFAULT_TELEGRAM_SOURCES } from '../../shared/types';
 import type {
+  TelegramSourcePrefs,
   ThemeMode,
   HiddenChannel,
   UserPreferences,
@@ -130,6 +132,7 @@ function safeUrl(url?: string): string {
 
 const VALID_SOURCES = new Set<VideoSource>([
   'telegram',
+  'drive',
   'archive',
   'wikimedia',
   'mec',
@@ -284,6 +287,7 @@ export async function logoutUser(): Promise<void> {
 
 export const DEFAULT_PREFERENCES: UserPreferences = {
   hiddenChannels: [],
+  telegramSources: { ...DEFAULT_TELEGRAM_SOURCES },
   theme: 'oled-pro',
   accentColor: 'purple',
   autoNextEpisode: true,
@@ -291,6 +295,23 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   defaultQuality: 'Auto',
   wifiOnlyDownloads: false,
 };
+
+export function normalizeTelegramSourcePrefs(raw: unknown): TelegramSourcePrefs | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const v = raw as Record<string, unknown>;
+  if (!('channels' in v) && !('groups' in v) && !('saved' in v)) return null;
+  return {
+    channels: v.channels !== false,
+    groups: v.groups === true,
+    saved: v.saved === true,
+  };
+}
+
+function localTelegramSourcePrefs(): TelegramSourcePrefs | null {
+  try {
+    return normalizeTelegramSourcePrefs(JSON.parse(localStorage.getItem('yucine-telegram-sources') || 'null'));
+  } catch { return null; }
+}
 
 export async function loadOrCreateProfile(user: User): Promise<UserPreferences> {
   const path = `users/${user.uid}`;
@@ -311,6 +332,11 @@ export async function loadOrCreateProfile(user: User): Promise<UserPreferences> 
         defaultSpeed: clamp(Number(d.defaultSpeed || 1), 0.5, 2.5),
         defaultQuality: String(d.defaultQuality || 'Auto').slice(0, 20),
         wifiOnlyDownloads: Boolean(d.wifiOnlyDownloads ?? false),
+        // Conta manda; sem escolha na conta, vale a deste aparelho; padrao so Canais.
+        telegramSources:
+          normalizeTelegramSourcePrefs(d.telegramSources) ||
+          localTelegramSourcePrefs() ||
+          { ...DEFAULT_TELEGRAM_SOURCES },
       };
     }
 
@@ -370,6 +396,10 @@ export async function saveUserPreferences(uid: string, patch: Partial<UserPrefer
     }
     if (typeof patch.wifiOnlyDownloads === 'boolean') {
       updatePayload.wifiOnlyDownloads = patch.wifiOnlyDownloads;
+    }
+    const tgSources = normalizeTelegramSourcePrefs(patch.telegramSources);
+    if (tgSources) {
+      updatePayload.telegramSources = tgSources;
     }
     await updateDoc(ref, updatePayload);
   } catch (error) {

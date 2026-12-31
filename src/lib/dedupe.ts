@@ -57,6 +57,7 @@ export function groupDuplicateVideos(items: VideoItem[]): VideoItem[] {
         streamUrl: v.streamUrl,
         duration: v.duration || primary.duration,
         sizeBytes: v.sizeBytes,
+        telegramKind: v.telegramKind,
         audioType: v.audioType,
       });
     }
