@@ -1134,10 +1134,13 @@ export async function fetchCatalogEpisodes(item: VideoItem): Promise<CatalogEpis
   const fromKey = item.videoKey.match(/catalog_series_tvmaze_(\d+)/);
   if (fromKey) showId = Number(fromKey[1]);
   if (!showId) {
-    const data = await fetchJson(
-      `https://api.tvmaze.com/singlesearch/shows?q=${encodeURIComponent(item.title)}`
-    ) as TvMazeShow | null;
-    showId = data?.id || null;
+    for (const term of [item.posterSearchTitle, item.rawTitle, item.title]) {
+      if (!term) continue;
+      const data = await fetchJson(
+        `https://api.tvmaze.com/singlesearch/shows?q=${encodeURIComponent(term)}`
+      ) as TvMazeShow | null;
+      if (data?.id) { showId = data.id; break; }
+    }
   }
   if (!showId) return [];
   const data = await fetchJson(`https://api.tvmaze.com/shows/${showId}/episodes`) as Array<{
@@ -1155,7 +1158,7 @@ export async function fetchCatalogEpisodes(item: VideoItem): Promise<CatalogEpis
     .map((ep) => ({
       season: ep.season || 1,
       episode: ep.number || 0,
-      name: `Episódio ${ep.number}`,
+      name: ep.name?.trim() || `Episódio ${ep.number}`,
       airdate: ep.airdate,
       runtime: ep.runtime || undefined,
       // Sem capa propria por episodio: a tela usa a capa da serie.

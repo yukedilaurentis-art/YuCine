@@ -328,7 +328,7 @@ export function normalizeWebSources(raw: unknown): WebSource[] {
   if (!Array.isArray(raw)) return [];
   const out: WebSource[] = [];
   const seen = new Set<string>();
-  for (const entry of raw.slice(0, 20)) {
+  for (const entry of raw) {
     if (!entry || typeof entry !== 'object') continue;
     const e = entry as Record<string, unknown>;
     const id = sanitizeId(String(e.id || ''));
@@ -341,7 +341,7 @@ export function normalizeWebSources(raw: unknown): WebSource[] {
     const items: VideoItem[] = [];
     const seenItems = new Set<string>();
     if (Array.isArray(e.items)) {
-      for (const rawItem of e.items.slice(0, 300)) {
+      for (const rawItem of e.items) {
         if (!rawItem || typeof rawItem !== 'object') continue;
         const item = rawItem as Record<string, unknown>;
         const videoKey = sanitizeId(String(item.videoKey || ''));
