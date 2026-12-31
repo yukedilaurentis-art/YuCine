@@ -190,7 +190,7 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
   // no cache do servidor e o frame vem rápido.
   useEffect(() => {
     if (!playTarget?.streamUrl) return;
-    const timer = window.setTimeout(() => prefetchVideoStart(playTarget.streamUrl), 300);
+    const timer = window.setTimeout(() => prefetchVideoStart(playTarget.streamUrl), 0);
     return () => window.clearTimeout(timer);
   }, [playTarget?.videoKey, playTarget?.streamUrl]);
   const playStartAt = !isSeries && resumeEntry && playTarget ? resumeEntry.positionSec : undefined;
