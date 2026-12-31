@@ -3,11 +3,12 @@ import { cleanWorkTitle, parseCleanMediaTitle } from '../shared/titleParser.js';
 import type { VideoItem, WebSource } from '../shared/types.js';
 import { isRealSourceWork, isWorkTitle } from '../shared/workFilter.js';
 
-// YouTube como fonte do YuCine: a pessoa cola vídeo, canal, playlist ou
-// busca e só filme/série completo de verdade entra. A reprodução é
-// sempre pelo embed oficial do YouTube (youtube-nocookie): o YuCine não
-// hospeda, não baixa e não extrai stream nenhum do YouTube. A leitura
-// usa só a página pública (ytInitialData), sem chave e sem login.
+// YouTube como fonte interna e nativa do YuCine: sem colar link. Ao
+// abrir uma obra, o servidor procura filme/série completo pelo nome
+// PT/EN/ano; a Home também recebe uma fileira de filmes completos. A
+// reprodução é sempre pelo embed oficial (youtube-nocookie): o YuCine
+// não hospeda, não baixa e não extrai stream nenhum do YouTube. A
+// leitura usa só a página pública (ytInitialData), sem chave/login.
 
 export type YouTubeSourceKind = 'video' | 'playlist' | 'channel' | 'search';
 
@@ -305,9 +306,8 @@ function itemFromCandidate(
   const parsed = parseCleanMediaTitle(rawTitle);
   const title = isWorkTitle(parsed.displayTitle) ? parsed.displayTitle : cleanWorkTitle(rawTitle);
   if (!isWorkTitle(title) && !isWorkTitle(parsed.seriesTitle || '')) return null;
-  const channelName = candidate.channelName
-    ? `YouTube · ${candidate.channelName}`
-    : 'YouTube';
+  // Na tela a fonte é simplesmente YouTube, sem nome de canal.
+  const channelName = 'YouTube';
   const item: VideoItem = {
     videoKey: `youtube_${candidate.videoId}`,
     source: 'youtube',
@@ -531,4 +531,133 @@ export async function findInYouTubeSource(
     if (found.length) break;
   }
   return found;
+}
+
+
+export interface NativeYouTubeQuery {
+  terms: string[];
+  year?: string;
+  kind?: 'movie' | 'series';
+}
+
+function nativeItem(item: VideoItem): VideoItem {
+  return { ...item, channelId: 'youtube', channelName: 'YouTube' };
+}
+
+function yearMatches(item: VideoItem, year?: string): boolean {
+  const wanted = String(year || '').match(/(?:19|20)\d{2}/)?.[0] || '';
+  const found = String(item.year || '').match(/(?:19|20)\d{2}/)?.[0] || '';
+  return !wanted || !found || wanted === found;
+}
+
+function kindMatches(item: VideoItem, kind?: 'movie' | 'series'): boolean {
+  if (kind === 'movie') return !item.episodeNumber;
+  if (kind === 'series') return Boolean(item.episodeNumber || item.seriesTitle);
+  return true;
+}
+
+async function searchNativeStage(
+  queries: string[],
+  terms: string[],
+  query: NativeYouTubeQuery,
+  fetchImpl: FetchLike,
+): Promise<VideoItem[]> {
+  const sources = await Promise.all([...new Set(queries)].map((text) =>
+    scanYouTubeSource(youtubeSearchUrl(text), fetchImpl).catch(() => null)));
+  const seen = new Set<string>();
+  const out: VideoItem[] = [];
+  for (const source of sources) {
+    for (const item of source?.items || []) {
+      if (seen.has(item.videoKey)) continue;
+      if (!strongTitleMatch(item, terms)) continue;
+      if (!yearMatches(item, query.year) || !kindMatches(item, query.kind)) continue;
+      seen.add(item.videoKey);
+      out.push(nativeItem(item));
+    }
+  }
+  return out;
+}
+
+/**
+ * Fonte interna: abrir o detalhe já procura no YouTube, sem a pessoa
+ * colar link nem adicionar fonte. Nome PT/EN vem em terms; ano e tipo
+ * evitam remake, trailer e episódio entrando como filme.
+ */
+export async function findNativeYouTubeItems(
+  query: NativeYouTubeQuery,
+  fetchImpl: FetchLike = fetch,
+): Promise<VideoItem[]> {
+  const terms = [...new Set((query.terms || [])
+    .map((term) => String(term || '').trim())
+    .filter((term) => term.length >= 2))].slice(0, 4);
+  if (!terms.length) return [];
+  const year = String(query.year || '').match(/(?:19|20)\d{2}/)?.[0] || '';
+  const stages = query.kind === 'series'
+    ? [
+        terms.map((term) => `${term} episódio completo dublado`),
+        terms.map((term) => `${term} temporada 1 episódio 1`),
+        terms.map((term) => `${term} full episode`),
+      ]
+    : [
+        terms.map((term) => `${term} ${year} filme completo`.trim()),
+        terms.map((term) => `${term} filme completo dublado`),
+        terms.map((term) => `${term} full movie`),
+      ];
+  for (const stage of stages) {
+    const found = await searchNativeStage(stage, terms, query, fetchImpl);
+    if (found.length) return found.slice(0, 24);
+  }
+  return [];
+}
+
+let homeCache: { at: number; items: VideoItem[] } | null = null;
+let homeInFlight: Promise<VideoItem[]> | null = null;
+
+/** Fileira nativa da Home: só filmes completos reais, sem link colado. */
+export async function fetchYouTubeHomeMovies(
+  fetchImpl: FetchLike = fetch,
+  now = Date.now(),
+): Promise<VideoItem[]> {
+  if (homeCache && now - homeCache.at < 30 * 60_000) return homeCache.items;
+  if (homeInFlight) return homeInFlight;
+  const run = (async (): Promise<VideoItem[]> => {
+    const queries = [
+      'filme completo dublado',
+      'filme completo legendado',
+      'filmes completos dublado',
+      'full movie',
+    ];
+    const sources = await Promise.all(queries.map((text) =>
+      scanYouTubeSource(youtubeSearchUrl(text), fetchImpl, now).catch(() => null)));
+    const seenVideo = new Set<string>();
+    const seenWork = new Set<string>();
+    const out: VideoItem[] = [];
+    // Intercala as buscas para a fileira não ficar só de uma consulta.
+    const lists = sources.map((source) => source?.items || []);
+    for (let index = 0; out.length < 30; index += 1) {
+      let progressed = false;
+      for (const list of lists) {
+        const item = list[index];
+        if (!item) continue;
+        progressed = true;
+        if (item.episodeNumber || item.seriesTitle) continue;
+        if (!isCompleteYouTubeWork(item.rawTitle || item.title, item.duration)) continue;
+        const workKey = `${plain(item.title)}:${item.year || ''}`;
+        if (seenVideo.has(item.videoKey) || seenWork.has(workKey)) continue;
+        seenVideo.add(item.videoKey);
+        seenWork.add(workKey);
+        out.push(nativeItem(item));
+        if (out.length >= 30) break;
+      }
+      if (!progressed) break;
+    }
+    if (out.length) homeCache = { at: now, items: out };
+    return out;
+  })();
+  homeInFlight = run;
+  try {
+    return await run;
+  } finally {
+    homeInFlight = null;
+  }
 }

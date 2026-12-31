@@ -14,7 +14,7 @@ import { downloadDriveFileBuffer, driveItemsFromLinks, extractDriveLinks, getDri
 import { hasNonVideoExtension, hasVideoExtension, isCodeJunkTitle, isNonVideoMime, isRealSourceWork, isWorkTitle, VIDEO_EXT_PATTERN } from '../shared/workFilter.js';
 import { waitForPlaybackIdleServer } from './playbackPriority.js';
 import { isPdfBuffer, parsePdf } from './pdfSource.js';
-import { findInYouTubeSource, isYouTubeHost, isYouTubeSourceUrl, parseYouTubeSourceUrl, scanYouTubeSource } from './youtubeSource.js';
+import { isYouTubeHost, isYouTubeSourceUrl } from './youtubeSource.js';
 
 // Fonte generica por URL: a pessoa cola o endereco de um site e o servidor
 // procura videos publicos nas paginas dele (mp4/webm/mov/m4v/m3u8), sem
@@ -2515,9 +2515,9 @@ async function waitMaterialized(rawUrl: string, waitMs: number): Promise<void> {
 }
 
 export async function scanWebSource(rawUrl: string, quick = false, mediaToken = ''): Promise<WebSource> {
-  // YouTube é fonte própria: vídeo/canal/playlist/busca, só completo,
-  // reprodução pelo embed oficial. Não entra no crawl de site.
-  if (isYouTubeSourceUrl(rawUrl)) return scanYouTubeSource(rawUrl);
+  // YouTube é fonte interna nativa, não fonte colada. Link do YouTube
+  // não vira fonte de site; dentro de um site, só embed oficial conta.
+  if (isYouTubeSourceUrl(rawUrl)) throw new Error('youtube-native');
   const startedAt = Date.now();
   const deadline = startedAt + (quick ? 12000 : WEB_SOURCE_LIMITS.scanTimeoutMs);
   const rootParsed = parsePublicUrl(rawUrl); // 400 claro antes de qualquer rede
@@ -3051,7 +3051,7 @@ function normalizedWords(text: string): string[] {
 }
 
 export async function findInWebSource(rawUrl: string, terms: string[], mediaToken = '', suppliedIndex: DriveIndexEntry[] = []): Promise<VideoItem[]> {
-  if (isYouTubeSourceUrl(rawUrl)) return findInYouTubeSource(rawUrl, terms);
+  if (isYouTubeSourceUrl(rawUrl)) return [];
   const deadline = Date.now() + 60000;
   const rootParsed = parsePublicUrl(rawUrl);
   const rootUrl = rootParsed.toString();
@@ -3436,25 +3436,6 @@ export async function streamTrailerSegment(req: Request, res: Response, rawUrl: 
 
 
 function placeholderWebSource(raw: string, title = '', kind: WebSource['sourceKind'] = 'website'): WebSource {
-  const youtubeRef = parseYouTubeSourceUrl(raw);
-  if (youtubeRef) {
-    const now = Date.now();
-    return {
-      id: `youtube_${crypto.createHash('sha256').update(youtubeRef.url).digest('hex').slice(0, 16)}`,
-      title: title || (youtubeRef.kind === 'search' ? youtubeRef.query || 'YouTube' : 'YouTube'),
-      url: youtubeRef.url,
-      host: 'youtube.com',
-      sourceKind: 'youtube',
-      items: [],
-      driveIndex: [],
-      driveLinkCount: 0,
-      linkCount: 0,
-      driveIndexUpdatedAt: now,
-      driveIndexComplete: true,
-      addedAt: now,
-      updatedAt: now,
-    };
-  }
   const now = Date.now();
   let url = '';
   let host = kind === 'pdf-file' ? 'PDF' : '';
@@ -3605,7 +3586,7 @@ export async function handleWebSourceIndex(req: Request, res: Response, mediaTok
   const deadline = Date.now() + waitMs;
   await Promise.all(sources.map(async (source) => {
     try { parsePublicUrl(source.url); } catch { return; }
-    if (isYouTubeSourceUrl(source.url)) return; // já lido no scan, sem Drive
+    if (isYouTubeSourceUrl(source.url)) return; // fonte antiga colada: YouTube agora é interno
     if (source.driveIndex.length) mergeDriveIndexEntries(source.url, source.driveIndex);
     if (isPdfImportUrl(source.url)) driveIndexState(source.url).complete = true;
     else void startDriveIndex(source.url, null, body.force === true);
