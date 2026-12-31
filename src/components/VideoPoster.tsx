@@ -1,5 +1,4 @@
-import React, { useEffect, useState } from 'react';
-import cinemaBackdrop from '../assets/images/yucine_cinema_backdrop_1798662223314.jpg';
+import React, { useEffect, useRef, useState } from 'react';
 import { isSafeMediaUrl, posterGradientFor } from '../lib/format';
 import { getCachedMediaToken, refreshMediaToken, withFreshMediaToken } from '../lib/api';
 
@@ -13,6 +12,59 @@ interface VideoPosterProps {
   priority?: boolean;
 }
 
+// Cache da sessao: capa que ja carregou aparece na hora, sem piscar, mesmo
+// se o token mt da URL mudar ou o card remontar em outra fileira.
+const loadedKeys = new Set<string>();
+const failedAt = new Map<string, number>();
+const webPosterCache = new Map<string, Promise<string>>();
+const FAIL_COOLDOWN_MS = 5 * 60 * 1000;
+
+function normalizeKey(url?: string): string {
+  if (!url) return '';
+  return url.split('?')[0];
+}
+
+function fetchWebPoster(cleanTitle: string, year?: string): Promise<string> {
+  const cacheKey = `yucine-poster:${cleanTitle.toLowerCase()}|${year || ''}`;
+  const existing = webPosterCache.get(cacheKey);
+  if (existing) return existing;
+  const promise = (async (): Promise<string> => {
+    try {
+      const cached = localStorage.getItem(cacheKey);
+      if (cached && cached !== '-') return cached;
+      if (cached === '-') localStorage.removeItem(cacheKey);
+    } catch { /* sem cache */ }
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), 2500);
+    try {
+      const term = encodeURIComponent(year ? `${cleanTitle} ${year}` : cleanTitle);
+      const res = await fetch(
+        `https://itunes.apple.com/search?term=${term}&media=movie&entity=movie,tvSeason&limit=5&country=BR`,
+        { signal: ctrl.signal }
+      );
+      if (!res.ok) return '';
+      const data = (await res.json()) as { results?: Array<{ artworkUrl100?: string; releaseDate?: string }> };
+      const results = data.results || [];
+      const match = (year && results.find((x) => x.releaseDate?.startsWith(year))) || results[0];
+      const art = match?.artworkUrl100?.replace('100x100', '600x600') || '';
+      if (art) {
+        try { localStorage.setItem(cacheKey, art); } catch { /* ignore */ }
+      }
+      return art;
+    } catch {
+      return '';
+    } finally {
+      window.clearTimeout(timer);
+    }
+  })();
+  webPosterCache.set(cacheKey, promise);
+  // Falha nao fica guardada: depois do cooldown pode tentar de novo.
+  void promise.then((art) => {
+    if (!art) window.setTimeout(() => webPosterCache.delete(cacheKey), FAIL_COOLDOWN_MS);
+  });
+  return promise;
+}
+
 export const VideoPoster: React.FC<VideoPosterProps> = ({
   src,
   title,
@@ -22,90 +74,82 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
   className = '',
   priority = false,
 }) => {
-  const [loaded, setLoaded] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const srcKey = normalizeKey(src);
+  const [displaySrc, setDisplaySrc] = useState<string>(() =>
+    src && isSafeMediaUrl(src) ? withFreshMediaToken(src, getCachedMediaToken()) : ''
+  );
+  const [loaded, setLoaded] = useState<boolean>(() => loadedKeys.has(srcKey));
   const [webPoster, setWebPoster] = useState('');
-  const [webFailed, setWebFailed] = useState(false);
-  // URL guardada pode ter token mt vencido (validade 6h no servidor):
-  // sempre troca pelo token atual e, se falhar, renova e tenta de novo.
-  const [retrySrc, setRetrySrc] = useState('');
-  const [retries, setRetries] = useState(0);
+  const retriedRef = useRef(false);
+  const lastKeyRef = useRef(srcKey);
 
+  // So troca a imagem quando a capa muda de verdade (token novo nao conta).
+  // A capa anterior fica visivel ate a nova carregar: nada de piscar.
   useEffect(() => {
-    setLoaded(false);
-    setFailed(false);
-    setWebFailed(false);
-    setRetries(0);
-    setRetrySrc(src ? withFreshMediaToken(src, getCachedMediaToken()) : '');
-    if (src?.startsWith('/api/telegram/') && !getCachedMediaToken()) {
-      void refreshMediaToken().then((token) => {
-        if (token) setRetrySrc((cur) => (cur === src ? withFreshMediaToken(src, token) : cur));
-      });
-    }
-  }, [src]);
-
-  const handleSrcError = () => {
-    if (src?.startsWith('/api/telegram/') && retries < 2) {
-      setRetries((r) => r + 1);
-      void refreshMediaToken(true).then((token) => {
-        if (token) { setLoaded(false); setRetrySrc(withFreshMediaToken(src, token) + `&r=${Date.now()}`); }
-        else setFailed(true);
-      });
-    } else {
-      setFailed(true);
-    }
-  };
-
-  // Capa: foto/thumbnail do Telegram primeiro (src). Sem capa ou se falhar,
-  // busca rapida por titulo+ano no iTunes (sem chave), com cache e timeout
-  // curto. Se nada vier, fica o titulo bonito com gradiente, nunca preto.
-  useEffect(() => {
+    if (lastKeyRef.current === srcKey) return;
+    lastKeyRef.current = srcKey;
+    retriedRef.current = false;
     setWebPoster('');
-    if ((retrySrc && isSafeMediaUrl(retrySrc) && !failed) || !title.trim()) return;
+    if (src && isSafeMediaUrl(src)) {
+      setDisplaySrc(withFreshMediaToken(src, getCachedMediaToken()));
+      setLoaded(loadedKeys.has(srcKey));
+    } else {
+      setDisplaySrc('');
+      setLoaded(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [srcKey]);
+
+  const srcFailedRecently = srcKey ? Date.now() - (failedAt.get(srcKey) || 0) < FAIL_COOLDOWN_MS : false;
+  const showSrc = displaySrc && !srcFailedRecently ? displaySrc : '';
+  const effectiveSrc = showSrc || webPoster;
+
+  // Sem capa do Telegram (ou ela falhou): busca rapida por titulo+ano,
+  // uma vez por titulo, com cache. Se nada vier, gradiente com titulo.
+  useEffect(() => {
+    if (showSrc || webPoster || !title.trim()) return;
     const cleanTitle = title.replace(/\(\d{4}\)/g, '').replace(/\b(dublado|legendado)\b/gi, '').trim();
     if (cleanTitle.length < 2) return;
-    const cacheKey = `yucine-poster:${cleanTitle.toLowerCase()}|${year || ''}`;
-    try {
-      const cached = localStorage.getItem(cacheKey);
-      if (cached === '-') localStorage.removeItem(cacheKey); // falha antiga nao fica guardada
-      else if (cached) { setWebPoster(cached); return; }
-    } catch { /* sem cache */ }
-    const ctrl = new AbortController();
-    const timer = window.setTimeout(() => ctrl.abort(), 2500);
-    const term = encodeURIComponent(year ? `${cleanTitle} ${year}` : cleanTitle);
-    fetch(`https://itunes.apple.com/search?term=${term}&media=movie&entity=movie,tvSeason&limit=5&country=BR`, { signal: ctrl.signal })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        const results: Array<{ artworkUrl100?: string; releaseDate?: string }> = data?.results || [];
-        const match = (year && results.find((x) => x.releaseDate?.startsWith(year))) || results[0];
-        const art = match?.artworkUrl100?.replace('100x100', '600x600') || '';
-        if (art) { try { localStorage.setItem(cacheKey, art); } catch { /* ignore */ } }
-        if (art) setWebPoster(art);
-      })
-      .catch(() => undefined)
-      .finally(() => window.clearTimeout(timer));
-    return () => { window.clearTimeout(timer); ctrl.abort(); };
-  }, [retrySrc, failed, title, year]);
+    let active = true;
+    void fetchWebPoster(cleanTitle, year).then((art) => {
+      if (active && art) setWebPoster(art);
+    });
+    return () => { active = false; };
+  }, [showSrc, webPoster, title, year]);
 
-  const effectiveSrc = retrySrc && isSafeMediaUrl(retrySrc) && !failed ? retrySrc : webPoster && !webFailed ? webPoster : '';
-  const usable = Boolean(effectiveSrc);
-  // Todas as capas 3 por 4, mesmo tamanho, alinhadas.
+  const handleError = () => {
+    if (effectiveSrc === webPoster && webPoster) {
+      setWebPoster('');
+      return;
+    }
+    // Uma unica nova tentativa, so se o token renovado for diferente.
+    if (src?.startsWith('/api/telegram/') && !retriedRef.current) {
+      retriedRef.current = true;
+      void refreshMediaToken(true).then((token) => {
+        const next = token ? withFreshMediaToken(src, token) : '';
+        if (next && next !== displaySrc) {
+          setDisplaySrc(next);
+        } else if (srcKey) {
+          failedAt.set(srcKey, Date.now());
+          setDisplaySrc('');
+        }
+      });
+      return;
+    }
+    if (srcKey) failedAt.set(srcKey, Date.now());
+    setDisplaySrc('');
+  };
+
   const aspectClass = aspect === 'hero' ? 'aspect-[16/10]' : 'aspect-[3/4]';
+  const showFallback = !effectiveSrc || !loaded;
 
   return (
     <div
       className={`relative overflow-hidden ${aspectClass} ${className}`}
       style={{ background: posterGradientFor(title || channelName || 'yucine') }}
     >
-      {/* Always display crisp title backdrop while loading or when no external poster exists */}
-      {(!usable || !loaded) && aspect !== 'hero' && (
+      {showFallback && (
         <div className="absolute inset-0 flex flex-col justify-end p-3 select-none">
-          <img
-            src={cinemaBackdrop}
-            alt=""
-            aria-hidden="true"
-            className="absolute inset-0 h-full w-full object-cover opacity-35 mix-blend-screen"
-          />
           <div className="relative z-10">
             <p className="font-display text-white font-semibold leading-tight line-clamp-2 text-[13px] sm:text-sm drop-shadow">
               {title}
@@ -119,7 +163,7 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
         </div>
       )}
 
-      {usable && (
+      {effectiveSrc && (
         <img
           src={effectiveSrc}
           alt={title}
@@ -127,30 +171,33 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
           decoding="async"
           referrerPolicy="no-referrer"
           onLoad={(e) => {
-            // Miniatura preta do Telegram nao conta como capa: troca pelo fallback.
-            try {
-              const img = e.currentTarget;
-              const canvas = document.createElement('canvas');
-              canvas.width = 16; canvas.height = 16;
-              const ctx = canvas.getContext('2d');
-              if (ctx && img.naturalWidth > 0) {
-                ctx.drawImage(img, 0, 0, 16, 16);
-                const px = ctx.getImageData(0, 0, 16, 16).data;
-                let sum = 0; let max = 0;
-                for (let i = 0; i < px.length; i += 4) {
-                  const lum = 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2];
-                  sum += lum; if (lum > max) max = lum;
+            // Miniatura preta do Telegram nao conta como capa.
+            if (!loadedKeys.has(srcKey) && effectiveSrc !== webPoster) {
+              try {
+                const img = e.currentTarget;
+                const canvas = document.createElement('canvas');
+                canvas.width = 16; canvas.height = 16;
+                const ctx = canvas.getContext('2d');
+                if (ctx && img.naturalWidth > 0) {
+                  ctx.drawImage(img, 0, 0, 16, 16);
+                  const px = ctx.getImageData(0, 0, 16, 16).data;
+                  let sum = 0; let max = 0;
+                  for (let i = 0; i < px.length; i += 4) {
+                    const lum = 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2];
+                    sum += lum; if (lum > max) max = lum;
+                  }
+                  if (sum / (px.length / 4) < 14 && max < 42) {
+                    handleError();
+                    return;
+                  }
                 }
-                if (sum / (px.length / 4) < 14 && max < 42) {
-                  if (effectiveSrc === retrySrc) handleSrcError(); else setWebFailed(true);
-                  return;
-                }
-              }
-            } catch { /* imagem externa sem leitura: mantem */ }
+              } catch { /* imagem externa sem leitura: mantem */ }
+            }
+            if (srcKey && effectiveSrc !== webPoster) loadedKeys.add(srcKey);
             setLoaded(true);
           }}
-          onError={() => { if (effectiveSrc === retrySrc) handleSrcError(); else setWebFailed(true); }}
-          className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-300 ${
+          onError={handleError}
+          className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-200 ${
             loaded ? 'opacity-100' : 'opacity-0'
           }`}
         />

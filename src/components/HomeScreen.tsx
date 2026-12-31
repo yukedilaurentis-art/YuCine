@@ -144,7 +144,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
   const filteredRecent = useMemo(() => filterList(recentItems), [filterList, recentItems]);
   const filteredForYou = useMemo(() => filterList(forYouItems), [filterList, forYouItems]);
-  const filteredCatalog = useMemo(() => filterList(catalogItems), [filterList, catalogItems]);
+  const filteredCatalog = useMemo(() => {
+    const all = filterList(catalogItems);
+    return all.length > 14 ? all.slice(14) : all;
+  }, [filterList, catalogItems]);
   const activeFeatured = useMemo(() => {
     if (activeFilter === 'all') return featured;
     const pool = filterList(recentItems);
@@ -343,7 +346,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 </div>
               </div>
             </div>
-          ) : null}
+          ) : (
+            <div className="relative flex aspect-[16/10] sm:aspect-[21/9] w-full items-end overflow-hidden rounded-[26px] border border-[var(--yc-border)] p-5 sm:p-7"
+              style={{ background: 'linear-gradient(135deg, #2a1454 0%, #12082e 55%, #000000 100%)' }}>
+              <div>
+                <p className="text-[10.5px] font-semibold tracking-[0.16em] text-violet-300 uppercase">Destaque</p>
+                <h1 className="mt-1 font-display text-[24px] sm:text-[34px] font-bold leading-tight text-white">YuCine</h1>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Continuar Assistindo */}
@@ -371,11 +382,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                       aspect="poster"
                       className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
                     />
-                    <span className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                      <span className="flex h-10 w-10 items-center justify-center rounded-full bg-black/35 border border-white/25 backdrop-blur-md text-white">
-                        <Play className="h-4 w-4 fill-current ml-0.5" />
-                      </span>
-                    </span>
                   </div>
                   <p className="yc-card-title text-[13.5px] font-semibold text-[var(--yc-text)]">{entry.title}</p>
                   <div className="yc-card-sub flex items-center justify-between text-[11.5px] yc-muted font-mono-num">
@@ -428,7 +434,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             ? Array.from({ length: 5 }).map((_, i) => (
                 <div key={i} className="w-[150px] sm:w-[164px] shrink-0 space-y-2">
                   <div className="yc-skeleton aspect-[3/4] w-full rounded-2xl" />
-                  <div className="yc-skeleton h-4 w-3/4 rounded" />
+                  <div className="yc-skeleton h-9 w-full rounded" />
+                  <div className="yc-skeleton h-4 w-2/3 rounded" />
                 </div>
               ))
             : filteredRecent.map((item) => (
