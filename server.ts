@@ -26,6 +26,7 @@ import {
   getTelegramStatus,
   getVideoPosterBuffer,
   listFollowedChannels,
+  normalizeTelegramSources,
   searchTelegramVideos,
   sendTelegramCode,
   signInTelegram,
@@ -35,6 +36,8 @@ import {
 import { isDriveId, proxyDrivePoster, streamDriveVideo } from './server/drive.js';
 
 const PORT = Number(process.env.PORT || 3000);
+// Canal numerico, grupo basico (chat_123) ou Mensagens salvas (saved).
+const TELEGRAM_PEER_ID_RE = /^(saved|chat_\d{1,24}|-?\d{1,24})$/;
 const isProd = process.env.NODE_ENV === 'production';
 
 function listenWithRetry(server: http.Server, port: number, attemptsLeft = 6): Promise<void> {
@@ -131,14 +134,17 @@ async function bootstrap() {
   app.get('/api/telegram/channels', requireFirebaseAuth, requireNonAnonymous, async (req: AuthedRequest, res) => {
     const uid = req.user!.uid;
     const mediaToken = issueMediaToken(uid);
-    const channels = await listFollowedChannels(uid, mediaToken);
+    const sources = normalizeTelegramSources(
+      typeof req.query.sources === 'string' ? req.query.sources : undefined
+    );
+    const channels = await listFollowedChannels(uid, mediaToken, sources);
     res.json({ channels });
   });
 
   app.get('/api/telegram/channels/:channelId/videos', requireFirebaseAuth, requireNonAnonymous, async (req: AuthedRequest, res) => {
     const uid = req.user!.uid;
     const channelId = String(req.params.channelId || '');
-    if (!/^-?\d{1,24}$/.test(channelId)) {
+    if (!TELEGRAM_PEER_ID_RE.test(channelId)) {
       res.status(400).json({ error: 'Canal inválido.' });
       return;
     }
@@ -153,19 +159,22 @@ async function bootstrap() {
     const uid = req.user!.uid;
     const q = String(req.query.q || '').trim().slice(0, 100);
     const channelId = req.query.channelId ? String(req.query.channelId) : undefined;
-    if (channelId && !/^-?\d{1,24}$/.test(channelId)) {
+    if (channelId && !TELEGRAM_PEER_ID_RE.test(channelId)) {
       res.status(400).json({ error: 'Canal inválido.' });
       return;
     }
     const mediaToken = issueMediaToken(uid);
-    const items = await searchTelegramVideos(uid, q, mediaToken, channelId, channelId ? 24 : 10);
+    const sources = normalizeTelegramSources(
+      typeof req.query.sources === 'string' ? req.query.sources : undefined
+    );
+    const items = await searchTelegramVideos(uid, q, mediaToken, channelId, channelId ? 24 : 10, sources);
     res.json({ items });
   });
 
   app.get('/api/telegram/channel-photo/:channelId', async (req, res) => {
     const uid = verifyMediaToken(String(req.query.mt || ''));
     const channelId = String(req.params.channelId || '');
-    if (!uid || !/^-?\d{1,24}$/.test(channelId)) {
+    if (!uid || !TELEGRAM_PEER_ID_RE.test(channelId)) {
       res.status(401).end();
       return;
     }
@@ -183,7 +192,7 @@ async function bootstrap() {
     const uid = verifyMediaToken(String(req.query.mt || ''));
     const channelId = String(req.params.channelId || '');
     const messageId = Number.parseInt(String(req.params.messageId || ''), 10);
-    if (!uid || !/^-?\d{1,24}$/.test(channelId) || !Number.isFinite(messageId) || messageId <= 0) {
+    if (!uid || !TELEGRAM_PEER_ID_RE.test(channelId) || !Number.isFinite(messageId) || messageId <= 0) {
       res.status(401).end();
       return;
     }
@@ -214,7 +223,7 @@ async function bootstrap() {
     const uid = verifyMediaToken(String(req.query.mt || ''));
     const channelId = String(req.params.channelId || '');
     const messageId = Number.parseInt(String(req.params.messageId || ''), 10);
-    if (!uid || !/^-?\d{1,24}$/.test(channelId) || !Number.isFinite(messageId) || messageId <= 0) {
+    if (!uid || !TELEGRAM_PEER_ID_RE.test(channelId) || !Number.isFinite(messageId) || messageId <= 0) {
       res.status(401).json({ error: 'Sessão necessária.' });
       return;
     }
@@ -225,7 +234,7 @@ async function bootstrap() {
     const uid = verifyMediaToken(String(req.query.mt || ''));
     const channelId = String(req.params.channelId || '');
     const messageId = Number.parseInt(String(req.params.messageId || ''), 10);
-    if (!uid || !/^-?\d{1,24}$/.test(channelId) || !Number.isFinite(messageId) || messageId <= 0) {
+    if (!uid || !TELEGRAM_PEER_ID_RE.test(channelId) || !Number.isFinite(messageId) || messageId <= 0) {
       res.status(401).json({ error: 'Sessão necessária.' });
       return;
     }
