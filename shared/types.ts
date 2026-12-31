@@ -11,7 +11,7 @@ export const ACCENT_COLORS: Record<AccentColor, { hex: string; rgb: string }> = 
   red: { hex: '#dc2626', rgb: '220 38 38' },
 };
 
-export type VideoSource = 'telegram' | 'drive' | 'archive' | 'wikimedia' | 'mec' | 'nasa' | 'pexels' | 'pixabay' | 'catalog';
+export type VideoSource = 'telegram' | 'drive' | 'website' | 'archive' | 'wikimedia' | 'mec' | 'nasa' | 'pexels' | 'pixabay' | 'catalog';
 
 export type MediaKind = 'movie' | 'series';
 
@@ -79,6 +79,10 @@ export interface VideoItem {
   trailerUrl?: string;
   overview?: string;
   genre?: string;
+  // Popularidade interna do catálogo (gráficos, sitelinks, nota e posição
+  // nas fontes públicas). Só ordena Lançamentos/Novidades/busca; não é
+  // texto para mostrar na tela.
+  popularity?: number;
   // Filme ou serie mudado na mao pelo botaozinho de editar.
   kindOverride?: MediaKind;
   // Resultado do catalogo que a pessoa ja tem na fonte: mesmo card, sem
@@ -141,8 +145,22 @@ export interface SeriesOverride {
   updatedAt?: number;
 }
 
+// Fonte adicionada pela pessoa colando a URL de um site. Os itens já
+// vêm lidos pelo servidor e só servem para liberar o Assistir dentro do
+// card do catálogo; não viram resultado de busca nem fileira da Home.
+export interface WebSource {
+  id: string;
+  title: string;
+  url: string;
+  host: string;
+  items: VideoItem[];
+  addedAt: number;
+  updatedAt: number;
+}
+
 export interface UserPreferences {
   hiddenChannels: HiddenChannel[];
+  webSources: WebSource[];
   telegramSources: TelegramSourcePrefs;
   seriesOverrides: SeriesOverride[];
   theme: ThemeMode;
@@ -165,6 +183,11 @@ export interface WatchProgress {
   durationSec: number;
   completed: boolean;
   year: string;
+  // Episódio: nome limpo da série + temporada/episódio para exibir
+  // "Luzia episódio 1" sem vazar o nome bruto da fonte.
+  seriesTitle?: string;
+  seasonNumber?: number;
+  episodeNumber?: number;
   updatedAt: number;
 }
 
