@@ -35,7 +35,7 @@ import {
 } from './server/telegram.js';
 import { isDriveId, proxyDrivePoster, streamDriveVideo } from './server/drive.js';
 import { markPlaybackActive } from './server/playbackPriority.js';
-import { handleWebSourceFind, handleWebSourceIndex, handleWebSourceScan, streamDailymotionTrailer, streamTrailerSegment, streamWebSource, transcodeWebSource } from './server/webSource.js';
+import { handlePdfImport, handleWebSourceFind, handleWebSourceIndex, handleWebSourceScan, streamDailymotionTrailer, streamTrailerSegment, streamWebSource, transcodeWebSource } from './server/webSource.js';
 
 const PORT = Number(process.env.PORT || 3000);
 // Canal numerico, grupo basico (chat_123) ou Mensagens salvas (saved).
@@ -270,6 +270,17 @@ async function bootstrap() {
   app.post('/api/web-source/scan', requireFirebaseAuth, async (req: AuthedRequest, res) => {
     await handleWebSourceScan(req, res, req.user!.uid, issueMediaToken(req.user!.uid));
   });
+
+  // Importar PDF: arquivo do aparelho (só processa em memória, não
+  // guarda) ou link do PDF. Um PDF = uma fonte só.
+  app.post(
+    '/api/web-source/import-pdf',
+    requireFirebaseAuth,
+    express.raw({ type: ['application/pdf', 'application/octet-stream'], limit: '128mb' }),
+    async (req: AuthedRequest, res) => {
+      await handlePdfImport(req, res, issueMediaToken(req.user!.uid));
+    },
+  );
 
   app.post('/api/web-source/index', requireFirebaseAuth, async (req: AuthedRequest, res) => {
     await handleWebSourceIndex(req, res, issueMediaToken(req.user!.uid));
