@@ -184,7 +184,7 @@ function mergeSeriesOverrideLists(...lists: SeriesOverride[][]): SeriesOverride[
 function kindOfItem(v: { channelId: string; telegramKind?: TelegramSourceKind }): TelegramSourceKind {
   if (v.telegramKind) return v.telegramKind;
   if (v.channelId === 'saved') return 'saved';
-  if (v.channelId.startsWith('chat_')) return 'group';
+  if ((v.channelId || '').startsWith('chat_')) return 'group';
   return 'channel';
 }
 
@@ -250,8 +250,43 @@ function getInitialAccent(): AccentColor {
 const HOME_SNAPSHOT_KEY = 'yucine-home-snapshot-v3'; // v3 invalida snapshot com título em inglês
 const SESSION_HINT_KEY = 'yucine-session-hint';
 interface HomeSnapshot { uid?: string; name?: string; username?: string; photo?: string; tgChannels: ChannelItem[]; homeTgVideos: VideoItem[]; publicSources: ChannelItem[]; homePublicVideos: VideoItem[]; favorites: VideoItem[]; history: WatchProgress[]; }
+function sanitizeSnapshotItems(raw: unknown): VideoItem[] {
+  if (!Array.isArray(raw)) return [];
+  const out: VideoItem[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const item = entry as VideoItem;
+    // Item salvo por versão antiga pode vir sem videoKey/título/canal:
+    // completa o mínimo em vez de quebrar a abertura inteira (tela preta).
+    out.push({
+      ...item,
+      videoKey: String(item.videoKey || `salvo_${out.length}_${String(item.title || 'video').slice(0, 40)}`),
+      title: String(item.title || item.rawTitle || 'Vídeo'),
+      channelId: String(item.channelId || ''),
+      channelName: String(item.channelName || ''),
+      posterUrl: String(item.posterUrl || ''),
+      streamUrl: String(item.streamUrl || ''),
+      duration: Number(item.duration || 0),
+      year: String(item.year || ''),
+      episodes: item.episodes?.length ? sanitizeSnapshotItems(item.episodes) : item.episodes,
+    });
+  }
+  return out;
+}
 function readHomeSnapshot(): HomeSnapshot | null {
-  try { const v = JSON.parse(localStorage.getItem(HOME_SNAPSHOT_KEY) || 'null'); return v && Array.isArray(v.homeTgVideos) ? v : null; } catch { return null; }
+  try {
+    const v = JSON.parse(localStorage.getItem(HOME_SNAPSHOT_KEY) || 'null');
+    if (!v || !Array.isArray(v.homeTgVideos)) return null;
+    return {
+      ...v,
+      tgChannels: Array.isArray(v.tgChannels) ? v.tgChannels.filter((c: ChannelItem) => c && c.id) : [],
+      homeTgVideos: sanitizeSnapshotItems(v.homeTgVideos),
+      publicSources: Array.isArray(v.publicSources) ? v.publicSources.filter((c: ChannelItem) => c && c.id) : [],
+      homePublicVideos: sanitizeSnapshotItems(v.homePublicVideos),
+      favorites: sanitizeSnapshotItems(v.favorites),
+      history: Array.isArray(v.history) ? v.history.filter((h: WatchProgress) => h && h.videoKey) : [],
+    };
+  } catch { return null; }
 }
 function readSessionHint(): { uid: string; name?: string; photo?: string } | null {
   try { const v = JSON.parse(localStorage.getItem(SESSION_HINT_KEY) || 'null'); return v?.uid ? v : null; } catch { return null; }
@@ -742,7 +777,7 @@ function YuCineApp() {
     const candidates = [...searchResults, ...catalogPool]
       .filter((candidate) => {
         if (candidate.videoKey === openCatalog.videoKey) return false;
-        if (candidate.title.toLowerCase() === openCatalog.title.toLowerCase()
+        if ((candidate.title || '').toLowerCase() === (openCatalog.title || '').toLowerCase()
           && (!candidate.year || !openCatalog.year || candidate.year === openCatalog.year)) return false;
         const key = candidate.catalogKey || candidate.videoKey;
         if (seen.has(key)) return false;
@@ -862,7 +897,7 @@ function YuCineApp() {
       .filter((h) => !hiddenIds.has(h.channelId) && !h.completed && h.positionSec > 5 && !isKnownTooShortDuration(h.durationSec))
       .filter((h) => {
         if (h.source !== 'telegram' && h.source !== 'drive') return true;
-        const kind = kindByChannel.get(h.channelId) || (h.channelId === 'saved' || h.channelId.startsWith('chat_') ? kindOfItem(h) : null);
+        const kind = kindByChannel.get(h.channelId) || (h.channelId === 'saved' || (h.channelId || '').startsWith('chat_') ? kindOfItem(h) : null);
         return !kind || sourceKindEnabled(kind, telegramSources);
       })
       .slice(0, 12)
@@ -1134,8 +1169,8 @@ function YuCineApp() {
         });
         if (sameIndex >= 0) {
           const existing = out[sameIndex];
-          const existingSourceOnly = existing.videoKey.includes('_fonte_');
-          const itemSourceOnly = item.videoKey.includes('_fonte_');
+          const existingSourceOnly = (existing.videoKey || '').includes('_fonte_');
+          const itemSourceOnly = (item.videoKey || '').includes('_fonte_');
           // Catálogo com fonte dentro ganha do card só-da-fonte.
           if (existingSourceOnly && !itemSourceOnly) out[sameIndex] = item;
           else if (!existing.hasSource && item.hasSource && !itemSourceOnly) out[sameIndex] = item;
@@ -1328,9 +1363,9 @@ function YuCineApp() {
 
         const needsFreshMt =
           target.source === 'telegram' || target.source === 'drive' || target.source === 'website' ||
-          target.streamUrl.startsWith('/api/telegram/') || target.streamUrl.startsWith('/api/drive/') ||
-          target.streamUrl.startsWith('/api/web-source/') ||
-          Boolean(target.alternatives?.some((alt) => alt.streamUrl.startsWith('/api/telegram/') || alt.streamUrl.startsWith('/api/drive/') || alt.streamUrl.startsWith('/api/web-source/')));
+          (target.streamUrl || '').startsWith('/api/telegram/') || (target.streamUrl || '').startsWith('/api/drive/') ||
+          (target.streamUrl || '').startsWith('/api/web-source/') ||
+          Boolean(target.alternatives?.some((alt) => (alt.streamUrl || '').startsWith('/api/telegram/') || (alt.streamUrl || '').startsWith('/api/drive/') || (alt.streamUrl || '').startsWith('/api/web-source/')));
 
         // Fonte por site de convidado: entra anônimo para o proxy aceitar.
         if (target.source === 'website' && !auth.currentUser) {
@@ -1920,7 +1955,7 @@ function YuCineApp() {
         addEntry(episodeOverrideId(source.videoKey), source.channelId);
       }
     }
-    if (item.source === 'catalog' && !item.videoKey.includes('_fonte_')) {
+    if (item.source === 'catalog' && !(item.videoKey || '').includes('_fonte_')) {
       addEntry(episodeOverrideId(item.videoKey), 'catalogo');
     }
     const catalogKey = item.catalogKey || (item.source === 'catalog' ? canonicalCatalogKey(item) : '');
