@@ -67,16 +67,11 @@ function aliasKey(raw: string): string {
 }
 
 function aliasVariants(raw: string): string[] {
-  const out = new Set<string>();
+  // Só o título inteiro. Pedaço antes dos dois-pontos ("Harry Potter" de
+  // "Harry Potter e a Pedra Filosofal") casava com qualquer filme da
+  // franquia e trazia fonte aleatória para o card errado.
   const full = aliasKey(raw);
-  if (full) out.add(full);
-  // "Sereia: O Retorno" tambem casa com "Sereia" da biblioteca (e o
-  // contrario), sem perder o nome inteiro para desempatar remake.
-  for (const part of (raw || '').split(/[:\-–—]/)) {
-    const key = aliasKey(part);
-    if (key && key.split('_').length >= 2) out.add(key);
-  }
-  return [...out];
+  return full ? [full] : [];
 }
 
 function posterKey(url?: string): string {
@@ -233,7 +228,18 @@ function scorePair(catalog: Prepared, source: Prepared): number {
         const [shorter, longer] = catalogAlias.length <= sourceAlias.length
           ? [catalogAlias, sourceAlias]
           : [sourceAlias, catalogAlias];
-        if (longer.startsWith(`${shorter}_`) && (shorter.split('_').length >= 2 || shorter.length >= 6)) {
+        // Prefixo só casa quando o resto é genérico (temporada, parte,
+        // número). "Harry Potter" não casa com "Harry Potter e a Câmara
+        // Secreta": resto com palavra de verdade é outra obra.
+        const remainder = longer.startsWith(`${shorter}_`)
+          ? longer.slice(shorter.length + 1).split('_').filter(Boolean)
+          : [];
+        const genericRemainder = remainder.length > 0 && remainder.every((word) =>
+          TOKEN_STOPWORDS.has(word)
+          || ['temporada', 'parte', 'capitulo', 'episodio', 'season', 'part', 'chapter', 'episode', 'volume', 'vol'].includes(word)
+          // Número pelado não entra: "Esqueceram de Mim 2" é outro filme.
+          || (remainder.length > 1 && (/^\d+$/.test(word) || /^[ivxlcdm]+$/.test(word))));
+        if (genericRemainder && (shorter.split('_').length >= 2 || shorter.length >= 6)) {
           score = Math.max(score, 74);
         }
         const a = tokenSet(catalogAlias);
@@ -241,7 +247,7 @@ function scorePair(catalog: Prepared, source: Prepared): number {
         if (a.size >= 2 && b.size >= 2) {
           const common = [...a].filter((word) => b.has(word)).length;
           const jaccard = common / new Set([...a, ...b]).size;
-          if (jaccard >= 0.75) score = Math.max(score, 68 + Math.round(jaccard * 18));
+          if (common >= 3 && jaccard >= 0.85) score = Math.max(score, 68 + Math.round(jaccard * 18));
         }
       }
     }
