@@ -148,6 +148,8 @@ function YuCineApp() {
 
   const [prefs, setPrefs] = useState<UserPreferences>({ ...DEFAULT_PREFERENCES, hiddenChannels: getInitialHidden(), theme: getInitialTheme(), accentColor: getInitialAccent() });
   const hiddenIdsRef = useRef<Set<string>>(new Set(getInitialHidden().map((c) => c.id)));
+  const hydratedUidRef = useRef<string>('');
+  const featuredRef = useRef<VideoItem | null>(null);
   const [activeTab, setActiveTab] = useState<AppTab>('home');
   const [libraryTab, setLibraryTab] = useState<LibraryTab>('favorites');
   const [settingsOpen, setSettingsOpen] = useState<SettingsPage | null>(null);
@@ -201,7 +203,10 @@ function YuCineApp() {
   // Listen to Firebase Auth state
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (currentUser) => {
-      setUser(currentUser);
+      // Mesmo usuario nao pode remontar/recarregar o app inteiro.
+      setUser((prev) =>
+        prev && currentUser && prev.uid === currentUser.uid ? prev : currentUser
+      );
       setAuthReady(true);
     });
     return unsub;
@@ -298,6 +303,7 @@ function YuCineApp() {
 
   useEffect(() => {
     if (!user) {
+      hydratedUidRef.current = '';
       if (localGuest) {
         try {
           const raw = localStorage.getItem('yucine-guest-state');
@@ -328,6 +334,8 @@ function YuCineApp() {
       return;
     }
 
+    if (hydratedUidRef.current === user.uid) return;
+    hydratedUidRef.current = user.uid;
     let cancelled = false;
     const hydrate = async () => {
       const [profilePrefs, favs, userLists, userRatings, prog, profileInfo] = await Promise.all([
@@ -445,7 +453,13 @@ function YuCineApp() {
       }));
   }, [history]);
 
-  const featuredVideo = homeCombined.find((v) => v.source === 'telegram' && v.posterUrl) || homeCombined.find((v) => v.posterUrl) || homeCombined[0] || null;
+  const featuredCandidate = homeCombined.find((v) => v.source === 'telegram' && v.posterUrl) || homeCombined.find((v) => v.posterUrl) || homeCombined[0] || null;
+  if (featuredCandidate && (!featuredRef.current || hiddenIds.has(featuredRef.current.channelId))) {
+    featuredRef.current = featuredCandidate;
+  }
+  const featuredVideo = featuredRef.current && !hiddenIds.has(featuredRef.current.channelId)
+    ? featuredRef.current
+    : featuredCandidate;
   const catalogItems = useMemo(() => homeCombined, [homeCombined]);
 
   // Pre-carrega o comeco dos primeiros cards visiveis (destaque,
@@ -454,9 +468,7 @@ function YuCineApp() {
     if (!homeCombined.length) return;
     const timer = window.setTimeout(() => {
       if (featuredVideo) prefetchVideoStart(featuredVideo.streamUrl);
-      continueItems.slice(0, 2).forEach((e) => prefetchVideoStart(e.video.streamUrl));
-      homeCombined.slice(0, 3).forEach((v) => prefetchVideoStart(v.streamUrl));
-    }, 1200);
+    }, 6000);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [homeCombined.length > 0]);
