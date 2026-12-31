@@ -32,9 +32,11 @@ import { CatalogScreen } from './components/CatalogScreen';
 import { CinemaScreen } from './components/CinemaScreen';
 import { fetchCatalogHome, getCachedCatalogHome, getCachedCatalogSearch, searchCatalog, type CatalogHome } from './lib/catalog';
 import { episodeDisplayTitle, progressDisplayTitle } from '../shared/displayTitle';
+import { franchiseSearchTerms, titleAliases } from '../shared/ptTitles';
 import { canonicalCatalogKey, catalogCardsFromLibraryItems, catalogSearchTerms, findSourceForCatalog, linkCatalogCard, linkCatalogItems, linkSourceItems, mergeSourceCards, overrideChannelsForCatalog, sameWork, sourceCardsFromLibraryItems, wrapSourceAsCatalog } from './lib/catalogLink';
 import { EpisodeEditModal } from './components/EpisodeEdit';
 import { SettingsScreen, type SettingsPage } from './components/SettingsScreen';
+import { WebSourceScreen } from './components/WebSourceScreen';
 import { VideoPlayerOverlay } from './components/VideoPlayerOverlay';
 import { YuCineLogo } from './components/YuCineLogo';
 import {
@@ -140,6 +142,8 @@ function mergeWebSourceLists(...lists: WebSource[][]): WebSource[] {
         items: [...itemsByKey.values()],
         driveIndex,
         driveLinkCount: driveIndex.length,
+        linkCount: Math.max(previous.linkCount || 0, source.linkCount || 0,
+          driveIndex.length + [...itemsByKey.values()].filter((item) => item.source === 'website').length),
         driveIndexComplete: Boolean(previous.driveIndexComplete || source.driveIndexComplete),
         driveIndexUpdatedAt: Math.max(previous.driveIndexUpdatedAt || 0, source.driveIndexUpdatedAt || 0),
       });
@@ -296,6 +300,7 @@ function YuCineApp() {
   const [libraryTabNonce, setLibraryTabNonce] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState<SettingsPage | null>(null);
   const [selectedChannel, setSelectedChannel] = useState<ChannelItem | null>(null);
+  const [selectedWebSourceId, setSelectedWebSourceId] = useState('');
 
   // Telegram & channels
   const [telegramStatus, setTelegramStatus] = useState<TelegramStatus>({ configured: Boolean(INITIAL_SNAPSHOT?.tgChannels.length), connected: Boolean(INITIAL_SNAPSHOT?.tgChannels.length) });
@@ -657,6 +662,10 @@ function YuCineApp() {
     () => (prefs.webSources || []).flatMap((source) => source.items),
     [prefs.webSources]
   );
+  const selectedWebSource = useMemo(
+    () => (prefs.webSources || []).find((source) => source.id === selectedWebSourceId) || null,
+    [prefs.webSources, selectedWebSourceId]
+  );
   const homeCombined = useMemo(() => {
     // Fontes da pessoa (Telegram/Drive/site) só para vincular e
     // assistir dentro do card do catálogo; não focam a Home.
@@ -912,30 +921,36 @@ function YuCineApp() {
         const fresh = res.value.source;
         const items = [...new Map([...source.items, ...(fresh.items || [])].map((item) => [item.videoKey, item])).values()];
         const driveIndex = [...new Map([...(source.driveIndex || []), ...(fresh.driveIndex || [])].map((e) => [`${e.kind}:${e.id}`, e])).values()];
-        return { ...source, title: fresh.title || source.title, items, driveIndex, driveLinkCount: driveIndex.length, driveIndexComplete: Boolean(source.driveIndexComplete || fresh.driveIndexComplete), driveIndexUpdatedAt: Date.now(), updatedAt: Date.now() };
+        return { ...source, title: fresh.title || source.title, items, driveIndex, driveLinkCount: driveIndex.length, linkCount: Math.max(source.linkCount || 0, fresh.linkCount || 0, driveIndex.length + items.filter((item) => item.source === 'website').length), driveIndexComplete: Boolean(source.driveIndexComplete || fresh.driveIndexComplete), driveIndexUpdatedAt: Date.now(), updatedAt: Date.now() };
       });
       webSourcesRef.current = next; saveWebSourcesLocal(next);
       setPrefs((prev) => ({ ...prev, webSources: next }));
       // Drive: indice progressivo em segundo plano, sem travar.
       let previousSignature = '';
+      let firstIndexCall = true;
       for (;;) {
-        const indexes = await indexWebSources(webSourcesRef.current.map((x) => ({ url: x.url, driveIndex: x.driveIndex || [] })), 8000, force);
+        const indexes = await indexWebSources(
+          webSourcesRef.current.map((x) => ({ url: x.url, driveIndex: x.driveIndex || [] })),
+          8000,
+          force && firstIndexCall
+        );
+        firstIndexCall = false;
         if (!indexes.length) break;
         ok = true;
         next = webSourcesRef.current.map((source) => {
-          const upd = indexes.find((e: any) => e.url === source.url);
+          const upd = indexes.find((e) => e.url === source.url);
           if (!upd) return source;
           const byKey = new Map((source.driveIndex || []).map((e) => [`${e.kind}:${e.id}`, e]));
           for (const e of upd.entries || []) byKey.set(`${e.kind}:${e.id}`, e);
           const driveIndex = [...byKey.values()];
           const items = [...new Map([...source.items, ...(upd.items || [])].map((item: VideoItem) => [item.videoKey, item])).values()];
-          return { ...source, items, driveIndex, driveLinkCount: driveIndex.length, driveIndexComplete: Boolean(upd.complete && upd.materializedComplete), driveIndexUpdatedAt: Date.now(), updatedAt: Date.now() };
+          return { ...source, items, driveIndex, driveLinkCount: driveIndex.length, linkCount: Math.max(source.linkCount || 0, upd.linkCount || 0, driveIndex.length + items.filter((item) => item.source === 'website').length), driveIndexComplete: Boolean(upd.complete && upd.materializedComplete), driveIndexUpdatedAt: Date.now(), updatedAt: Date.now() };
         });
         webSourcesRef.current = next; saveWebSourcesLocal(next);
         setPrefs((prev) => ({ ...prev, webSources: next }));
-        const signature = indexes.map((e: any) => `${e.entries?.length || 0}:${e.items?.length || 0}:${e.complete}:${e.materializedComplete}`).join('|');
-        if (indexes.every((e: any) => e.complete && e.materializedComplete)) break;
-        if (signature === previousSignature && !indexes.some((e: any) => e.indexing)) break;
+        const signature = indexes.map((e) => `${e.entries?.length || 0}:${e.items?.length || 0}:${e.linkCount || 0}:${e.hasVideos}:${e.indexing}:${e.complete}:${e.materializedComplete}`).join('|');
+        if (indexes.every((e) => e.complete && e.materializedComplete)) break;
+        if (signature === previousSignature && !indexes.some((e) => e.indexing)) break;
         previousSignature = signature;
         await new Promise((r) => setTimeout(r, 1500));
       }
@@ -1069,13 +1084,22 @@ function YuCineApp() {
     setHasSearched(true);
     const cached = getCachedCatalogSearch(clean);
     const norm = (t: string) => t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const franchiseTerms = new Set(franchiseSearchTerms(clean).map((term) => norm(term)));
     const local = catalogPoolRef.current.filter((item) => {
-      const hay = norm(`${item.title} ${item.rawTitle || ''} ${item.posterSearchTitle || ''}`);
+      const titles = [item.title, item.rawTitle, item.posterSearchTitle].filter(Boolean) as string[];
+      if (titles.some((title) => franchiseTerms.has(norm(title)))) return true;
+      const hay = norm(titles.flatMap((title) => titleAliases(title)).join(' '));
       return norm(clean).split(/\s+/).filter((w) => w.length >= 2).every((w) => hay.includes(w));
     });
     const normWords = norm(clean).split(/\s+/).filter((w) => w.length >= 2);
     const localSource = linkedHomeItemsRef.current.filter((item) => {
-      const hay = norm(`${item.title} ${item.rawTitle || ''} ${item.seriesTitle || ''} ${item.channelName || ''} ${item.linkedSource?.rawTitle || ''}`);
+      const titles = [item.title, item.rawTitle, item.seriesTitle, item.linkedSource?.title, item.linkedSource?.rawTitle]
+        .filter(Boolean) as string[];
+      if (titles.some((title) => franchiseTerms.has(norm(title)))) return true;
+      const hay = norm([
+        ...titles.flatMap((title) => titleAliases(title)),
+        item.channelName || '',
+      ].join(' '));
       return normWords.every((w) => hay.includes(w));
     });
     const mergeResults = (...lists: VideoItem[][]) => {
@@ -1293,18 +1317,22 @@ function YuCineApp() {
             const webFound = webResult.items;
             if (webFound.length || webResult.driveIndexes.length) {
               const nextSources = webSourcesRef.current.map((source) => {
-                const fresh = webFound.filter((item) => item.channelId === source.id || item.channelName === source.title || item.channelName === source.host || webSourcesRef.current.length === 1);
                 const indexUpdate = webResult.driveIndexes.find((entry) => entry.url === source.url);
+                const fresh = indexUpdate?.items || [];
                 if (!fresh.length && !indexUpdate) return source;
                 const byKey = new Map(source.items.map((item) => [item.videoKey, item]));
                 for (const item of fresh) byKey.set(item.videoKey, item);
                 const driveByKey = new Map((source.driveIndex || []).map((e) => [`${e.kind}:${e.id}`, e]));
                 for (const entry of indexUpdate?.entries || []) driveByKey.set(`${entry.kind}:${entry.id}`, entry);
                 const driveIndex = [...driveByKey.values()];
+                const items = [...byKey.values()];
                 return {
-                  ...source, items: [...byKey.values()], driveIndex,
+                  ...source, items, driveIndex,
                   driveLinkCount: driveIndex.length,
-                  driveIndexComplete: Boolean(source.driveIndexComplete || indexUpdate?.complete),
+                  linkCount: Math.max(source.linkCount || 0, indexUpdate?.linkCount || 0,
+                    driveIndex.length + items.filter((item) => item.source === 'website').length),
+                  driveIndexComplete: Boolean(source.driveIndexComplete
+                    || (indexUpdate?.complete && indexUpdate?.materializedComplete)),
                   driveIndexUpdatedAt: Date.now(), updatedAt: Date.now(),
                 };
               });
@@ -1967,6 +1995,7 @@ function YuCineApp() {
   };
 
   const handleRemoveWebSource = (sourceId: string) => {
+    if (selectedWebSourceId === sourceId) setSelectedWebSourceId('');
     void handleUpdatePrefs({
       webSources: (prefs.webSources || []).filter((source) => source.id !== sourceId),
     });
@@ -2352,6 +2381,18 @@ function YuCineApp() {
             setSelectedChannel(channel);
             setActiveTab('channels');
           }}
+          onOpenWebSource={(source) => setSelectedWebSourceId(source.id)}
+        />
+      )}
+
+      {selectedWebSource && (
+        <WebSourceScreen
+          source={selectedWebSource}
+          indexing={driveIndexingIds.has(selectedWebSource.id) || sourcesRefreshing}
+          catalogItems={catalogPool}
+          seriesOverrides={effectiveSeriesOverrides}
+          onBack={() => setSelectedWebSourceId('')}
+          onPlay={(video, queue) => void handlePlayVideo(video, queue)}
         />
       )}
 
