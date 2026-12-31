@@ -1,7 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronLeft, ChevronRight, Info, Plus, Search } from 'lucide-react';
 import type { ChannelItem, UserRatingRecord, VideoItem, WatchProgress } from '../../shared/types';
-import { canonicalSeriesKey, normalizeMediaKey } from '../lib/dedupe';
+import {
+  canonicalSeriesKey,
+  dedupeByYouTubeVideoId,
+  isYouTubeSourceItem,
+  normalizeMediaKey,
+  withoutYouTubeSourceItems,
+  youtubeVideoIdsOf,
+} from '../lib/dedupe';
+import { YuCineLogo } from './YuCineLogo';
 import { formatDuration, formatRemaining } from '../lib/format';
 import { VideoPoster } from './VideoPoster';
 import { genreMatches, type CatalogGenreRow } from '../lib/catalog';
@@ -48,7 +56,9 @@ interface HomeScreenProps {
   catalogPopularMovies?: VideoItem[];
   catalogPopularSeries?: VideoItem[];
   catalogNewEpisodes?: VideoItem[];
-  // Fonte interna nativa: só filmes completos do YouTube, mais abaixo.
+  // Aceitos só por compatibilidade com quem monta a Home: YouTube não
+  // entra no catálogo normal da Home (nem fileira, nem fonte normal);
+  // ele só aparece em Fontes > YouTube, na busca de lá.
   youtubeMovies?: VideoItem[];
   youtubeLoading?: boolean;
   loading: boolean;
@@ -100,6 +110,9 @@ function matchesHomeFilter(item: VideoItem, filter: HomeFilter): boolean {
 function itemKeys(item: VideoItem): string[] {
   const keys = new Set<string>();
   if (item.videoKey) keys.add(`video:${item.videoKey}`);
+  // Mesmo youtubeVideoId com títulos diferentes é um vídeo só: não
+  // volta em outra fileira da Home.
+  for (const id of youtubeVideoIdsOf(item)) keys.add(`youtube:${id}`);
   if (item.catalogKey) keys.add(`catalog:${item.catalogKey}`);
   if (isSeriesItem(item)) {
     const seriesKey = item.seriesKey || canonicalSeriesKey(item);
@@ -243,28 +256,26 @@ const VideoCard: React.FC<{
 export const HomeScreen: React.FC<HomeScreenProps> = ({
   userName,
   userPhoto,
-  continueItems,
+  continueItems: rawContinueItems,
   favorites,
-  channels,
-  sourceItems = [],
+  channels: rawChannels,
+  sourceItems: rawSourceItems = [],
   sourcesRefreshing = false,
   sourcesUpdatedAt = 0,
   sourcesRefreshError = false,
-  catalogReleases = [],
-  catalogHighlights = [],
-  catalogNews = [],
-  catalogMovies = [],
-  catalogSeries = [],
-  catalogGenres = [],
-  catalogNowPlaying = [],
-  catalogUpcoming = [],
-  catalogTrendingMovies = [],
-  catalogTrendingSeries = [],
-  catalogPopularMovies = [],
-  catalogPopularSeries = [],
-  catalogNewEpisodes = [],
-  youtubeMovies = [],
-  youtubeLoading = false,
+  catalogReleases: rawCatalogReleases = [],
+  catalogHighlights: rawCatalogHighlights = [],
+  catalogNews: rawCatalogNews = [],
+  catalogMovies: rawCatalogMovies = [],
+  catalogSeries: rawCatalogSeries = [],
+  catalogGenres: rawCatalogGenres = [],
+  catalogNowPlaying: rawCatalogNowPlaying = [],
+  catalogUpcoming: rawCatalogUpcoming = [],
+  catalogTrendingMovies: rawCatalogTrendingMovies = [],
+  catalogTrendingSeries: rawCatalogTrendingSeries = [],
+  catalogPopularMovies: rawCatalogPopularMovies = [],
+  catalogPopularSeries: rawCatalogPopularSeries = [],
+  catalogNewEpisodes: rawCatalogNewEpisodes = [],
   loading,
   onPlay,
   onToggleFavorite,
@@ -279,6 +290,70 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const [popularKind, setPopularKind] = useState<'movie' | 'series'>('movie');
   const [releaseMonth, setReleaseMonth] = useState('');
   const firstName = userName.split(' ')[0] || 'você';
+
+  // Home é catálogo normal: nenhum item cuja fonte é o YouTube entra
+  // (destaque, continuar, suas fontes, fileiras, gêneros, canais),
+  // venha ele em qual lista vier. YouTube só em Fontes > YouTube.
+  // Mesmo youtubeVideoId com títulos diferentes também deduplica em
+  // cada lista recebida; entre fileiras quem segura é itemKeys.
+  const {
+    continueItems,
+    channels,
+    sourceItems,
+    catalogReleases,
+    catalogHighlights,
+    catalogNews,
+    catalogMovies,
+    catalogSeries,
+    catalogGenres,
+    catalogNowPlaying,
+    catalogUpcoming,
+    catalogTrendingMovies,
+    catalogTrendingSeries,
+    catalogPopularMovies,
+    catalogPopularSeries,
+    catalogNewEpisodes,
+  } = useMemo(() => {
+    const clean = (items: VideoItem[]) =>
+      dedupeByYouTubeVideoId(withoutYouTubeSourceItems(items));
+    const seenContinue = new Set<string>();
+    const cleanContinue = rawContinueItems.filter((entry) => {
+      if (isYouTubeSourceItem(entry.video)) return false;
+      const keys = [
+        entry.videoKey,
+        ...youtubeVideoIdsOf(entry.video).map((id) => `youtube:${id}`),
+      ].filter(Boolean);
+      if (keys.some((key) => seenContinue.has(key))) return false;
+      keys.forEach((key) => seenContinue.add(key));
+      return true;
+    });
+    return {
+      continueItems: cleanContinue,
+      channels: rawChannels.filter((channel) => channel.source !== 'youtube'),
+      sourceItems: clean(rawSourceItems),
+      catalogReleases: clean(rawCatalogReleases),
+      catalogHighlights: clean(rawCatalogHighlights),
+      catalogNews: clean(rawCatalogNews),
+      catalogMovies: clean(rawCatalogMovies),
+      catalogSeries: clean(rawCatalogSeries),
+      catalogGenres: rawCatalogGenres
+        .map((row) => ({ ...row, items: clean(row.items) }))
+        .filter((row) => row.items.length > 0),
+      catalogNowPlaying: clean(rawCatalogNowPlaying),
+      catalogUpcoming: clean(rawCatalogUpcoming),
+      catalogTrendingMovies: clean(rawCatalogTrendingMovies),
+      catalogTrendingSeries: clean(rawCatalogTrendingSeries),
+      catalogPopularMovies: clean(rawCatalogPopularMovies),
+      catalogPopularSeries: clean(rawCatalogPopularSeries),
+      catalogNewEpisodes: clean(rawCatalogNewEpisodes),
+    };
+  }, [
+    rawCatalogGenres, rawCatalogHighlights, rawCatalogMovies,
+    rawCatalogNewEpisodes, rawCatalogNews, rawCatalogNowPlaying,
+    rawCatalogPopularMovies, rawCatalogPopularSeries, rawCatalogReleases,
+    rawCatalogSeries, rawCatalogTrendingMovies, rawCatalogTrendingSeries,
+    rawCatalogUpcoming, rawChannels, rawContinueItems, rawSourceItems,
+  ]);
 
   useEffect(() => {
     setHeroIndex(0);
@@ -376,12 +451,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     ];
     // Novidades reserva o recente/popular primeiro; Para você mostra
     // catálogo popular diferente, sem repetir novidade/destaque.
-    // Reserva a fileira do YouTube antes das fileiras do catálogo:
-    // ela fica mais pra baixo na tela, mas a deduplicação das outras
-    // fileiras não pode consumir todos os filmes e fazê-la sumir.
-    const filmesYoutube = (activeFilter === 'all' || activeFilter === 'movies')
-      ? take(youtubeMovies.filter((item) => !isSeriesItem(item)), 60)
-      : [];
     const novidades = take(filterList(catalogNews.length ? catalogNews : catalogReleases), 18);
     const paraVoce = take(filterList([...catalogPool].sort((a, b) =>
       (b.popularity || 0) - (a.popularity || 0))));
@@ -398,8 +467,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       }))
       .filter((row) => row.items.length > 0);
 
-    return { paraVoce, novidades, lancamentos, series, filmes, filmesYoutube, genreRows };
-  }, [activeFilter, catalogGenres, catalogMovies, catalogNews, catalogReleases, catalogSeries, filterList, filteredContinue, heroItems, youtubeMovies]);
+    return { paraVoce, novidades, lancamentos, series, filmes, genreRows };
+  }, [activeFilter, catalogGenres, catalogMovies, catalogNews, catalogReleases, catalogSeries, filterList, filteredContinue, heroItems]);
 
   const renderRow = (title: string, items: VideoItem[], priorityCount = 0, compact = false) => (
     items.length > 0 && (
@@ -423,7 +492,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   // fileiras atuais do Início).
   const cinemaDedupe = (items: VideoItem[]) => {
     const seen = new Set<string>();
-    return items.filter((item) => {
+    return dedupeByYouTubeVideoId(withoutYouTubeSourceItems(items)).filter((item) => {
       const key = `${item.catalogKind || ''}:${(item.title || '').toLowerCase()}:${item.year}`;
       if (seen.has(item.videoKey) || seen.has(key)) return false;
       seen.add(item.videoKey); seen.add(key);
@@ -526,30 +595,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     </section>
   );
 
-  const renderYouTubeRow = () => {
-    if (activeFilter === 'series' || activeFilter === 'soon') return null;
-    if (homeRows.filmesYoutube.length > 0) {
-      return renderRow('Filmes do YouTube', homeRows.filmesYoutube);
-    }
-    if (activeFilter !== 'all' && activeFilter !== 'movies') return null;
-    // A aba/fileira existe mesmo carregando, com cache velho ou com
-    // falha parcial da fonte: nunca some sem explicação na Home.
-    return (
-      <HorizontalRow title="Filmes do YouTube">
-        {Array.from({ length: 5 }).map((_, i) => (
-          <div key={i} className="w-[132px] sm:w-[156px] shrink-0 space-y-2" aria-hidden="true">
-            <div className="yc-skeleton aspect-[3/4] w-full rounded-[18px]" />
-            <div className="yc-skeleton h-9 w-full rounded" />
-            <div className="yc-skeleton h-4 w-2/3 rounded" />
-          </div>
-        ))}
-        <p className="sr-only" role="status">
-          {youtubeLoading ? 'Procurando filmes completos no YouTube' : 'Atualizando filmes completos do YouTube'}
-        </p>
-      </HorizontalRow>
-    );
-  };
-
   return (
     <div className="min-h-screen pb-36">
       {/* Destaques ocupando todo o topo, arte atrás do logo e filtros */}
@@ -598,8 +643,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           <div className="yc-skeleton absolute inset-0" />
         )}
 
-        <header className="relative z-10 flex items-end justify-between px-4 sm:px-7 pt-safe">
-          <h1 className="pt-5 font-display text-[40px] font-bold leading-none tracking-tight text-white drop-shadow">Início</h1>
+        <header className="relative z-10 flex items-center justify-between px-4 sm:px-7 pt-safe">
+          <h1 className="pt-5 drop-shadow" aria-label="YuCine">
+            <YuCineLogo size="sm" wordmarkTone="light" />
+          </h1>
           <div className="flex items-center gap-2.5 pt-5">
             <button type="button" onClick={onOpenSearch} aria-label="Pesquisar" className="flex h-10 w-10 items-center justify-center rounded-full border border-white/20 bg-black/35 text-white backdrop-blur-xl transition shrink-0">
               <Search className="h-[18px] w-[18px]" />
@@ -745,9 +792,6 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
         {/* 6. Filmes (fonte e catálogo) */}
         {renderRow('Filmes', homeRows.filmes)}
-
-        {/* Fonte interna nativa, mais pra baixo na Home */}
-        {renderYouTubeRow()}
 
         {(activeFilter === 'all' || activeFilter === 'series') &&
           renderRow('Novos episódios', cinemaDedupe(catalogNewEpisodes).slice(0, 18))}

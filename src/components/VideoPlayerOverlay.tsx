@@ -18,7 +18,13 @@ import {
 } from 'lucide-react';
 import type { UserWatchList, VideoItem, VideoSourceOption } from '../../shared/types';
 import { formatDuration } from '../lib/format';
-import { episodeLabel, withoutTooShortVideos } from '../lib/dedupe';
+import {
+  dedupeByYouTubeVideoId,
+  episodeLabel,
+  withoutTooShortVideos,
+  youtubeVideoIdOf,
+  youtubeVideoIdsOf,
+} from '../lib/dedupe';
 import { VideoPoster } from './VideoPoster';
 import { EpisodeEditButton } from './EpisodeEdit';
 import { cancelPrefetchVideoStart, notifyPlaybackActive, prefetchVideoStart, refreshMediaToken, withFreshMediaToken } from '../lib/api';
@@ -106,6 +112,8 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(video.duration || 0);
   const [controlsVisible, setControlsVisible] = useState(true);
+  // Cada interação que mostra os controles reinicia o auto-hide.
+  const [controlsActivity, setControlsActivity] = useState(0);
   const [speed, setSpeed] = useState(defaultSpeed);
   const [showOptions, setShowOptions] = useState(false);
   const [showListsModal, setShowListsModal] = useState(false);
@@ -140,6 +148,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   const appliedStartRef = useRef(false);
   const scrubTimerRef = useRef<number | null>(null);
   const userPausedRef = useRef(false);
+  const youtubeReadyRef = useRef(false);
   const playPendingRef = useRef(false);
   const formatErrorRef = useRef(false);
   const stallRef = useRef<{ at: number; pos: number }>({ at: Date.now(), pos: 0 });
@@ -152,6 +161,21 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   const [miniPos, setMiniPos] = useState<{ x: number; y: number } | null>(null);
   const [miniDragging, setMiniDragging] = useState(false);
   const miniDragRef = useRef<{ pointerId: number; startX: number; startY: number; origX: number; origY: number; moved: boolean } | null>(null);
+
+  const showControls = () => {
+    setControlsVisible(true);
+    setControlsActivity((value) => value + 1);
+  };
+  // Toque na área vazia alterna ocultar/mostrar só reproduzindo:
+  // pausado, carregando ou com erro os controles nunca somem.
+  const toggleControls = () => {
+    if (!playing || loadingMedia || youtubeError) {
+      showControls();
+      return;
+    }
+    if (controlsVisible) setControlsVisible(false);
+    else showControls();
+  };
 
   const miniDefaultPos = () => {
     const vw = typeof window !== 'undefined' ? window.innerWidth : 390;
@@ -243,7 +267,10 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   const youtubeVideoId = video.youtubeVideoId
     || resolvedSrc.match(/youtube-nocookie\.com\/embed\/([A-Za-z0-9_-]{11})/)?.[1]
     || '';
-  const isYouTube = video.source === 'youtube' && /^[A-Za-z0-9_-]{11}$/.test(youtubeVideoId);
+  // Vale também para obra/embed cuja fonte registrada não é
+  // 'youtube', desde que a reprodução seja o embed oficial dele.
+  const isYouTube = /^[A-Za-z0-9_-]{11}$/.test(youtubeVideoId)
+    && (video.source === 'youtube' || /youtube(?:-nocookie)?\.com\/embed\//.test(resolvedSrc));
   const youtubeEmbedSrc = isYouTube
     ? `https://www.youtube-nocookie.com/embed/${youtubeVideoId}?autoplay=1&playsinline=1&rel=0&enablejsapi=1&controls=0&hl=pt-BR${startAt > 2 ? `&start=${Math.floor(startAt)}` : ''}${typeof window !== 'undefined' ? `&origin=${encodeURIComponent(window.location.origin)}` : ''}`
     : '';
@@ -333,22 +360,34 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   }, [activeSrc, needsHlsJs]);
 
 
-  const visibleQueue = withoutTooShortVideos(queue.flatMap((v) => (v.episodes?.length ? v.episodes : [v])));
+  // Fila recebida deduplica pelo youtubeVideoId mesmo com títulos
+  // diferentes, mantendo o vídeo atual no lugar da cópia dele.
+  const visibleQueue = dedupeByYouTubeVideoId(
+    withoutTooShortVideos(queue.flatMap((v) => (v.episodes?.length ? v.episodes : [v]))),
+    video.videoKey
+  );
   const currentQueueIdx = visibleQueue.findIndex((v) => v.videoKey === video.videoKey);
   const isSeriesQueue = Boolean(video.seriesKey && video.episodeNumber)
     && visibleQueue.some((v) => v.seriesKey === video.seriesKey && v.videoKey !== video.videoKey);
-  const related = isSeriesQueue
+  const currentYoutubeIds = new Set(youtubeVideoIdsOf(video));
+  const related = (isSeriesQueue
     ? visibleQueue.slice(currentQueueIdx + 1).filter((v) => v.seriesKey === video.seriesKey)
     : currentQueueIdx >= 0
       ? [...visibleQueue.slice(currentQueueIdx + 1), ...visibleQueue.slice(0, currentQueueIdx)].slice(0, 20)
-      : visibleQueue.filter((v) => v.videoKey !== video.videoKey).slice(0, 20);
+      : visibleQueue.filter((v) => v.videoKey !== video.videoKey).slice(0, 20)
+  ).filter((v) => !youtubeVideoIdsOf(v).some((id) => currentYoutubeIds.has(id)));
   const alternatives = video.alternatives || [];
-  const otherSources = alternatives.filter((alt) => alt.videoKey !== video.videoKey);
+  const ownYoutubeId = youtubeVideoIdOf({ ...video, alternatives: undefined, linkedSource: undefined });
+  const otherSources = dedupeByYouTubeVideoId(
+    alternatives.filter((alt) => alt.videoKey !== video.videoKey
+      && !(ownYoutubeId && youtubeVideoIdOf(alt) === ownYoutubeId))
+  );
   const inAnyList = lists.some((l) => l.items.some((it) => it.videoKey === video.videoKey));
 
   useEffect(() => {
     appliedStartRef.current = false;
     setYoutubeError(false);
+    setPlaying(false);
     setLoadingMedia(true);
     setSelectedQualityUrl('');
     setSrcOverride('');
@@ -369,6 +408,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     setForceDirect(false);
     setMutedAutoplay(false);
     userPausedRef.current = false;
+    youtubeReadyRef.current = false;
     playPendingRef.current = false;
     formatErrorRef.current = false;
     stallRef.current = { at: Date.now(), pos: startAt || 0 };
@@ -570,7 +610,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
 
   // Ao abrir/trocar de video os controles aparecem sempre; nada de
   // tela preta sem interface.
-  useEffect(() => { if (isExpanded) setControlsVisible(true); }, [isExpanded, video.videoKey]);
+  useEffect(() => { if (isExpanded) showControls(); }, [isExpanded, video.videoKey]);
 
   // Garante o play ao montar/trocar a fonte (autoplay sozinho falha
   // no iPhone quando o gesto se perde na busca do token).
@@ -589,12 +629,14 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [speed, activeSrc, isYouTube]);
 
-  // Auto-hide controls while playing
+  // Controles somem em 2,5s reproduzindo. Sem currentTime nas
+  // dependências: ele muda o tempo todo tocando e resetava o timer
+  // para sempre. Pausado/carregando/erro/modal aberto não some.
   useEffect(() => {
-    if (!playing || loadingMedia || currentTime < 1 || !controlsVisible || showOptions || showListsModal || showRatingModal || showChannelModal) return;
-    const t = setTimeout(() => setControlsVisible(false), 3200);
+    if (!playing || loadingMedia || youtubeError || !controlsVisible || showOptions || showListsModal || showRatingModal || showChannelModal) return;
+    const t = setTimeout(() => setControlsVisible(false), 2500);
     return () => clearTimeout(t);
-  }, [playing, loadingMedia, currentTime, controlsVisible, showOptions, showListsModal, showRatingModal, showChannelModal]);
+  }, [playing, loadingMedia, youtubeError, controlsVisible, controlsActivity, showOptions, showListsModal, showRatingModal, showChannelModal]);
 
   // Media Session API for background playback & lock-screen controls
   useEffect(() => {
@@ -608,14 +650,20 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
           ? [{ src: video.posterUrl, sizes: '512x512', type: 'image/jpeg' }]
           : [{ src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png' }],
       });
-      navigator.mediaSession.setActionHandler('play', () => { if (isYouTube) youtubeCommand('playVideo'); else void videoRef.current?.play(); });
-      navigator.mediaSession.setActionHandler('pause', () => { if (isYouTube) youtubeCommand('pauseVideo'); else videoRef.current?.pause(); });
+      navigator.mediaSession.setActionHandler('play', () => {
+        userPausedRef.current = false;
+        if (isYouTube) youtubeCommand('playVideo'); else void videoRef.current?.play();
+      });
+      navigator.mediaSession.setActionHandler('pause', () => {
+        userPausedRef.current = true;
+        if (isYouTube) youtubeCommand('pauseVideo'); else videoRef.current?.pause();
+      });
       navigator.mediaSession.setActionHandler('seekbackward', () => seekBy(-10));
       navigator.mediaSession.setActionHandler('seekforward', () => seekBy(10));
     } catch {
       // ignore unsupported MediaSession handlers
     }
-  }, [displayTitle, video.channelName, video.posterUrl]);
+  }, [displayTitle, video.channelName, video.posterUrl, isYouTube]);
 
   useEffect(() => {
     if (!isYouTube) return;
@@ -624,13 +672,19 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
       let data: Record<string, unknown> = {};
       try { data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data; } catch { return; }
       if (!data || typeof data !== 'object') return;
+      // Mensagem de outro embed/vídeo antigo não manda neste player.
+      if (data.id && data.id !== youtubeVideoId) return;
       if (data.event === 'onReady') {
-        setLoadingMedia(false);
+        // Pronto ainda não é tocando: quem diz o estado real é o
+        // onStateChange/infoDelivery da API oficial.
+        youtubeReadyRef.current = true;
         youtubeCommand('setPlaybackRate', [speed]);
         if (!userPausedRef.current) youtubeCommand('playVideo');
         return;
       }
       if (data.event === 'onError') {
+        setPlaying(false);
+        setControlsVisible(true);
         scheduleRecovery(true);
         return;
       }
@@ -650,18 +704,29 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
         }
       }
       if (dur > 0) setDuration(dur);
+      // Estado real da API oficial do YouTube, sem chute otimista:
+      // 1 tocando, 2 pausado, 3 carregando, 0 acabou, 5 na fila,
+      // -1 ainda não começou.
       if (state === 1) {
+        userPausedRef.current = false;
         setPlaying(true);
         setLoadingMedia(false);
         onPlayStateChange(true, dur > 0 ? (ct / dur) * 100 : 0);
-      } else if (state === 2) {
+      } else if (state === 2 || state === 5) {
+        // Pausa antes do onReady é só o estado inicial, não escolha
+        // da pessoa: não pode cancelar o play de abertura.
+        if (state === 2 && youtubeReadyRef.current) userPausedRef.current = true;
         setPlaying(false);
+        setControlsVisible(true);
         setLoadingMedia(false);
         onPlayStateChange(false, dur > 0 ? (ct / dur) * 100 : 0);
         if (ct > 2 && dur > 0) onProgress(ct, dur);
-      } else if (state === 3) {
+      } else if (state === 3 || state === -1) {
         setLoadingMedia(true);
+        setControlsVisible(true);
       } else if (state === 0) {
+        setPlaying(false);
+        setLoadingMedia(false);
         handleEnded();
       }
     };
@@ -683,16 +748,16 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
 
   const togglePlay = () => {
     if (isYouTube) {
+      // Comando pela API oficial; o ícone só muda quando o estado
+      // real voltar pelo onStateChange/infoDelivery.
       if (playing) {
         userPausedRef.current = true;
         youtubeCommand('pauseVideo');
-        setPlaying(false);
       } else {
         userPausedRef.current = false;
         youtubeCommand('playVideo');
-        setPlaying(true);
       }
-      setControlsVisible(true);
+      showControls();
       return;
     }
     const el = videoRef.current;
@@ -706,7 +771,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
       userPausedRef.current = true;
       el.pause();
     }
-    setControlsVisible(true);
+    showControls();
   };
 
   const seekBy = (delta: number) => {
@@ -715,7 +780,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
       const next = Math.max(0, totalDur > 0 ? Math.min(totalDur, currentTime + delta) : currentTime + delta);
       youtubeCommand('seekTo', [next, true]);
       setCurrentTime(next);
-      setControlsVisible(true);
+      showControls();
       return;
     }
     const el = videoRef.current;
@@ -730,10 +795,11 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
       el.currentTime = next;
     }
     setCurrentTime(next);
-    setControlsVisible(true);
+    showControls();
   };
 
   const handleScrub = (val: number) => {
+    showControls();
     if (isYouTube) {
       setCurrentTime(val);
       youtubeCommand('seekTo', [val, true]);
@@ -758,17 +824,16 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   // Sem player antigo/nativo de forma alguma: o botão de PiP só
   // minimiza para o mini player do próprio YuCine, mesmo elemento.
   const handlePiP = () => {
-    userPausedRef.current = false;
+    // Minimizar preserva o estado real: pausado continua pausado,
+    // tocando continua tocando no mini player, sem remontar.
     exitPseudoFullscreen();
-    if (isYouTube) youtubeCommand('playVideo');
-    else attemptPlay(videoRef.current);
     onMinimize();
   };
 
   const handleCast = () => {
     if (isOfficialEmbed) {
       // Embed oficial já está tocando dentro do YuCine; sem abrir fora.
-      setControlsVisible(true);
+      showControls();
       return;
     }
     const el = videoRef.current as (HTMLVideoElement & {
@@ -796,17 +861,17 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   };
   const handleFullscreen = () => {
     try {
-      userPausedRef.current = false;
-      if (isYouTube) youtubeCommand('playVideo');
-      else if (!isOfficialEmbed) attemptPlay(videoRef.current);
+      // Entrar/sair da tela cheia preserva a reprodução do YouTube
+      // (e de qualquer fonte): mesmo iframe, mesma posição, mesmo
+      // estado real — pausado não volta a tocar sozinho.
       if (pseudoFullscreenRef.current || document.fullscreenElement) {
         exitPseudoFullscreen();
-        setControlsVisible(true);
+        showControls();
         return;
       }
       pseudoFullscreenRef.current = true;
       setIsFullscreen(true);
-      setControlsVisible(true);
+      showControls();
       document.body.style.overflow = 'hidden';
       const box = playerBoxRef.current as (HTMLDivElement & {
         webkitRequestFullscreen?: () => Promise<void> | void;
@@ -894,7 +959,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
                 transition: miniDragging ? 'none' : 'left 220ms ease, top 220ms ease',
               }
         }
-        onClick={() => { if (isExpanded && !isClickableOfficialEmbed) setControlsVisible((v) => !v); }}
+        onClick={() => { if (isExpanded && !isClickableOfficialEmbed) toggleControls(); }}
         onPointerDown={handleMiniPointerDown}
         onPointerMove={handleMiniPointerMove}
         onPointerUp={handleMiniPointerEnd}
@@ -922,7 +987,9 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
               allowFullScreen
               referrerPolicy="strict-origin-when-cross-origin"
               onLoad={() => {
-                setLoadingMedia(false);
+                // YouTube: carregado só quando o estado real disser
+                // tocando/pausado; iframe pronto ainda pode bufferizar.
+                if (!isYouTube) setLoadingMedia(false);
                 if (isYouTube) {
                   try {
                     youtubeFrameRef.current?.contentWindow?.postMessage(
@@ -965,7 +1032,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
               onLoadedData={(e) => { setLoadingMedia(false); attemptPlay(e.currentTarget); }}
               onCanPlay={(e) => { setLoadingMedia(false); attemptPlay(e.currentTarget); }}
               onCanPlayThrough={() => setLoadingMedia(false)}
-              onWaiting={() => setLoadingMedia(true)}
+              onWaiting={() => { setLoadingMedia(true); setControlsVisible(true); }}
               onPlaying={() => {
                 setLoadingMedia(false);
                 if (!stableSinceRef.current) stableSinceRef.current = Date.now();
@@ -982,6 +1049,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
                 const dur = video.duration > 0 ? Math.max(video.duration, elDur) : duration || elDur;
                 setLoadingMedia(false);
                 setPlaying(false);
+                setControlsVisible(true);
                 onPlayStateChange(false, dur > 0 ? (ct / dur) * 100 : 0);
                 if (ct > 2 && dur > 0) {
                   onProgress(ct, dur);
@@ -1030,13 +1098,13 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
           )}
 
           {isOfficialEmbed && youtubeError && (
-            <div className="absolute inset-0 z-40 flex flex-col items-center justify-center gap-3 bg-black/80 px-6 text-center">
+            <div className="pointer-events-none absolute inset-0 z-40 flex flex-col items-center justify-center gap-3 bg-black/60 px-6 text-center">
               <p className="text-[14px] font-semibold text-white">Este vídeo não permite reprodução fora do {officialSourceName}</p>
               <a
                 href={video.youtubeUrl || (isYouTube ? `https://www.youtube.com/watch?v=${youtubeVideoId}` : officialEmbedSrc)}
                 target="_blank"
                 rel="noreferrer"
-                className="rounded-full bg-white px-4 py-2 text-[13px] font-semibold text-black"
+                className="pointer-events-auto rounded-full bg-white px-4 py-2 text-[13px] font-semibold text-black"
               >
                 Abrir no {officialSourceName}
               </a>
@@ -1101,8 +1169,10 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
               onCast={handleCast}
               onFullscreen={handleFullscreen}
               isFullscreen={isFullscreen}
+              loading={loadingMedia}
+              hasError={youtubeError}
               officialEmbed={isClickableOfficialEmbed}
-              onToggleControls={() => setControlsVisible((value) => !value)}
+              onToggleControls={toggleControls}
               extraRight={isClickableOfficialEmbed ? undefined : (
                 <span className="no-scrollbar flex max-w-[52vw] items-center overflow-x-auto">
                   {video.subtitleUrl && (

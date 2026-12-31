@@ -18,7 +18,7 @@ const NAV_ITEMS: Array<{ id: AppTab; label: string; icon: React.ComponentType<{ 
 
 export const BottomNav: React.FC<BottomNavProps> = ({ activeTab, onChange }) => {
   return (
-    <div className="fixed inset-x-0 mb-nav-safe z-40 flex justify-center px-5 pointer-events-none">
+    <div className="yc-bottom-nav fixed inset-x-0 mb-nav-safe z-40 flex justify-center px-5 pointer-events-none">
       <nav
         aria-label="Navegação principal"
         className="yc-glass-nav pointer-events-auto flex w-full max-w-[332px] items-center justify-between gap-0.5 rounded-full p-1.5"

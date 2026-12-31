@@ -6,7 +6,6 @@ import {
   ChevronRight,
   Eye,
   EyeOff,
-  Globe,
   Info,
   ListVideo,
   Loader2,
@@ -39,13 +38,13 @@ import { usePWAInstall } from '../hooks/usePWAInstall';
 import { ACCENT_COLORS } from '../../shared/types';
 import { workDisplayTitle } from '../../shared/displayTitle';
 import { isVerifiedAccount } from '../lib/verified';
-import { OFFICIAL_FREE_SITE_SOURCES, SourcesScreen, type OfficialSiteTarget } from './SourcesScreen';
-import { OFFICIAL_SOURCES, type OfficialSourceId } from './OfficialSourceScreen';
+import type { OfficialSiteTarget } from './SourcesScreen';
+import type { OfficialSourceId } from './OfficialSourceScreen';
+import { YuCineLogo } from './YuCineLogo';
 import type { VideoItem } from '../../shared/types';
 
 export type SettingsPage =
   | 'root'
-  | 'sources'
   | 'account'
   | 'telegram'
   | 'appearance'
@@ -140,22 +139,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   username = '',
   onCheckUsername,
   onUpdateUsername,
-  channels = [],
-  webSources = [],
-  driveIndexingIds = new Set(),
-  sourcesRefreshing = false,
-  sourcesUpdatedAt = 0,
-  sourcesRefreshError = false,
-  onAddWebSource,
-  onImportPdf,
-  onRemoveWebSource,
-  onRefreshWebSource,
-  onOpenChannel,
-  onOpenWebSource,
-  onOpenOfficialSource,
-  onOpenOfficialSite,
-  onPlaySourceItem,
-  catalogItems = [],
 }) => {
   const [internalPage, setInternalPage] = useState<SettingsPage>(initialPage);
   const page = controlledPage ?? internalPage;
@@ -287,7 +270,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
   const pageTitle: Record<SettingsPage, string> = {
     root: 'Configurações',
-    sources: 'Fontes',
     account: 'Conta',
     telegram: 'Telegram',
     appearance: 'Aparência',
@@ -314,12 +296,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           : 'Gerencie sua conta e conecte o Telegram',
       icon: UserIcon,
     },
-    {
-      id: 'sources',
-      label: 'Fontes',
-      subtitle: `${webSources.length + OFFICIAL_SOURCES.length + OFFICIAL_FREE_SITE_SOURCES.length + (telegramStatus.connected ? 1 : 0)} fontes · ${channels.length} canais`,
-      icon: Globe,
-    },
     { id: 'appearance', label: 'Aparência', subtitle: 'Tema, cores e interface', icon: Moon },
     { id: 'playback', label: 'Reprodução', subtitle: 'Velocidade e próximo episódio', icon: Play },
     { id: 'lists', label: 'Listas', subtitle: 'Suas listas e coleções', icon: ListVideo },
@@ -341,18 +317,19 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     <div className="fixed inset-0 z-30 overflow-y-auto yc-bg-fixed pb-36">
       {/* Clean Header WITHOUT Banner Image matching image_de0a7ed7.webp */}
       <header
-        className="sticky top-0 z-20 flex items-center gap-3.5 px-4 sm:px-7 pb-4 bg-[var(--yc-bg-fixed)]/85 backdrop-blur-xl"
+        className="sticky top-0 z-20 flex items-center gap-2.5 px-4 sm:px-7 pb-3 bg-[var(--yc-bg-fixed)]/85 backdrop-blur-xl"
         style={{ paddingTop: 'calc(var(--yc-safe-top) + 16px)' }}
       >
         <button
           type="button"
           aria-label="Voltar"
           onClick={handleBack}
-          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full yc-surface text-[var(--yc-text)]"
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full yc-surface text-[var(--yc-text)]"
         >
           <ChevronLeft className="h-5 w-5" />
         </button>
-        <h1 className="font-display text-[22px] font-bold tracking-tight text-[var(--yc-text)]">
+        <YuCineLogo size="sm" />
+        <h1 className="font-display text-[18px] font-bold tracking-tight text-[var(--yc-text)]">
           {pageTitle[page]}
         </h1>
       </header>
@@ -404,34 +381,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
             <p className="pt-2 text-center text-[12.5px] yc-muted">YuCine · Versão 2.4.1</p>
           </>
-        )}
-
-        {page === 'sources' && (
-          <SourcesScreen
-            embedded
-            telegramStatus={telegramStatus}
-            isGuest={isGuest}
-            channels={channels}
-            webSources={webSources}
-            catalogItems={catalogItems}
-            driveIndexingIds={driveIndexingIds}
-            sourcesRefreshing={sourcesRefreshing}
-            sourcesUpdatedAt={sourcesUpdatedAt}
-            sourcesRefreshError={sourcesRefreshError}
-            onOpenOfficialSource={(source) => onOpenOfficialSource?.(source)}
-            onOpenOfficialSite={(target) => onOpenOfficialSite?.(target)}
-            onOpenTelegram={() => {
-              setOpenedTgFromAccount(false);
-              setPage('telegram');
-            }}
-            onOpenWebSource={(source) => onOpenWebSource?.(source)}
-            onOpenChannel={onOpenChannel}
-            onPlay={(video, queue) => onPlaySourceItem?.(video, queue)}
-            onAddWebSource={onAddWebSource}
-            onImportPdf={onImportPdf}
-            onRemoveWebSource={onRemoveWebSource}
-            onRefreshWebSource={onRefreshWebSource}
-          />
         )}
 
         {page === 'account' && (

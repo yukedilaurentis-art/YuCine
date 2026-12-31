@@ -10,6 +10,10 @@ interface PlayerControlsProps {
   visible: boolean;
   hasNext?: boolean;
   isFullscreen?: boolean;
+  // Carregando/erro: controles nunca somem, mesmo se o auto-hide já
+  // tinha escondido antes de travar.
+  loading?: boolean;
+  hasError?: boolean;
   // Embed oficial sem protocolo de controle (Dailymotion/PeerTube):
   // só logo YuCine, minimizar e tela cheia por cima; o clique no
   // vídeo e a reprodução são do player oficial dentro da área.
@@ -34,6 +38,8 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
   visible,
   hasNext,
   isFullscreen = false,
+  loading = false,
+  hasError = false,
   officialEmbed = false,
   onTogglePlay,
   onSeekBy,
@@ -74,11 +80,23 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
     );
   }
 
+  // Pausado, carregando ou com erro os controles ficam: só somem
+  // reproduzindo (auto-hide do overlay) ou tocando na área vazia
+  // enquanto reproduz. Escondidos, o toque atravessa para a caixa do
+  // player, que mostra de novo.
+  const shown = visible || !playing || loading || hasError;
   return (
     <div
-      className={`absolute inset-0 z-30 flex flex-col justify-between transition-opacity duration-200 ${visible || !playing ? 'opacity-100' : 'pointer-events-none opacity-0'}`}
+      data-controls-visible={shown}
+      aria-hidden={!shown}
+      inert={!shown}
+      className={`absolute inset-0 z-30 flex flex-col justify-between transition-opacity duration-200 ${shown ? 'opacity-100' : 'pointer-events-none opacity-0'}`}
       style={{ background: 'linear-gradient(180deg, rgba(0,0,0,0.55) 0%, rgba(0,0,0,0.08) 45%, rgba(0,0,0,0.72) 100%)' }}
-      onClick={(e) => { e.stopPropagation(); if (!(e.target as HTMLElement).closest('button,input')) onToggleControls?.(); }}
+      onClick={(e) => {
+        e.stopPropagation();
+        if ((e.target as HTMLElement).closest('button,input')) return;
+        if (playing && !loading && !hasError) onToggleControls?.();
+      }}
     >
       <div className="relative flex items-start justify-between px-3" style={{ paddingTop: topPadding }}>
         <button type="button" aria-label="Minimizar" onClick={onMinimize} className={`${glass} h-11 w-11`}>

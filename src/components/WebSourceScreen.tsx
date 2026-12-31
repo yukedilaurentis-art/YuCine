@@ -1,13 +1,14 @@
 import React, { useMemo, useState } from 'react';
 import { workDisplayTitle } from '../../shared/displayTitle';
 import { isRealSourceWork } from '../../shared/workFilter';
-import { ChevronLeft, ExternalLink, FileText, Globe, Loader2, Play, Search } from 'lucide-react';
+import { ChevronLeft, FileText, Globe, Loader2, Play, Search } from 'lucide-react';
 import type { SeriesOverride, VideoItem, WebSource } from '../../shared/types';
 import { groupDuplicateVideos, withoutTooShortVideos } from '../lib/dedupe';
 import { linkSourceItems } from '../lib/catalogLink';
 import { formatDuration } from '../lib/format';
 import { VideoPoster } from './VideoPoster';
 import { useIncremental } from '../lib/useIncremental';
+import { YuCineLogo } from './YuCineLogo';
 
 interface WebSourceScreenProps {
   source: WebSource;
@@ -16,7 +17,8 @@ interface WebSourceScreenProps {
   seriesOverrides?: SeriesOverride[];
   onBack: () => void;
   onPlay: (video: VideoItem, queue?: VideoItem[]) => void;
-  // Assistir no site: tela interna com o site/player oficial da fonte.
+  // Compatibilidade com o App. Fonte interna é só catálogo: mesmo
+  // se nenhum vídeo carregar, ela não vira navegador.
   onOpenSite?: (target: { title: string; url: string; subtitle: string }) => void;
 }
 
@@ -35,7 +37,6 @@ export const WebSourceScreen: React.FC<WebSourceScreenProps> = ({
   seriesOverrides,
   onBack,
   onPlay,
-  onOpenSite,
 }) => {
   const [query, setQuery] = useState('');
   const displayItems = useMemo(() => {
@@ -81,22 +82,23 @@ export const WebSourceScreen: React.FC<WebSourceScreenProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-40 overflow-y-auto yc-bg-fixed pb-36 yc-slide-in">
-      <header className="sticky top-0 z-20 border-b yc-divider bg-[var(--yc-bg)]/90 px-5 pb-3 yc-safe-header backdrop-blur-xl sm:px-7">
-        <div className="mx-auto flex max-w-5xl items-center gap-3">
+    <div className="fixed inset-0 z-40 overflow-y-auto yc-bg-fixed pb-32 yc-slide-in">
+      <header className="sticky top-0 z-20 border-b yc-divider bg-[var(--yc-bg)]/90 px-4 pb-2.5 yc-safe-header backdrop-blur-xl sm:px-7">
+        <div className="mx-auto flex max-w-5xl items-center gap-2.5">
           <button
             type="button"
             aria-label="Voltar"
             onClick={onBack}
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full yc-surface text-[var(--yc-text)]"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full yc-surface text-[var(--yc-text)]"
           >
             <ChevronLeft className="h-5 w-5" />
           </button>
-          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl yc-icon-ring text-[var(--yc-text)]">
-            {source.sourceKind?.startsWith('pdf') ? <FileText className="h-5 w-5" /> : <Globe className="h-5 w-5" />}
+          <YuCineLogo size="sm" />
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl yc-icon-ring text-[var(--yc-text)]">
+            {source.sourceKind?.startsWith('pdf') ? <FileText className="h-4.5 w-4.5" /> : <Globe className="h-4.5 w-4.5" />}
           </span>
           <div className="min-w-0 flex-1">
-            <h1 className="truncate font-display text-[19px] font-semibold text-[var(--yc-text)]">
+            <h1 className="truncate font-display text-[16px] font-semibold text-[var(--yc-text)]">
               {source.title}
             </h1>
             <p className="truncate text-[12.5px] yc-muted" role="status">
@@ -111,31 +113,17 @@ export const WebSourceScreen: React.FC<WebSourceScreenProps> = ({
             </p>
           </div>
           {indexing && <Loader2 className="h-5 w-5 shrink-0 animate-spin yc-muted" />}
-          {onOpenSite && source.url && (
-            <button
-              type="button"
-              onClick={() => onOpenSite({
-                title: source.title,
-                url: source.url,
-                subtitle: 'Site oficial da fonte · login só na página dele',
-              })}
-              className="flex h-10 shrink-0 items-center gap-1.5 rounded-full yc-surface px-3.5 text-[13px] font-semibold text-[var(--yc-text)] active:scale-95 transition"
-            >
-              <ExternalLink className="h-4 w-4" />
-              Assistir no site
-            </button>
-          )}
         </div>
       </header>
 
-      <main className="mx-auto max-w-5xl px-5 pt-5 sm:px-7">
+      <main className="mx-auto max-w-5xl px-4 pt-4 sm:px-7">
         <label className="relative block">
           <Search className="pointer-events-none absolute left-4 top-1/2 h-4.5 w-4.5 -translate-y-1/2 yc-muted" />
           <input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="Buscar nesta fonte"
-            className="h-12 w-full rounded-full yc-surface pl-11 pr-4 text-[15px] text-[var(--yc-text)] placeholder:text-[var(--yc-text-muted)] focus:border-violet-500 focus:outline-none"
+            className="h-11 w-full rounded-full yc-surface pl-11 pr-4 text-[14.5px] text-[var(--yc-text)] placeholder:text-[var(--yc-text-muted)] focus:border-violet-500 focus:outline-none"
           />
         </label>
 
@@ -144,8 +132,6 @@ export const WebSourceScreen: React.FC<WebSourceScreenProps> = ({
           <div className="mt-6 grid grid-cols-3 gap-x-3 gap-y-6 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6">
             {incremental.visible.map((item) => {
               const episodeCount = item.episodes?.length || 0;
-              const officialPageUrl = (item as VideoItem & { officialPageUrl?: string }).officialPageUrl
-                || (item.linkedSource as (VideoItem & { officialPageUrl?: string }) | undefined)?.officialPageUrl;
               const detail = episodeCount
                 ? `${episodeCount} ${episodeCount === 1 ? 'episódio' : 'episódios'}`
                 : [item.year, item.duration ? formatDuration(item.duration) : '']
@@ -180,21 +166,6 @@ export const WebSourceScreen: React.FC<WebSourceScreenProps> = ({
                     <span className="mt-0.5 block truncate text-[12px] yc-muted">{detail}</span>
                   )}
                 </button>
-                {officialPageUrl && onOpenSite && (
-                  <button
-                    type="button"
-                    aria-label={`Assistir no site oficial: ${workDisplayTitle(item)}`}
-                    title="Assistir no site oficial"
-                    onClick={() => onOpenSite({
-                      title: workDisplayTitle(item),
-                      url: officialPageUrl,
-                      subtitle: 'Página oficial da obra · login só na página oficial',
-                    })}
-                    className="absolute right-2 top-2 flex h-8 w-8 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-md active:scale-90 transition"
-                  >
-                    <ExternalLink className="h-4 w-4" />
-                  </button>
-                )}
                 </div>
               );
             })}
@@ -216,7 +187,7 @@ export const WebSourceScreen: React.FC<WebSourceScreenProps> = ({
             ) : (
               <>
                 <p className="text-[15px] font-semibold text-[var(--yc-text)]">
-                  {query.trim() ? 'Nada com esse nome nesta fonte' : 'Procurando vídeos nesta fonte'}
+                  {query.trim() ? 'Nada com esse nome nesta fonte' : 'Nenhum vídeo carregou nesta fonte'}
                 </p>
                 <p className="mt-1 text-[13px] yc-muted">
                   {linkCount > 0

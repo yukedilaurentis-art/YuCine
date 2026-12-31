@@ -308,17 +308,18 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
   // Dedicated Perfil Subpages (Back ALWAYS returns strictly to Perfil root)
   if (subpage !== 'root') {
     return (
-      <div className="min-h-screen yc-bg pb-36">
-        <header className="sticky top-0 z-20 flex items-center gap-3 px-4 sm:px-7 pb-3 yc-safe-header bg-[var(--yc-bg)]/85 backdrop-blur-xl">
+      <div className="min-h-screen yc-bg pb-32">
+        <header className="sticky top-0 z-20 flex items-center gap-2.5 px-4 sm:px-7 pb-2.5 yc-safe-header bg-[var(--yc-bg)]/85 backdrop-blur-xl">
           <button
             type="button"
             aria-label="Voltar para o Perfil"
             onClick={() => setSubpage('root')}
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full yc-surface text-[var(--yc-text)]"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full yc-surface text-[var(--yc-text)]"
           >
             <ChevronLeft className="h-5 w-5" />
           </button>
-          <h1 className="font-display text-[22px] font-bold tracking-tight text-[var(--yc-text)]">
+          <YuCineLogo size="sm" />
+          <h1 className="font-display text-[18px] font-bold tracking-tight text-[var(--yc-text)]">
             {subpageTitles[subpage]}
           </h1>
         </header>
@@ -752,7 +753,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
           className="absolute inset-x-0 top-0 z-10 flex items-center justify-between px-4 sm:px-7"
           style={{ paddingTop: 'calc(var(--yc-safe-top) + 14px)' }}
         >
-          <YuCineLogo size="md" wordmarkTone={isLight ? 'auto' : 'light'} />
+          <YuCineLogo size="sm" wordmarkTone={isLight ? 'auto' : 'light'} />
           <button
             type="button"
             aria-label="Compartilhar"

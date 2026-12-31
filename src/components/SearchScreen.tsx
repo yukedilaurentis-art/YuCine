@@ -7,6 +7,7 @@ import { VideoPoster } from './VideoPoster';
 import { EpisodeEditButton } from './EpisodeEdit';
 import { YuCineLogo } from './YuCineLogo';
 import { useIncremental } from '../lib/useIncremental';
+import { dedupeByYouTubeVideoId, withoutYouTubeSourceItems } from '../lib/dedupe';
 
 interface SearchScreenProps {
   results: VideoItem[];
@@ -20,9 +21,16 @@ interface SearchScreenProps {
   onEditEpisode?: (item: VideoItem) => void;
 }
 
-// Busca só do catálogo do aplicativo. Fonte da pessoa não aparece nos
-// resultados: ao abrir o filme/série, se tiver na fonte libera Assistir;
-// se não tiver, fica detalhes/trailer.
+// Busca geral só de obras (filme/série, sem celebridade) e fontes
+// diferentes: item cuja fonte é o YouTube não entra aqui, ele só
+// aparece em Fontes > YouTube. Mesmo youtubeVideoId com títulos
+// diferentes deduplica. Ao abrir o filme/série, se tiver na fonte
+// libera Assistir; se não tiver, fica detalhes/trailer.
+function cleanSearchList(items: VideoItem[]): VideoItem[] {
+  return dedupeByYouTubeVideoId(
+    withoutYouTubeSourceItems(items).filter(isFilmOrSeriesSearchResult)
+  );
+}
 export const SearchScreen: React.FC<SearchScreenProps> = ({
   results,
   suggestions,
@@ -35,13 +43,20 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
   onEditEpisode,
 }) => {
   const [selectedGenre, setSelectedGenre] = useState('');
-  const genreRows = (suggestions?.genres || []).map((row) => ({ ...row, items: row.items.filter(isFilmOrSeriesSearchResult) }));
+  const cleanSuggestions = useMemo(() => (suggestions ? {
+    movies: cleanSearchList(suggestions.movies),
+    series: cleanSearchList(suggestions.series),
+    genres: suggestions.genres
+      .map((row) => ({ ...row, items: cleanSearchList(row.items) }))
+      .filter((row) => row.items.length > 0),
+  } : undefined), [suggestions]);
+  const genreRows = cleanSuggestions?.genres || [];
   const activeGenre = useMemo(
     () => genreRows.find((row) => row.id === selectedGenre) || genreRows[0],
     [genreRows, selectedGenre]
   );
-  const showSuggestions = !hasSearched && !query.trim() && Boolean(suggestions);
-  const workResults = useMemo(() => results.filter(isFilmOrSeriesSearchResult), [results]);
+  const showSuggestions = !hasSearched && !query.trim() && Boolean(cleanSuggestions);
+  const workResults = useMemo(() => cleanSearchList(results), [results]);
   const incremental = useIncremental(workResults, query, 60);
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -138,10 +153,10 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
           </div>
         )}
 
-        {showSuggestions && suggestions && (
+        {showSuggestions && cleanSuggestions && (
           <div className="space-y-7">
-            {renderRow('Filmes', suggestions.movies.filter(isFilmOrSeriesSearchResult))}
-            {renderRow('Séries', suggestions.series.filter(isFilmOrSeriesSearchResult))}
+            {renderRow('Filmes', cleanSuggestions.movies)}
+            {renderRow('Séries', cleanSuggestions.series)}
             {genreRows.length > 0 && (
               <section className="space-y-3">
                 <h2 className="font-display text-[19px] font-semibold text-[var(--yc-text)]">Gêneros</h2>

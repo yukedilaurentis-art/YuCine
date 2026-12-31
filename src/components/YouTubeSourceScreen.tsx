@@ -2,8 +2,8 @@ import React from 'react';
 import type { SeriesOverride, VideoItem } from '../../shared/types';
 import { OfficialSourceScreen } from './OfficialSourceScreen';
 
-// YouTube é uma das fontes oficiais fixas: mesma tela infinita das
-// outras, sem login, sem remover e sem reler.
+// YouTube é fonte interna: catálogo com busca e paginação dentro do
+// YuCine, nunca navegador.
 export const YouTubeSourceScreen: React.FC<{
   catalogItems?: VideoItem[];
   seriesOverrides?: SeriesOverride[];

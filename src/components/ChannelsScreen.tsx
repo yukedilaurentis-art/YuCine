@@ -190,16 +190,17 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
   // Dedicated Channel Detail View
   if (selectedChannel) {
     return (
-      <div className="min-h-screen pb-36 yc-slide-in">
-        <header className="sticky top-0 z-20 flex items-center gap-3 px-5 sm:px-7 pb-3 yc-safe-header bg-[var(--yc-bg)]/90 backdrop-blur-xl border-b yc-divider">
+      <div className="min-h-screen pb-32 yc-slide-in">
+        <header className="sticky top-0 z-20 flex items-center gap-2.5 px-4 sm:px-7 pb-2.5 yc-safe-header bg-[var(--yc-bg)]/90 backdrop-blur-xl border-b yc-divider">
           <button
             type="button"
             aria-label="Voltar"
             onClick={() => onSelectChannel(null)}
-            className="flex h-10 w-10 items-center justify-center rounded-full yc-surface text-[var(--yc-text)]"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full yc-surface text-[var(--yc-text)]"
           >
             <ChevronLeft className="h-5 w-5" />
           </button>
+          <YuCineLogo size="sm" />
           <div className="flex min-w-0 items-center gap-2.5 flex-1">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[var(--yc-accent-soft)]">
               {selectedChannel.photoUrl ? (
@@ -215,13 +216,13 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
                 </span>
               )}
             </div>
-            <h1 className="font-display text-[19px] font-semibold truncate text-[var(--yc-text)]">
+            <h1 className="font-display text-[16px] font-semibold truncate text-[var(--yc-text)]">
               {selectedChannel.title}
             </h1>
           </div>
           {onHideChannel && selectedChannel.kind !== 'saved' && (
             <button type="button" onClick={() => onHideChannel(selectedChannel)} className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full yc-surface px-3.5 text-[12.5px] font-medium text-[var(--yc-text)]">
-              <EyeOff className="h-4 w-4" /> Ocultar canal
+              <EyeOff className="h-4 w-4" /> <span className="hidden sm:inline">Ocultar canal</span>
             </button>
           )}
         </header>
@@ -304,15 +305,15 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
   }
 
   return (
-    <div className="min-h-screen pb-36 pt-safe">
-      <header className="flex items-center justify-between px-5 sm:px-7 pt-4 pb-2">
-        <YuCineLogo size="md" />
+    <div className="min-h-screen pb-32 pt-safe">
+      <header className="flex items-center justify-between px-4 sm:px-7 pt-3 pb-1">
+        <YuCineLogo size="sm" />
       </header>
 
-      <div className="mx-auto max-w-6xl space-y-7 px-5 sm:px-7 pt-3">
+      <div className="mx-auto max-w-6xl space-y-5 px-4 sm:px-7 pt-3">
         <div className="flex items-center justify-between">
           <div>
-            <h1 className="font-display text-[26px] font-bold tracking-tight text-[var(--yc-text)]">Canais</h1>
+            <h1 className="font-display text-[20px] font-bold tracking-tight text-[var(--yc-text)]">Canais</h1>
             {(sourcesRefreshing || sourcesUpdatedAt > 0) && (
               <p className="text-[12.5px] yc-muted" role="status">
                 {sourcesRefreshing ? 'Procurando atualizações…' : `Atualizado às ${new Date(sourcesUpdatedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`}
@@ -332,16 +333,16 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
 
         {/* User's Followed Telegram Channels */}
         {channels.length > 0 && (
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-4 gap-2.5 sm:grid-cols-5 lg:grid-cols-6">
             {channels.map((ch) => (
               <div key={ch.id} className="relative">
               {onHideChannel && ch.kind !== 'saved' && <button type="button" aria-label={`Ocultar ${ch.title}`} title="Ocultar canal" onClick={() => onHideChannel(ch)} className="absolute right-2 top-2 z-10 flex h-8 w-8 items-center justify-center rounded-full yc-surface text-[var(--yc-text)]"><EyeOff className="h-4 w-4" /></button>}
               <button
                 type="button"
                 onClick={() => onSelectChannel(ch)}
-                className="flex w-full flex-col items-center gap-3 rounded-[22px] yc-surface p-5 text-center hover:border-white/20 transition group"
+                className="flex w-full flex-col items-center gap-2 rounded-[20px] yc-surface px-2 py-3.5 text-center hover:border-white/20 transition group"
               >
-                <div className="flex h-[74px] w-[74px] items-center justify-center overflow-hidden rounded-full ring-1 ring-white/20 bg-[var(--yc-surface-solid)] transition-transform duration-200 group-hover:scale-105">
+                <div className="flex h-14 w-14 items-center justify-center overflow-hidden rounded-full ring-1 ring-white/20 bg-[var(--yc-surface-solid)] transition-transform duration-200 group-hover:scale-105">
                   {ch.photoUrl ? (
                     <img
                       src={ch.photoUrl}
@@ -356,7 +357,7 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
                   )}
                 </div>
                 <div className="min-w-0 w-full">
-                  <p className="truncate font-display text-[15px] font-semibold text-[var(--yc-text)]">{ch.title}</p>
+                  <p className="truncate font-display text-[12.5px] font-semibold text-[var(--yc-text)]">{ch.title}</p>
                   {ch.videoCount ? (
                     <p className="mt-0.5 text-[12px] yc-muted font-mono-num">{ch.videoCount} vídeos</p>
                   ) : ch.username ? (
@@ -372,7 +373,7 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
         {/* Public Domain Collections */}
         {publicSources.length > 0 && (
           <div className="space-y-3">
-            <h2 className="font-display text-[18px] font-semibold text-[var(--yc-text)]">Acervos públicos</h2>
+            <h2 className="font-display text-[16px] font-semibold text-[var(--yc-text)]">Acervos públicos</h2>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
               {publicSources.map((src) => (
                 <div key={src.id} className="relative">

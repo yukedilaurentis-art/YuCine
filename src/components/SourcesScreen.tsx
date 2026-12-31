@@ -1,33 +1,35 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   ChevronDown,
   ChevronRight,
   ExternalLink,
+  FilePlus2,
   FileText,
   Globe,
+  Layers,
+  Link2,
   Loader2,
+  Minus,
   Play,
   Plus,
   RefreshCw,
   Search,
   Send,
   SlidersHorizontal,
+  Star,
   Trash2,
 } from 'lucide-react';
 import type { ChannelItem, TelegramStatus, VideoItem, WebSource } from '../../shared/types';
 import { isRealSourceWork } from '../../shared/workFilter';
 import { isKnownTooShortDuration } from '../lib/dedupe';
 import { OFFICIAL_SOURCES, type OfficialSourceId, type OfficialSiteMode } from './OfficialSourceScreen';
+import { YuCineLogo } from './YuCineLogo';
 
 export interface OfficialSiteTarget {
   title: string;
   url: string;
   subtitle: string;
-  // iframe: tenta o site oficial dentro do YuCine (sem bloqueio de
-  // frame na checagem) com fallback para abrir fora. external: frame
-  // bloqueado, abre direto no site oficial, sem iframe e sem fingir
-  // catálogo/reprodução no YuCine.
   mode?: OfficialSiteMode;
 }
 
@@ -36,88 +38,43 @@ export interface OfficialFreeSiteSource extends OfficialSiteTarget {
   host: string;
   aliases: string[];
   mode: OfficialSiteMode;
-  // Rótulo honesto além do modo: login/assinatura ou Brasil incerto.
   note: string;
 }
 
-const LOGIN_NOTE = 'Pode exigir login/assinatura';
-const BRAZIL_NOTE = 'Disponibilidade no Brasil pode variar';
+export interface ExternalSourceShortcut {
+  id: string;
+  title: string;
+  url: string;
+  host: string;
+}
 
-// Oficiais grátis tentadas todas, sem fingir: Viki/iQIYI/KOCOWA+
-// tentam o site oficial dentro do YuCine (sem XFO/CSP bloqueando na
-// checagem; iQIYI só allow-from file) com fallback fora. WeTV,
-// AsianCrush, Plex, Filmzie, Rakuten TV, FilmRise, Tubi e Roku
-// Channel bloqueiam frame (DENY/sameorigin/frame-ancestors self),
-// então abrem fora, com login só no site oficial. Nenhuma ganha
-// catálogo, busca ou paginação internos sem API/embed público real.
+// Fontes de fora abrem no navegador interno do YuCine. As três de
+// catálogo (YouTube, Dailymotion e PeerTube) ficam em
+// OFFICIAL_SOURCES e nunca viram navegador.
 export const OFFICIAL_FREE_SITE_SOURCES: OfficialFreeSiteSource[] = [
-  {
-    id: 'pluto-tv', title: 'Pluto TV', url: 'https://pluto.tv/br/', host: 'pluto.tv',
-    aliases: ['pluto', 'pluto tv', 'pluto.tv'], mode: 'iframe', note: 'sem conta',
-    subtitle: 'Site oficial dentro do YuCine · sem conta',
-  },
-  {
-    id: 'mercado-play', title: 'Mercado Play', url: 'https://play.mercadolivre.com.br/', host: 'play.mercadolivre.com.br',
-    aliases: ['mercado livre play', 'mercadolivre', 'play.mercadolivre.com.br'], mode: 'iframe',
-    note: `${LOGIN_NOTE} · login só na página oficial`,
-    subtitle: `Site oficial dentro do YuCine · ${LOGIN_NOTE} · login só na página oficial`,
-  },
-  {
-    id: 'rakuten-viki', title: 'Rakuten Viki', url: 'https://www.viki.com/', host: 'viki.com',
-    aliases: ['viki', 'rakuten viki', 'viki.com'], mode: 'iframe', note: LOGIN_NOTE,
-    subtitle: `Site oficial dentro do YuCine · ${LOGIN_NOTE}`,
-  },
-  {
-    id: 'iqiyi', title: 'iQIYI', url: 'https://www.iq.com/', host: 'iq.com',
-    aliases: ['iqiyi', 'i qiyi', 'aiqiyi', 'iq.com'], mode: 'iframe', note: LOGIN_NOTE,
-    subtitle: `Site oficial dentro do YuCine · ${LOGIN_NOTE}`,
-  },
-  {
-    id: 'kocowa', title: 'KOCOWA+', url: 'https://www.kocowa.com/', host: 'kocowa.com',
-    aliases: ['kocowa', 'kocowa plus', 'kocowa.com'], mode: 'iframe', note: LOGIN_NOTE,
-    subtitle: `Site oficial dentro do YuCine · ${LOGIN_NOTE}`,
-  },
-  {
-    id: 'wetv', title: 'WeTV', url: 'https://wetv.vip/', host: 'wetv.vip',
-    aliases: ['we tv', 'wetv', 'wetv.vip'], mode: 'external', note: LOGIN_NOTE,
-    subtitle: `Abre no site oficial · ${LOGIN_NOTE}`,
-  },
-  {
-    id: 'asiancrush', title: 'AsianCrush', url: 'https://www.asiancrush.com/', host: 'asiancrush.com',
-    aliases: ['asian crush', 'asiancrush', 'asiancrush.com'], mode: 'external', note: LOGIN_NOTE,
-    subtitle: `Abre no site oficial · ${LOGIN_NOTE}`,
-  },
-  {
-    id: 'plex', title: 'Plex', url: 'https://watch.plex.tv/', host: 'watch.plex.tv',
-    aliases: ['plex tv', 'watch plex', 'plex.tv', 'watch.plex.tv'], mode: 'external',
-    note: `${LOGIN_NOTE} · login só na página oficial`,
-    subtitle: `Abre no site oficial · ${LOGIN_NOTE} · login só na página oficial`,
-  },
-  {
-    id: 'filmzie', title: 'Filmzie', url: 'https://filmzie.com/', host: 'filmzie.com',
-    aliases: ['filmzie', 'filmzie.com'], mode: 'external', note: '',
-    subtitle: 'Abre no site oficial',
-  },
-  {
-    id: 'rakuten-tv', title: 'Rakuten TV', url: 'https://www.rakuten.tv/br', host: 'rakuten.tv',
-    aliases: ['rakuten tv', 'rakuten.tv'], mode: 'external', note: LOGIN_NOTE,
-    subtitle: `Abre no site oficial · ${LOGIN_NOTE}`,
-  },
-  {
-    id: 'filmrise', title: 'FilmRise', url: 'https://filmrise.com/', host: 'filmrise.com',
-    aliases: ['film rise', 'filmrise', 'filmrise.com'], mode: 'external', note: BRAZIL_NOTE,
-    subtitle: `Abre no site oficial · ${BRAZIL_NOTE}`,
-  },
-  {
-    id: 'tubi', title: 'Tubi', url: 'https://tubitv.com/', host: 'tubitv.com',
-    aliases: ['tubi tv', 'tubi', 'tubitv.com'], mode: 'external', note: BRAZIL_NOTE,
-    subtitle: `Abre no site oficial · ${BRAZIL_NOTE}`,
-  },
-  {
-    id: 'roku-channel', title: 'Roku Channel', url: 'https://therokuchannel.roku.com/', host: 'therokuchannel.roku.com',
-    aliases: ['roku', 'roku channel', 'the roku channel', 'therokuchannel.roku.com'], mode: 'external', note: BRAZIL_NOTE,
-    subtitle: `Abre no site oficial · ${BRAZIL_NOTE}`,
-  },
+  { id: 'pluto-tv', title: 'Pluto TV', url: 'https://pluto.tv/br/', host: 'pluto.tv', aliases: ['pluto', 'pluto tv', 'pluto.tv'], mode: 'iframe', note: '', subtitle: '' },
+  { id: 'mercado-play', title: 'Mercado Play', url: 'https://play.mercadolivre.com.br/', host: 'play.mercadolivre.com.br', aliases: ['mercado livre play', 'mercadolivre', 'play.mercadolivre.com.br'], mode: 'iframe', note: '', subtitle: '' },
+  { id: 'rakuten-viki', title: 'Rakuten Viki', url: 'https://www.viki.com/', host: 'viki.com', aliases: ['viki', 'rakuten viki', 'viki.com'], mode: 'iframe', note: '', subtitle: '' },
+  { id: 'iqiyi', title: 'iQIYI', url: 'https://www.iq.com/', host: 'iq.com', aliases: ['iqiyi', 'i qiyi', 'aiqiyi', 'iq.com'], mode: 'iframe', note: '', subtitle: '' },
+  { id: 'kocowa', title: 'KOCOWA+', url: 'https://www.kocowa.com/', host: 'kocowa.com', aliases: ['kocowa', 'kocowa plus', 'kocowa.com'], mode: 'iframe', note: '', subtitle: '' },
+  { id: 'wetv', title: 'WeTV', url: 'https://wetv.vip/', host: 'wetv.vip', aliases: ['we tv', 'wetv', 'wetv.vip'], mode: 'iframe', note: '', subtitle: '' },
+  { id: 'asiancrush', title: 'AsianCrush', url: 'https://www.asiancrush.com/', host: 'asiancrush.com', aliases: ['asian crush', 'asiancrush', 'asiancrush.com'], mode: 'iframe', note: '', subtitle: '' },
+  { id: 'plex', title: 'Plex', url: 'https://watch.plex.tv/', host: 'watch.plex.tv', aliases: ['plex tv', 'watch plex', 'plex.tv', 'watch.plex.tv'], mode: 'iframe', note: '', subtitle: '' },
+  { id: 'filmzie', title: 'Filmzie', url: 'https://filmzie.com/', host: 'filmzie.com', aliases: ['filmzie', 'filmzie.com'], mode: 'iframe', note: '', subtitle: '' },
+  { id: 'rakuten-tv', title: 'Rakuten TV', url: 'https://www.rakuten.tv/br', host: 'rakuten.tv', aliases: ['rakuten tv', 'rakuten.tv'], mode: 'iframe', note: '', subtitle: '' },
+  { id: 'filmrise', title: 'FilmRise', url: 'https://filmrise.com/', host: 'filmrise.com', aliases: ['film rise', 'filmrise', 'filmrise.com'], mode: 'iframe', note: '', subtitle: '' },
+  { id: 'tubi', title: 'Tubi', url: 'https://tubitv.com/', host: 'tubitv.com', aliases: ['tubi tv', 'tubi', 'tubitv.com'], mode: 'iframe', note: '', subtitle: '' },
+  { id: 'roku-channel', title: 'Roku Channel', url: 'https://therokuchannel.roku.com/', host: 'therokuchannel.roku.com', aliases: ['roku', 'roku channel', 'the roku channel', 'therokuchannel.roku.com'], mode: 'iframe', note: '', subtitle: '' },
+  { id: 'libreflix', title: 'Libreflix', url: 'https://libreflix.org/', host: 'libreflix.org', aliases: ['libreflix', 'libreflix.org'], mode: 'iframe', note: '', subtitle: '' },
+  { id: 'bandplay', title: 'BandPlay', url: 'https://www.bandplay.com.br/', host: 'bandplay.com.br', aliases: ['bandplay', 'band play', 'bandplay.com.br'], mode: 'iframe', note: '', subtitle: '' },
+  { id: 'sesc-digital', title: 'Sesc Digital', url: 'https://sesc.digital/', host: 'sesc.digital', aliases: ['sesc', 'sesc digital', 'sesc.digital'], mode: 'iframe', note: '', subtitle: '' },
+  { id: 'cultura-play', title: 'Cultura Play', url: 'https://culturaplay.com.br/', host: 'culturaplay.com.br', aliases: ['cultura play', 'tv cultura', 'culturaplay.com.br'], mode: 'iframe', note: '', subtitle: '' },
+  { id: 'spcine-play', title: 'SPCine Play', url: 'https://www.spcineplay.com.br/', host: 'spcineplay.com.br', aliases: ['spcine', 'spcine play', 'spcineplay.com.br'], mode: 'iframe', note: '', subtitle: '' },
+  { id: 'vix', title: 'ViX', url: 'https://vix.com/', host: 'vix.com', aliases: ['vix', 'vix.com'], mode: 'iframe', note: '', subtitle: '' },
+  { id: 'canela-tv', title: 'Canela.TV', url: 'https://www.canela.tv/', host: 'canela.tv', aliases: ['canela', 'canela tv', 'canela.tv'], mode: 'iframe', note: '', subtitle: '' },
+  { id: 'xumo-play', title: 'Xumo Play', url: 'https://www.xumo.tv/', host: 'xumo.tv', aliases: ['xumo', 'xumo play', 'xumo.tv'], mode: 'iframe', note: '', subtitle: '' },
+  { id: 'fawesome', title: 'Fawesome', url: 'https://fawesome.tv/', host: 'fawesome.tv', aliases: ['fawesome', 'fawesome.tv'], mode: 'iframe', note: '', subtitle: '' },
+  { id: 'retrocrush', title: 'RetroCrush', url: 'https://www.retrocrush.tv/', host: 'retrocrush.tv', aliases: ['retrocrush', 'retro crush', 'retrocrush.tv'], mode: 'iframe', note: '', subtitle: '' },
 ];
 
 export const PLUTO_TV_TARGET: OfficialSiteTarget = OFFICIAL_FREE_SITE_SOURCES[0];
@@ -133,16 +90,21 @@ interface SourcesScreenProps {
   sourcesRefreshing?: boolean;
   sourcesUpdatedAt?: number;
   sourcesRefreshError?: boolean;
-  // Dentro de Configurações > Fontes a mesma tela entra sem o topo
-  // grande; no centro da navegação ela é a tela Fontes completa.
   embedded?: boolean;
+  // Opcionais: quando o App ligar a sincronização, ele passa a lista
+  // e recebe as mudanças. Sem isso, a tela guarda no aparelho.
+  favoriteSourceIds?: string[];
+  onToggleFavoriteSource?: (sourceKey: string) => void;
+  externalSources?: ExternalSourceShortcut[];
+  onAddExternalSource?: (source: ExternalSourceShortcut) => void | Promise<void>;
+  onRemoveExternalSource?: (sourceId: string) => void;
   onOpenOfficialSource: (source: OfficialSourceId) => void;
   onOpenOfficialSite: (target: OfficialSiteTarget) => void;
   onOpenTelegram: () => void;
   onOpenWebSource: (source: WebSource) => void;
   onOpenChannel?: (channel: ChannelItem) => void;
   onPlay: (video: VideoItem, queue?: VideoItem[]) => void;
-  onAddWebSource?: (url: string) => Promise<{ ok: boolean; error?: string; count?: number }>;
+  onAddWebSource?: (url: string, intent?: 'internal' | 'external') => Promise<{ ok: boolean; error?: string; count?: number }>;
   onImportPdf?: (
     input: { file?: File; url?: string },
     onProgress?: (text: string) => void,
@@ -156,12 +118,20 @@ interface SourcesScreenProps {
   onRefreshWebSource?: (source: WebSource) => Promise<{ ok: boolean; error?: string; count?: number }>;
 }
 
+const FAVORITES_KEY = 'yucine-favorite-sources-v1';
+const FAVORITES_MINIMIZED_KEY = 'yucine-favorite-sources-minimized-v1';
+const EXTERNAL_SOURCES_KEY = 'yucine-external-sources-v1';
+const DEFAULT_FAVORITES = [
+  'official-youtube',
+  'official-dailymotion',
+  'official-peertube',
+  'telegram',
+];
+
 function normalized(text: string): string {
   return text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 }
 
-// Busca de fonte por nome/variação/domínio: KOCOWA+, kocowa-plus,
-// iq.com e we-tv casam com a mesma fonte, sem duplicar.
 function normalizedSearch(text: string): string {
   return normalized(text).replace(/[^a-z0-9]+/g, ' ').trim();
 }
@@ -189,24 +159,102 @@ function visibleSourceItems(source: WebSource): VideoItem[] {
       : !isKnownTooShortDuration(item.duration));
 }
 
-// Filmes encontrados numa fonte Drive/PDF: itens prontos ou links do
-// índice leve, o que for maior, sem contar vídeo curto conhecido.
 function foundCount(source: WebSource): number {
   const ready = visibleSourceItems(source).length;
   const links = Math.max(source.driveIndex?.length || 0, source.driveLinkCount || 0);
   return Math.max(ready, links);
 }
 
-const rowClass = 'flex w-full items-center gap-3.5 px-4 py-4 text-left hover:bg-white/[0.04] transition';
-const iconClass = 'flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl yc-icon-ring text-[var(--yc-text)]';
+function normalizeSiteUrl(raw: string): { url: string; host: string } | null {
+  const value = raw.trim();
+  if (!value || /\s/.test(value)) return null;
+  const withProtocol = /^https?:\/\//i.test(value) ? value : `https://${value}`;
+  try {
+    const parsed = new URL(withProtocol);
+    if (!parsed.hostname.includes('.')) return null;
+    return { url: parsed.toString(), host: parsed.hostname.replace(/^www\./, '') };
+  } catch {
+    return null;
+  }
+}
 
-// Tela Fontes (centro da navegação): catálogo embed oficial fixo sem
-// login/remover (YouTube, Dailymotion, PeerTube), oficiais grátis de
-// site (iframe quando permitido, fora quando o frame é bloqueado,
-// sempre rotuladas), Telegram, sites adicionados e Drive/PDF só com
-// a contagem, lista oculta que abre ao tocar. Busca nas fontes,
-// adicionar fonte e importar PDF no mesmo lugar, sem duplicar com
-// Configurações.
+function titleFromHost(host: string): string {
+  const label = host.split('.')[0] || host;
+  return label.charAt(0).toUpperCase() + label.slice(1);
+}
+
+function readStoredFavorites(): string[] {
+  try {
+    const raw = localStorage.getItem(FAVORITES_KEY);
+    if (raw === null) return DEFAULT_FAVORITES;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((item) => typeof item === 'string') : DEFAULT_FAVORITES;
+  } catch {
+    return DEFAULT_FAVORITES;
+  }
+}
+
+function readStoredExternalSources(): ExternalSourceShortcut[] {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(EXTERNAL_SOURCES_KEY) || '[]');
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item) =>
+      item && typeof item.id === 'string' && typeof item.title === 'string'
+      && typeof item.url === 'string' && typeof item.host === 'string');
+  } catch {
+    return [];
+  }
+}
+
+type SourceKind = 'internal' | 'external' | 'file' | 'telegram';
+type SourceFilter = 'all' | 'internal' | 'external' | 'mine';
+type AddPanel = 'file-link' | 'internal' | 'external' | null;
+
+interface SourceEntry {
+  key: string;
+  name: string;
+  detail: string;
+  host: string;
+  iconHost: string;
+  aliases: string[];
+  state: string;
+  kind: SourceKind;
+  categories: Array<'internal' | 'external' | 'mine'>;
+  actionLabel: 'Abrir' | 'Abrir site';
+  open: () => void;
+  webSource?: WebSource;
+  externalSource?: ExternalSourceShortcut;
+}
+
+const SourceIcon: React.FC<{ entry: Pick<SourceEntry, 'name' | 'iconHost' | 'kind'>; size?: 'sm' | 'md' }> = ({
+  entry,
+  size = 'md',
+}) => {
+  const [iconFailed, setIconFailed] = useState(false);
+  const box = size === 'sm' ? 'h-9 w-9 rounded-xl' : 'h-11 w-11 rounded-2xl';
+  const glyph = size === 'sm' ? 'h-4.5 w-4.5' : 'h-5 w-5';
+  const showFavicon = Boolean(entry.iconHost.includes('.')) && !iconFailed;
+  return (
+    <span className={`relative flex ${box} shrink-0 items-center justify-center overflow-hidden yc-icon-ring text-[var(--yc-text)]`}>
+      {entry.kind === 'telegram' ? <Send className={glyph} />
+        : entry.kind === 'file' ? <FileText className={glyph} />
+          : entry.kind === 'external' ? <Globe className={glyph} />
+            : <Play className={`${glyph} fill-current`} />}
+      {showFavicon && (
+        <img
+          src={`https://www.google.com/s2/favicons?domain=${encodeURIComponent(entry.iconHost)}&sz=64`}
+          alt=""
+          aria-hidden="true"
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          onError={() => setIconFailed(true)}
+          className="absolute inset-0 h-full w-full bg-white object-contain p-1"
+        />
+      )}
+    </span>
+  );
+};
+
 export const SourcesScreen: React.FC<SourcesScreenProps> = ({
   telegramStatus,
   isGuest = false,
@@ -217,6 +265,11 @@ export const SourcesScreen: React.FC<SourcesScreenProps> = ({
   sourcesUpdatedAt = 0,
   sourcesRefreshError = false,
   embedded = false,
+  favoriteSourceIds,
+  onToggleFavoriteSource,
+  externalSources: controlledExternalSources,
+  onAddExternalSource,
+  onRemoveExternalSource,
   onOpenOfficialSource,
   onOpenOfficialSite,
   onOpenTelegram,
@@ -228,272 +281,436 @@ export const SourcesScreen: React.FC<SourcesScreenProps> = ({
   onRefreshWebSource,
 }) => {
   const [query, setQuery] = useState('');
-  // Um botão de filtro só, dentro da barra de pesquisa.
-  const [sourceFilter, setSourceFilter] = useState<'all' | 'official' | 'mine' | 'sites'>('all');
-  const SOURCE_FILTERS = [
-    { id: 'all', label: 'Todas' },
-    { id: 'official', label: 'Oficiais' },
-    { id: 'mine', label: 'Minhas' },
-    { id: 'sites', label: 'Sites' },
-  ] as const;
-  const [drivePdfOpen, setDrivePdfOpen] = useState(false);
-  const [sourceUrl, setSourceUrl] = useState('');
-  const [sourceBusy, setSourceBusy] = useState(false);
-  const [sourceMsg, setSourceMsg] = useState<string | null>(null);
-  const [pdfUrl, setPdfUrl] = useState('');
-  const [pdfBusy, setPdfBusy] = useState(false);
-  const [pdfProgress, setPdfProgress] = useState('');
-  const [pdfMsg, setPdfMsg] = useState<string | null>(null);
+  const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [localFavorites, setLocalFavorites] = useState<string[]>(readStoredFavorites);
+  const [favoritesMinimized, setFavoritesMinimized] = useState(() => {
+    try { return localStorage.getItem(FAVORITES_MINIMIZED_KEY) === '1'; } catch { return false; }
+  });
+  const [localExternalSources, setLocalExternalSources] = useState<ExternalSourceShortcut[]>(readStoredExternalSources);
+  const [addPanel, setAddPanel] = useState<AddPanel>(null);
+  const [addUrl, setAddUrl] = useState('');
+  const [addBusy, setAddBusy] = useState(false);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [refreshingId, setRefreshingId] = useState('');
-  const pdfFileRef = React.useRef<HTMLInputElement | null>(null);
+  const [mineExpanded, setMineExpanded] = useState(false);
+  const [channelsExpanded, setChannelsExpanded] = useState(false);
+  const [freeExpanded, setFreeExpanded] = useState(false);
+  const [pendingInternalHost, setPendingInternalHost] = useState('');
+  const pdfFileRef = useRef<HTMLInputElement | null>(null);
+  const pendingTimerRef = useRef(0);
 
-  const siteSources = webSources.filter((source) => !isPdfSource(source));
-  const pdfSources = webSources.filter(isPdfSource);
-  // Drive mora dentro de site/PDF: a contagem oculta junta os links
-  // Drive de todas as fontes com os filmes dos PDFs importados.
-  const drivePdfCount = webSources.reduce((total, source) => {
-    const driveLinks = Math.max(source.driveIndex?.length || 0, source.driveLinkCount || 0);
-    return total + (isPdfSource(source) ? Math.max(foundCount(source), driveLinks) : driveLinks);
-  }, 0);
-  const drivePdfSources = webSources.filter((source) =>
-    isPdfSource(source) || Math.max(source.driveIndex?.length || 0, source.driveLinkCount || 0) > 0);
+  const favoriteIds = favoriteSourceIds ?? localFavorites;
+  const favoriteSet = useMemo(() => new Set(favoriteIds), [favoriteIds]);
+  const externalSources = controlledExternalSources ?? localExternalSources;
 
-  // Busca da aba Fontes é diretório de fontes: filtra por
-  // nome/variação/host as oficiais de catálogo e de site, Telegram e
-  // sites/Drive/PDF já adicionados, cada uma com Conectar e o rótulo
-  // honesto do que acontece ao tocar. Site/URL/domínio novo aparece
-  // com Conectar, que usa o fluxo existente de adicionar fonte e abre
-  // a fonte, sem duplicar e sem formulário de senha do YuCine. A
-  // busca de obras continua separada, dentro de cada fonte de
-  // catálogo; fonte de site não ganha busca interna fingida.
-  const [connectingHost, setConnectingHost] = useState('');
-  const [pendingOpenHost, setPendingOpenHost] = useState('');
+  useEffect(() => () => window.clearTimeout(pendingTimerRef.current), []);
+
+  // Fonte interna só abre quando entra como catálogo. Se não entrar,
+  // fica nesta tela com o aviso; nunca vira navegador.
   useEffect(() => {
-    if (!pendingOpenHost) return;
+    if (!pendingInternalHost) return;
     const found = webSources.find((source) =>
-      normalized(source.host || '') === pendingOpenHost
-      || normalized(source.url).includes(pendingOpenHost));
+      normalized(source.host || '') === pendingInternalHost
+      || normalized(source.url).includes(pendingInternalHost));
     if (found) {
-      setPendingOpenHost('');
-      setConnectingHost('');
+      window.clearTimeout(pendingTimerRef.current);
+      setPendingInternalHost('');
+      setAddBusy(false);
+      setAddPanel(null);
+      setAddUrl('');
       setQuery('');
+      setStatusMsg(null);
       onOpenWebSource(found);
     }
-  }, [onOpenWebSource, pendingOpenHost, webSources]);
+  }, [onOpenWebSource, pendingInternalHost, webSources]);
 
-  const directory = useMemo(() => {
-    type Entry = {
-      key: string;
-      name: string;
-      detail: string;
-      host: string;
-      aliases: string[];
-      state: string;
-      actionLabel: string;
-      icon: 'play' | 'send' | 'globe' | 'file' | 'external';
-      categories: Array<'official' | 'mine' | 'sites'>;
-      open: () => void;
-    };
-    const entries: Entry[] = [
-      ...OFFICIAL_SOURCES.map((official) => ({
-        key: `official-${official.id}`,
-        name: official.name,
-        detail: 'Filmes e séries completos',
-        host: official.host,
-        aliases: official.aliases,
-        state: 'Catálogo no YuCine',
-        actionLabel: 'Conectar',
-        icon: 'play' as const,
-        categories: ['official' as const],
-        open: () => onOpenOfficialSource(official.id),
-      })),
-      ...OFFICIAL_FREE_SITE_SOURCES.map((official) => ({
-        key: `official-site-${official.id}`,
-        name: official.title,
-        detail: official.note,
-        host: official.host,
-        aliases: official.aliases,
-        state: official.mode === 'iframe' ? 'Site oficial dentro do YuCine' : 'Abre no site oficial',
-        actionLabel: 'Conectar',
-        icon: official.mode === 'iframe' ? 'play' as const : 'external' as const,
-        categories: ['official' as const, 'sites' as const],
-        open: () => onOpenOfficialSite(official),
-      })),
-      {
-        key: 'telegram',
-        name: 'Telegram',
-        detail: telegramStatus.connected ? 'Conta conectada' : 'Conectar sua conta',
-        host: 'telegram.org',
-        aliases: ['telegram'],
-        state: telegramStatus.connected ? 'Conectado' : 'Não conectado',
-        actionLabel: telegramStatus.connected ? 'Entrar' : 'Conectar',
-        icon: 'send',
-        categories: ['mine'],
-        open: () => { if (!isGuest) onOpenTelegram(); },
-      },
-      ...webSources.map((source) => ({
+  const toggleFavorite = (key: string) => {
+    onToggleFavoriteSource?.(key);
+    if (favoriteSourceIds === undefined) {
+      setLocalFavorites((previous) => {
+        const next = previous.includes(key)
+          ? previous.filter((item) => item !== key)
+          : [...previous, key];
+        try { localStorage.setItem(FAVORITES_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+        return next;
+      });
+    }
+  };
+
+  const toggleFavoritesMinimized = () => {
+    setFavoritesMinimized((previous) => {
+      const next = !previous;
+      try { localStorage.setItem(FAVORITES_MINIMIZED_KEY, next ? '1' : '0'); } catch { /* ignore */ }
+      return next;
+    });
+  };
+
+  const openExternal = (title: string, url: string) => {
+    onOpenOfficialSite({ title, url, subtitle: '', mode: 'iframe' });
+  };
+
+  const entries = useMemo<SourceEntry[]>(() => [
+    ...OFFICIAL_SOURCES.map((official) => ({
+      key: `official-${official.id}`,
+      name: official.name,
+      detail: 'Filmes e séries completos',
+      host: official.host,
+      iconHost: official.id === 'peertube' ? 'joinpeertube.org' : official.host,
+      aliases: official.aliases,
+      state: 'Fonte interna',
+      kind: 'internal' as const,
+      categories: ['internal' as const],
+      actionLabel: 'Abrir' as const,
+      open: () => onOpenOfficialSource(official.id),
+    })),
+    {
+      key: 'telegram',
+      name: 'Telegram',
+      detail: telegramStatus.connected
+        ? [telegramStatus.phoneMasked, telegramStatus.username ? `@${telegramStatus.username}` : '']
+            .filter(Boolean).join(' · ') || 'Conectado'
+        : 'Não conectado',
+      host: 'telegram.org',
+      iconHost: 'telegram.org',
+      aliases: ['telegram'],
+      state: telegramStatus.connected ? 'Conectado' : 'Não conectado',
+      kind: 'telegram' as const,
+      categories: ['internal' as const, 'mine' as const],
+      actionLabel: 'Abrir' as const,
+      open: () => { if (!isGuest) onOpenTelegram(); },
+    },
+    ...webSources.map((source) => {
+      const externalIntent = source.openMode === 'external' || source.id.startsWith('web_ext_');
+      const hasVideos = visibleSourceItems(source).length > 0;
+      const links = Math.max(source.driveIndex?.length || 0, source.driveLinkCount || 0);
+      const indexing = driveIndexingIds.has(source.id) || sourcesRefreshing;
+      return {
         key: `web-${source.id}`,
         name: source.title,
-        detail: isPdfSource(source)
-          ? `${foundCount(source)} filmes encontrados`
-          : source.host || source.url,
+        detail: externalIntent
+          ? (source.host || source.url)
+          : isPdfSource(source)
+            ? `${foundCount(source)} ${foundCount(source) === 1 ? 'filme encontrado' : 'filmes encontrados'}`
+            : `${hasVideos ? 'Tem vídeos' : 'Procurando vídeos'}${links > 0 ? ` · ${links} ${links === 1 ? 'link' : 'links'}` : ''}${indexing && hasVideos ? ' · procurando mais…' : ''}`,
         host: source.host || '',
+        iconHost: source.host || '',
         aliases: [source.host || ''],
-        state: 'Conectado',
-        actionLabel: 'Entrar',
-        icon: isPdfSource(source) ? 'file' as const : 'globe' as const,
-        categories: isPdfSource(source) ? ['mine' as const] : ['mine' as const, 'sites' as const],
-        open: () => onOpenWebSource(source),
-      })),
-    ];
-    const clean = normalizedSearch(query.trim());
+        state: externalIntent ? 'Fonte de fora' : 'Fonte interna',
+        kind: externalIntent ? 'external' as const : isPdfSource(source) ? 'file' as const : 'internal' as const,
+        categories: externalIntent ? ['external' as const, 'mine' as const] : ['internal' as const, 'mine' as const],
+        actionLabel: externalIntent ? 'Abrir site' as const : 'Abrir' as const,
+        open: () => externalIntent ? openExternal(source.title, source.url) : onOpenWebSource(source),
+        webSource: source,
+      };
+    }),
+    ...externalSources.map((source) => ({
+      key: `external-${source.id}`,
+      name: source.title,
+      detail: source.host,
+      host: source.host,
+      iconHost: source.host,
+      aliases: [source.host],
+      state: 'Fonte de fora',
+      kind: 'external' as const,
+      categories: ['external' as const, 'mine' as const],
+      actionLabel: 'Abrir site' as const,
+      open: () => openExternal(source.title, source.url),
+      externalSource: source,
+    })),
+    ...OFFICIAL_FREE_SITE_SOURCES.map((official) => ({
+      key: `official-site-${official.id}`,
+      name: official.title,
+      detail: official.host,
+      host: official.host,
+      iconHost: official.host,
+      aliases: official.aliases,
+      state: 'Fonte de fora',
+      kind: 'external' as const,
+      categories: ['external' as const],
+      actionLabel: 'Abrir site' as const,
+      open: () => openExternal(official.title, official.url),
+    })),
+    // openExternal só monta o alvo a partir das props atuais.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  ], [driveIndexingIds, externalSources, isGuest, onOpenOfficialSite, onOpenOfficialSource, onOpenTelegram, onOpenWebSource, sourcesRefreshing, telegramStatus, webSources]);
+
+  const favoriteEntries = entries.filter((entry) => favoriteSet.has(entry.key));
+  const mineEntries = entries.filter((entry) =>
+    entry.key.startsWith('official-') && !entry.key.startsWith('official-site-')
+    || entry.key === 'telegram'
+    || entry.webSource
+    || entry.externalSource);
+  const freeEntries = entries.filter((entry) => entry.key.startsWith('official-site-'));
+
+  const directory = useMemo(() => {
     const byFilter = sourceFilter === 'all'
       ? entries
       : entries.filter((entry) => entry.categories.includes(sourceFilter));
+    const clean = normalizedSearch(query.trim());
     if (!clean) return { entries: byFilter, newSite: null as null | { url: string; host: string } };
     const filtered = byFilter.filter((entry) => sourceDirectoryMatches(entry, clean));
-    // Domínio/URL novo: só vira resultado se ainda não existe fonte
-    // com esse host (não duplica) e não é uma oficial conhecida.
-    const raw = query.trim();
-    const looksLikeSite = !/\s/.test(raw)
-      && (/^https?:\/\//i.test(raw) || /^[a-z0-9-]+(\.[a-z0-9-]+)+(\/\S*)?$/i.test(raw));
+    const site = normalizeSiteUrl(query);
     let newSite: null | { url: string; host: string } = null;
-    if (looksLikeSite) {
-      const url = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
-      try {
-        const host = new URL(url).hostname.replace(/^www\./, '');
-        const known = entries.some((entry) =>
-          [entry.host, ...entry.aliases].some((knownHost) => {
-            const cleanKnown = normalized(knownHost).replace(/^www\./, '');
-            return cleanKnown === normalized(host)
-              || normalized(host).endsWith(`.${cleanKnown}`)
-              || cleanKnown.endsWith(`.${normalized(host)}`);
-          }));
-        if (!known && (sourceFilter === 'all' || sourceFilter === 'sites')) newSite = { url, host };
-      } catch { /* texto livre não é site */ }
+    if (site) {
+      const known = entries.some((entry) =>
+        [entry.host, ...entry.aliases].some((knownHost) => {
+          const cleanKnown = normalized(knownHost).replace(/^www\./, '');
+          return cleanKnown === normalized(site.host)
+            || normalized(site.host).endsWith(`.${cleanKnown}`)
+            || cleanKnown.endsWith(`.${normalized(site.host)}`);
+        }));
+      if (!known) newSite = site;
     }
     return { entries: filtered, newSite };
-  }, [isGuest, onOpenOfficialSite, onOpenOfficialSource, onOpenTelegram, onOpenWebSource, query, sourceFilter, telegramStatus.connected, webSources]);
+  }, [entries, query, sourceFilter]);
 
-  const connectNewSite = async (site: { url: string; host: string }) => {
-    if (!onAddWebSource || connectingHost) return;
-    setConnectingHost(site.host);
-    setPendingOpenHost(normalized(site.host));
-    await onAddWebSource(site.url).catch(() => undefined);
-    // A fonte nova entra em webSources e o efeito acima abre ela.
-    window.setTimeout(() => {
-      setConnectingHost((current) => current === site.host ? '' : current);
-      setPendingOpenHost((current) => current === normalized(site.host) ? '' : current);
-    }, 15000);
+  const addInternalSource = async (rawUrl: string) => {
+    const site = normalizeSiteUrl(rawUrl);
+    if (!site) {
+      setStatusMsg('Cole um endereço válido');
+      return;
+    }
+    if (!onAddWebSource || addBusy) return;
+    setAddBusy(true);
+    setStatusMsg('Carregando o catálogo desta fonte…');
+    setPendingInternalHost(normalized(site.host));
+    const res = await onAddWebSource(site.url, 'internal').catch(() => ({ ok: false }));
+    if (!res.ok) {
+      window.clearTimeout(pendingTimerRef.current);
+      setPendingInternalHost('');
+      setAddBusy(false);
+      setStatusMsg('Não carregou como fonte interna');
+      return;
+    }
+    window.clearTimeout(pendingTimerRef.current);
+    pendingTimerRef.current = window.setTimeout(() => {
+      setPendingInternalHost((current) => {
+        if (current === normalized(site.host)) {
+          setAddBusy(false);
+          setStatusMsg('Não carregou como fonte interna');
+          return '';
+        }
+        return current;
+      });
+    }, 20000);
   };
 
-  const handleAddSource = async (event: React.FormEvent) => {
-    event.preventDefault();
-    const url = sourceUrl.trim();
-    if (!url || !onAddWebSource || sourceBusy) return;
-    setSourceBusy(true);
-    setSourceMsg(null);
-    const res = await onAddWebSource(url);
-    setSourceBusy(false);
-    if (res.ok) setSourceUrl('');
-    setSourceMsg(res.ok ? 'Fonte adicionada' : 'Fonte salva · procurando os vídeos sozinho');
+  const addExternalSource = async (rawUrl: string) => {
+    const site = normalizeSiteUrl(rawUrl);
+    if (!site) {
+      setStatusMsg('Cole um endereço válido');
+      return;
+    }
+    const source: ExternalSourceShortcut = {
+      id: normalized(site.url).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''),
+      title: titleFromHost(site.host),
+      url: site.url,
+      host: site.host,
+    };
+    const saved = onAddWebSource
+      ? await onAddWebSource(site.url, 'external').catch(() => ({ ok: false }))
+      : { ok: false };
+    if (!saved.ok && controlledExternalSources === undefined) {
+      setLocalExternalSources((previous) => {
+        const next = [source, ...previous.filter((item) => item.id !== source.id)];
+        try { localStorage.setItem(EXTERNAL_SOURCES_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+        return next;
+      });
+    }
+    await onAddExternalSource?.(source);
+    if (!favoriteSet.has(`external-${source.id}`)) toggleFavorite(`external-${source.id}`);
+    setAddPanel(null);
+    setAddUrl('');
+    setQuery('');
+    setStatusMsg(null);
+    openExternal(source.title, source.url);
   };
 
-  const runPdfImport = async (input: { file?: File; url?: string }) => {
-    if (!onImportPdf || pdfBusy) return;
-    setPdfBusy(true);
-    setPdfMsg(null);
-    setPdfProgress(input.file ? 'Enviando o PDF…' : 'Lendo os links do PDF…');
-    const res = await onImportPdf(input, setPdfProgress);
-    setPdfBusy(false);
-    setPdfProgress('');
+  const removeExternalSource = (source: ExternalSourceShortcut) => {
+    onRemoveExternalSource?.(source.id);
+    if (controlledExternalSources === undefined) {
+      setLocalExternalSources((previous) => {
+        const next = previous.filter((item) => item.id !== source.id);
+        try { localStorage.setItem(EXTERNAL_SOURCES_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+        return next;
+      });
+    }
+    if (favoriteSet.has(`external-${source.id}`)) toggleFavorite(`external-${source.id}`);
+  };
+
+  const runFileImport = async (input: { file?: File; url?: string }) => {
+    if (!onImportPdf || addBusy) return;
+    setAddBusy(true);
+    setStatusMsg(input.file ? 'Importando o arquivo…' : 'Importando pelo link…');
+    const res = await onImportPdf(input, setStatusMsg).catch(() => ({ ok: false } as const));
+    setAddBusy(false);
     if (res.ok) {
-      setPdfUrl('');
-      const stats = res.stats;
-      setPdfMsg(stats
-        ? `${res.title || 'PDF'} entrou como uma fonte só · ${stats.mediaLinkCount} ${stats.mediaLinkCount === 1 ? 'link' : 'links'} de vídeo · ${stats.videoCount} ${stats.videoCount === 1 ? 'vídeo pronto' : 'vídeos prontos'}${stats.indexing ? ' · procurando o resto sozinho' : ''}`
-        : 'PDF importado como uma fonte só');
+      setAddPanel(null);
+      setAddUrl('');
+      setStatusMsg('Arquivo importado');
     } else {
-      setPdfMsg('Fonte salva · procurando os vídeos sozinho');
+      setStatusMsg('Não consegui importar esse arquivo');
     }
   };
 
   const handleRefresh = async (source: WebSource) => {
     if (!onRefreshWebSource || refreshingId) return;
     setRefreshingId(source.id);
-    const res = await onRefreshWebSource(source);
+    const res = await onRefreshWebSource(source).catch(() => ({ ok: false }));
     setRefreshingId('');
-    setSourceMsg(res.ok ? 'Fonte atualizada' : 'Procurando de novo sozinho');
+    setStatusMsg(res.ok ? 'Fonte atualizada' : 'Procurando de novo sozinho');
   };
 
-  const sourceRow = (source: WebSource) => {
-    const hasVideos = visibleSourceItems(source).length > 0;
-    const indexing = driveIndexingIds.has(source.id) || sourcesRefreshing;
-    const links = Math.max(source.driveIndex?.length || 0, source.driveLinkCount || 0);
+  const favoriteButton = (entry: SourceEntry) => {
+    const favorite = favoriteSet.has(entry.key);
     return (
-      <div key={source.id} className="flex items-center gap-2 px-2 py-2">
-        <button
-          type="button"
-          onClick={() => onOpenWebSource(source)}
-          className="flex min-w-0 flex-1 items-center gap-3.5 rounded-[20px] px-2 py-2 text-left transition hover:bg-white/[0.04]"
-          aria-label={`Abrir fonte ${source.title}`}
-        >
-          <span className={iconClass}>
-            {isPdfSource(source) ? <FileText className="h-5 w-5" /> : <Globe className="h-5 w-5" />}
-          </span>
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-[15px] font-semibold text-[var(--yc-text)]">{source.title}</span>
-            <span className="block truncate text-[12.5px] yc-muted">
-              <span className="font-semibold text-emerald-400">
-                {hasVideos ? 'Tem vídeos' : 'Procurando vídeos'}
-              </span>
-              {links > 0 ? ` · ${links} ${links === 1 ? 'link' : 'links'}` : ''}
-              {indexing && hasVideos ? ' · procurando mais…' : ''}
-            </span>
-          </span>
-          <ChevronRight className="h-4 w-4 shrink-0 yc-muted" />
-        </button>
-        <button
-          type="button"
-          aria-label={`Assistir no site ${source.title}`}
-          title="Assistir no site"
-          onClick={() => onOpenOfficialSite({
-            title: source.title,
-            url: source.url,
-            subtitle: 'Site oficial da fonte · login só na página dele',
-          })}
-          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full yc-surface text-[var(--yc-text)]"
-        >
-          <ExternalLink className="h-4 w-4" />
-        </button>
-        {onRefreshWebSource && (
-          <button
-            type="button"
-            aria-label={`Reler ${source.title}`}
-            title="Reler fonte"
-            disabled={refreshingId === source.id}
-            onClick={() => void handleRefresh(source)}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full yc-surface text-[var(--yc-text)] disabled:opacity-60"
-          >
-            <RefreshCw className={`h-4 w-4 ${refreshingId === source.id ? 'animate-spin' : ''}`} />
-          </button>
-        )}
-        {onRemoveWebSource && (
-          <button
-            type="button"
-            aria-label={`Remover ${source.title}`}
-            title="Remover fonte"
-            onClick={() => onRemoveWebSource(source.id)}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full yc-surface text-rose-400"
-          >
-            <Trash2 className="h-4 w-4" />
-          </button>
-        )}
-      </div>
+      <button
+        type="button"
+        aria-label={favorite ? `Desfavoritar ${entry.name}` : `Favoritar ${entry.name}`}
+        aria-pressed={favorite}
+        onClick={(event) => {
+          event.stopPropagation();
+          toggleFavorite(entry.key);
+        }}
+        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--yc-text)] active:scale-90 transition"
+      >
+        <Star className={`h-4.5 w-4.5 ${favorite ? 'fill-amber-400 text-amber-400' : 'yc-muted'}`} />
+      </button>
     );
   };
 
+  const sourceRow = (entry: SourceEntry, showAction = false) => (
+    <div key={entry.key} className="flex items-center gap-1 px-2 py-1.5 yc-virtual-card">
+      <button
+        type="button"
+        onClick={entry.open}
+        className="flex min-w-0 flex-1 items-center gap-3 rounded-[18px] px-2 py-1.5 text-left transition hover:bg-white/[0.04]"
+        aria-label={`${entry.actionLabel} ${entry.name}`}
+      >
+        <SourceIcon entry={entry} size="sm" />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[14.5px] font-semibold text-[var(--yc-text)]">{entry.name}</span>
+          <span className="block truncate text-[12px] yc-muted">{entry.detail || entry.host}</span>
+        </span>
+        {showAction ? (
+          <span className="flex h-8 shrink-0 items-center rounded-full bg-gradient-to-r from-blue-600 to-violet-600 px-3 text-[12.5px] font-semibold text-white">
+            {entry.actionLabel}
+          </span>
+        ) : entry.kind === 'external' ? (
+          <span className="flex h-8 shrink-0 items-center gap-1 rounded-full yc-surface px-3 text-[12.5px] font-semibold text-[var(--yc-text)]">
+            Abrir site
+          </span>
+        ) : (
+          <ChevronRight className="h-4 w-4 shrink-0 yc-muted" />
+        )}
+      </button>
+      {favoriteButton(entry)}
+      {entry.webSource && onRefreshWebSource && (
+        <button
+          type="button"
+          aria-label={`Reler ${entry.name}`}
+          title="Reler fonte"
+          disabled={refreshingId === entry.webSource.id}
+          onClick={() => void handleRefresh(entry.webSource!)}
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full yc-muted disabled:opacity-60"
+        >
+          <RefreshCw className={`h-4 w-4 ${refreshingId === entry.webSource.id ? 'animate-spin' : ''}`} />
+        </button>
+      )}
+      {entry.webSource && onRemoveWebSource && (
+        <button
+          type="button"
+          aria-label={`Remover ${entry.name}`}
+          title="Remover fonte"
+          onClick={() => onRemoveWebSource(entry.webSource!.id)}
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-rose-400"
+        >
+          <Trash2 className="h-4 w-4" />
+        </button>
+      )}
+      {entry.externalSource && (
+        <button
+          type="button"
+          aria-label={`Remover ${entry.name}`}
+          title="Remover fonte"
+          onClick={() => removeExternalSource(entry.externalSource!)}
+          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-rose-400"
+        >
+          <Trash2 className="h-4 w-4" />
+        </button>
+      )}
+    </div>
+  );
+
+  const sectionHeader = (
+    title: string,
+    expanded: boolean,
+    onToggle: () => void,
+    showToggle = true,
+  ) => (
+    <div className="flex items-center justify-between gap-3">
+      <h2 className="font-display text-[16px] font-semibold text-[var(--yc-text)]">{title}</h2>
+      {showToggle && (
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={expanded}
+          className="flex h-8 shrink-0 items-center gap-1 rounded-full px-2 text-[12.5px] font-semibold text-violet-400 active:scale-95 transition"
+        >
+          {expanded ? 'Ver menos' : 'Ver todas'}
+          <ChevronDown className={`h-4 w-4 transition-transform ${expanded ? 'rotate-180' : ''}`} />
+        </button>
+      )}
+    </div>
+  );
+
+  const filters: Array<{ id: SourceFilter; label: string }> = [
+    { id: 'all', label: 'Todas' },
+    { id: 'internal', label: 'Internas' },
+    { id: 'external', label: 'De fora' },
+    { id: 'mine', label: 'Minhas' },
+  ];
+  const activeFilterLabel = filters.find((filter) => filter.id === sourceFilter)?.label || 'Todas';
   const searching = query.trim().length >= 1 || sourceFilter !== 'all';
+  const visibleMine = mineExpanded ? mineEntries : mineEntries.slice(0, 5);
+  const visibleFree = freeExpanded ? freeEntries : freeEntries.slice(0, 4);
+  const visibleChannels = channelsExpanded ? channels : channels.slice(0, 4);
+
+  const addSquares = [
+    {
+      id: 'file',
+      label: 'Importar arquivo',
+      icon: FilePlus2,
+      onClick: () => pdfFileRef.current?.click(),
+    },
+    {
+      id: 'file-link',
+      label: 'Arquivo por link',
+      icon: Link2,
+      onClick: () => { setAddPanel(addPanel === 'file-link' ? null : 'file-link'); setAddUrl(''); setStatusMsg(null); },
+    },
+    {
+      id: 'internal',
+      label: 'Fonte interna',
+      icon: Layers,
+      onClick: () => { setAddPanel(addPanel === 'internal' ? null : 'internal'); setAddUrl(''); setStatusMsg(null); },
+    },
+    {
+      id: 'external',
+      label: 'Fonte de fora',
+      icon: ExternalLink,
+      onClick: () => { setAddPanel(addPanel === 'external' ? null : 'external'); setAddUrl(''); setStatusMsg(null); },
+    },
+  ] as const;
+
+  const submitAddPanel = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!addUrl.trim() || addBusy) return;
+    if (addPanel === 'file-link') void runFileImport({ url: addUrl.trim() });
+    if (addPanel === 'internal') void addInternalSource(addUrl);
+    if (addPanel === 'external') void addExternalSource(addUrl);
+  };
 
   const content = (
     <div className="space-y-5">
@@ -504,323 +721,262 @@ export const SourcesScreen: React.FC<SourcesScreenProps> = ({
           onChange={(event) => setQuery(event.target.value)}
           placeholder="Buscar fonte por nome ou site"
           aria-label="Buscar fonte por nome ou site"
-          className="h-12 w-full rounded-full yc-surface pl-11 pr-[132px] text-[15px] text-[var(--yc-text)] placeholder:text-[var(--yc-text-muted)] focus:border-violet-500 focus:outline-none"
+          className="h-11 w-full rounded-full yc-surface pl-11 pr-[118px] text-[14.5px] text-[var(--yc-text)] placeholder:text-[var(--yc-text-muted)] focus:border-violet-500 focus:outline-none"
         />
         <button
           type="button"
-          aria-label={`Filtro de fontes: ${SOURCE_FILTERS.find((filter) => filter.id === sourceFilter)?.label}. Toque para trocar`}
-          onClick={() => {
-            const index = SOURCE_FILTERS.findIndex((filter) => filter.id === sourceFilter);
-            setSourceFilter(SOURCE_FILTERS[(index + 1) % SOURCE_FILTERS.length].id);
-          }}
-          className="absolute right-1.5 top-1/2 flex h-9 -translate-y-1/2 items-center gap-1.5 rounded-full bg-violet-500/25 px-3 text-[12.5px] font-semibold text-[var(--yc-text)] active:scale-95 transition"
+          aria-label={`Filtro de fontes: ${activeFilterLabel}`}
+          aria-expanded={filterOpen}
+          onClick={() => setFilterOpen((open) => !open)}
+          className="absolute right-1.5 top-1/2 flex h-8 -translate-y-1/2 items-center gap-1.5 rounded-full bg-violet-500/25 px-3 text-[12.5px] font-semibold text-[var(--yc-text)] active:scale-95 transition"
         >
           <SlidersHorizontal className="h-4 w-4" />
-          {SOURCE_FILTERS.find((filter) => filter.id === sourceFilter)?.label}
+          {activeFilterLabel}
         </button>
+        {filterOpen && (
+          <div className="absolute right-0 top-[calc(100%+8px)] z-30 w-40 overflow-hidden rounded-[20px] yc-glass-panel p-1.5">
+            {filters.map((filter) => (
+              <button
+                key={filter.id}
+                type="button"
+                onClick={() => {
+                  setSourceFilter(filter.id);
+                  setFilterOpen(false);
+                }}
+                className={`flex h-10 w-full items-center justify-between rounded-[14px] px-3 text-left text-[13.5px] font-medium transition ${
+                  sourceFilter === filter.id
+                    ? 'bg-violet-500/25 text-[var(--yc-text)]'
+                    : 'text-[var(--yc-text)] hover:bg-white/[0.05]'
+                }`}
+              >
+                {filter.label}
+                {sourceFilter === filter.id && <Check className="h-4 w-4" />}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {searching ? (
-        <section className="space-y-3" aria-label="Fontes encontradas">
-          <h2 className="font-display text-[17px] font-semibold text-[var(--yc-text)]">Fontes</h2>
+        <section className="space-y-2.5" aria-label="Fontes encontradas">
+          <h2 className="font-display text-[16px] font-semibold text-[var(--yc-text)]">Fontes</h2>
           {directory.entries.length === 0 && !directory.newSite ? (
-            <div className="rounded-[26px] yc-glass-panel px-5 py-10 text-center">
-              <p className="text-[15px] font-semibold text-[var(--yc-text)]">Nenhuma fonte com esse nome</p>
-              <p className="mt-1 text-[13px] yc-muted">
-                Digite o site ou domínio para conectar uma fonte nova.
-              </p>
+            <div className="rounded-[24px] yc-glass-panel px-5 py-8 text-center">
+              <p className="text-[14.5px] font-semibold text-[var(--yc-text)]">Nenhuma fonte com esse nome</p>
+              <p className="mt-1 text-[12.5px] yc-muted">Digite o site ou domínio para adicionar.</p>
             </div>
           ) : (
-            <div className="overflow-hidden rounded-[26px] yc-glass-panel yc-divide-y">
-              {directory.entries.map((entry) => (
-                <div key={entry.key} className="flex items-center gap-3.5 px-4 py-4">
-                  <span className={iconClass}>
-                    {entry.icon === 'send' ? <Send className="h-5 w-5" />
-                      : entry.icon === 'file' ? <FileText className="h-5 w-5" />
-                        : entry.icon === 'globe' ? <Globe className="h-5 w-5" />
-                          : entry.icon === 'external' ? <ExternalLink className="h-5 w-5" />
-                            : <Play className="h-5 w-5 fill-current" />}
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[15px] font-semibold text-[var(--yc-text)]">{entry.name}</span>
-                    <span className="block text-[12.5px] leading-snug yc-muted">
-                      <span className={entry.state === 'Conectado' || entry.state === 'Catálogo no YuCine' ? 'font-semibold text-emerald-400' : 'font-semibold'}>{entry.state}</span>
-                      {entry.detail ? ` · ${entry.detail}` : ''}
-                    </span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={entry.open}
-                    className="flex h-10 shrink-0 items-center rounded-full bg-gradient-to-r from-blue-600 to-violet-600 px-4 text-[13.5px] font-semibold text-white active:scale-95 transition"
-                  >
-                    {entry.actionLabel}
-                  </button>
-                </div>
-              ))}
+            <div className="overflow-hidden rounded-[24px] yc-glass-panel yc-divide-y">
+              {directory.entries.map((entry) => sourceRow(entry, true))}
               {directory.newSite && (
-                <div className="flex items-center gap-3.5 px-4 py-4">
-                  <span className={iconClass}>
-                    <Globe className="h-5 w-5" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[15px] font-semibold text-[var(--yc-text)]">{directory.newSite.host}</span>
-                    <span className="block truncate text-[12.5px] yc-muted">
-                      Site novo · Abre no site oficial dele, login só lá se precisar
+                <div className="px-4 py-3.5">
+                  <div className="flex items-center gap-3">
+                    <SourceIcon entry={{ name: directory.newSite.host, iconHost: directory.newSite.host, kind: 'external' }} size="sm" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[14.5px] font-semibold text-[var(--yc-text)]">{directory.newSite.host}</span>
+                      <span className="block truncate text-[12px] yc-muted">{directory.newSite.url}</span>
                     </span>
-                  </span>
-                  <button
-                    type="button"
-                    disabled={!onAddWebSource || Boolean(connectingHost)}
-                    onClick={() => void connectNewSite(directory.newSite!)}
-                    className="flex h-10 shrink-0 items-center gap-1.5 rounded-full bg-gradient-to-r from-blue-600 to-violet-600 px-4 text-[13.5px] font-semibold text-white disabled:opacity-60 active:scale-95 transition"
-                  >
-                    {connectingHost === directory.newSite.host
-                      ? <Loader2 className="h-4 w-4 animate-spin" />
-                      : null}
-                    Conectar
-                  </button>
+                  </div>
+                  <div className="mt-3 grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={!onAddWebSource || addBusy}
+                      onClick={() => void addInternalSource(directory.newSite!.url)}
+                      className="flex h-10 items-center justify-center gap-1.5 rounded-full yc-surface px-3 text-[13px] font-semibold text-[var(--yc-text)] disabled:opacity-60 active:scale-95 transition"
+                    >
+                      {addBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Layers className="h-4 w-4" />}
+                      Fonte interna
+                    </button>
+                    <button
+                      type="button"
+                      disabled={addBusy}
+                      onClick={() => void addExternalSource(directory.newSite!.url)}
+                      className="flex h-10 items-center justify-center gap-1.5 rounded-full bg-gradient-to-r from-blue-600 to-violet-600 px-3 text-[13px] font-semibold text-white disabled:opacity-60 active:scale-95 transition"
+                    >
+                      <ExternalLink className="h-4 w-4" />
+                      Fonte de fora
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
           )}
+          {statusMsg && <p className="px-1 text-[13px] text-emerald-400" role="status">{statusMsg}</p>}
         </section>
       ) : (
         <>
-          <section className="space-y-3">
-            <div>
-              <h2 className="font-display text-[17px] font-semibold text-[var(--yc-text)]">Suas fontes</h2>
-              <p className="text-[12.5px] yc-muted" role="status">
-                {sourcesRefreshing
-                  ? 'Procurando atualizações…'
-                  : sourcesRefreshError
-                    ? 'Procurando atualizações sozinho'
-                    : sourcesUpdatedAt
-                      ? `Atualizadas às ${new Date(sourcesUpdatedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`
-                      : 'Atualizam sozinhas ao abrir o app'}
-              </p>
-            </div>
-            <div className="overflow-hidden rounded-[26px] yc-glass-panel yc-divide-y">
-              {OFFICIAL_SOURCES.map((official) => (
-                <button
-                  key={official.id}
-                  type="button"
-                  onClick={() => onOpenOfficialSource(official.id)}
-                  className={rowClass}
-                  aria-label={`Abrir fonte ${official.name}`}
-                >
-                  <span className={iconClass}>
-                    <Play className="h-5 w-5 fill-current" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[15px] font-semibold text-[var(--yc-text)]">{official.name}</span>
-                    <span className="block text-[12.5px] leading-snug yc-muted">
-                      <span className="font-semibold text-emerald-400">Catálogo no YuCine</span>
-                      {' · Filmes e séries completos'}
-                    </span>
-                  </span>
-                  <ChevronRight className="h-4 w-4 shrink-0 yc-muted" />
-                </button>
-              ))}
-
+          <section className="space-y-2.5" aria-label="Favoritas">
+            <div className="flex items-center justify-between gap-3">
+              <h2 className="font-display text-[16px] font-semibold text-[var(--yc-text)]">Favoritas</h2>
               <button
                 type="button"
-                onClick={() => { if (!isGuest) onOpenTelegram(); }}
-                className={rowClass}
+                onClick={toggleFavoritesMinimized}
+                aria-expanded={!favoritesMinimized}
+                aria-label={favoritesMinimized ? 'Mostrar favoritas' : 'Minimizar favoritas'}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full yc-surface text-[var(--yc-text)] active:scale-95 transition"
               >
-                <span className={iconClass}>
-                  <Send className="h-5 w-5" />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[15px] font-semibold text-[var(--yc-text)]">Telegram</span>
-                  <span className="block truncate text-[12.5px] yc-muted">
-                    {telegramStatus.connected
-                      ? [telegramStatus.phoneMasked, telegramStatus.username ? `@${telegramStatus.username}` : '']
-                          .filter(Boolean).join(' · ') || 'Conectado'
-                      : 'Não conectado'}
-                  </span>
-                </span>
-                {telegramStatus.connected
-                  ? <Check className="h-4 w-4 shrink-0 text-emerald-400" />
-                  : <ChevronRight className="h-4 w-4 shrink-0 yc-muted" />}
+                {favoritesMinimized ? <Plus className="h-4 w-4" /> : <Minus className="h-4 w-4" />}
               </button>
-
-              {siteSources.map(sourceRow)}
-
-              {(drivePdfCount > 0 || pdfSources.length > 0) && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setDrivePdfOpen((open) => !open)}
-                    aria-expanded={drivePdfOpen}
-                    className={rowClass}
-                  >
-                    <span className={iconClass}>
-                      <FileText className="h-5 w-5" />
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[15px] font-semibold text-[var(--yc-text)]">Drive e PDF</span>
-                      <span className="block truncate text-[12.5px] yc-muted">
-                        {drivePdfCount} {drivePdfCount === 1 ? 'filme encontrado' : 'filmes encontrados'}
-                      </span>
-                    </span>
-                    <ChevronDown className={`h-4 w-4 shrink-0 yc-muted transition-transform ${drivePdfOpen ? 'rotate-180' : ''}`} />
-                  </button>
-                  {drivePdfOpen && drivePdfSources.map(sourceRow)}
-                </>
-              )}
             </div>
-          </section>
-
-          <section className="space-y-3">
-            <h2 className="font-display text-[17px] font-semibold text-[var(--yc-text)]">Oficiais grátis</h2>
-            <div className="overflow-hidden rounded-[26px] yc-glass-panel yc-divide-y">
-              {OFFICIAL_FREE_SITE_SOURCES.map((official) => (
-                <button
-                  key={official.id}
-                  type="button"
-                  onClick={() => onOpenOfficialSite(official)}
-                  className={rowClass}
-                  aria-label={`Conectar ${official.title}: ${official.subtitle}`}
-                >
-                  <span className={iconClass}>
-                    {official.mode === 'iframe'
-                      ? <Play className="h-5 w-5" />
-                      : <ExternalLink className="h-5 w-5" />}
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[15px] font-semibold text-[var(--yc-text)]">{official.title}</span>
-                    <span className="block text-[12.5px] leading-snug yc-muted">{official.subtitle}</span>
-                  </span>
-                  {official.mode === 'iframe'
-                    ? <ChevronRight className="h-4 w-4 shrink-0 yc-muted" />
-                    : <ExternalLink className="h-4 w-4 shrink-0 yc-muted" />}
-                </button>
-              ))}
-            </div>
-          </section>
-
-          {onAddWebSource && (
-            <form onSubmit={handleAddSource} className="rounded-[26px] yc-glass-panel p-4 space-y-3">
-              <p className="font-display text-[16px] font-semibold text-[var(--yc-text)]">Adicionar fonte</p>
-              <input
-                type="url"
-                inputMode="url"
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                value={sourceUrl}
-                onChange={(event) => setSourceUrl(event.target.value)}
-                placeholder="https://site.com"
-                className="h-12 w-full rounded-2xl yc-surface px-4 text-[15px] text-[var(--yc-text)] placeholder:text-[var(--yc-text-muted)] focus:outline-none focus:border-violet-500"
-              />
-              {sourceMsg && <p className="text-[13.5px] text-emerald-400" role="status">{sourceMsg}</p>}
-              <button
-                type="submit"
-                disabled={sourceBusy || !sourceUrl.trim()}
-                className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-gradient-to-r from-blue-600 to-violet-600 text-[15px] font-semibold text-white disabled:opacity-60"
-              >
-                {sourceBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
-                <span>{sourceBusy ? 'Procurando vídeos' : 'Adicionar fonte'}</span>
-              </button>
-            </form>
-          )}
-
-          {onImportPdf && (
-            <div className="rounded-[26px] yc-glass-panel p-4 space-y-3">
-              <div className="flex items-center gap-3">
-                <span className={iconClass}>
-                  <FileText className="h-5 w-5" />
-                </span>
-                <div className="min-w-0">
-                  <p className="font-display text-[16px] font-semibold text-[var(--yc-text)]">Importar PDF / arquivo</p>
-                  <p className="text-[12.5px] yc-muted">Um arquivo vira uma fonte só, com todos os vídeos dele dentro</p>
+            {!favoritesMinimized && (
+              favoriteEntries.length > 0 ? (
+                <div className="grid grid-cols-4 gap-x-2 gap-y-4 rounded-[24px] yc-glass-panel px-3 py-4">
+                  {favoriteEntries.map((entry) => (
+                    <div key={entry.key} className="relative min-w-0">
+                      <button
+                        type="button"
+                        onClick={entry.open}
+                        className="flex w-full min-w-0 flex-col items-center gap-1.5 text-center active:scale-95 transition"
+                        aria-label={`${entry.actionLabel} ${entry.name}`}
+                      >
+                        <SourceIcon entry={entry} />
+                        <span className="block w-full truncate text-[11.5px] font-medium leading-tight text-[var(--yc-text)]">
+                          {entry.name}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Desfavoritar ${entry.name}`}
+                        onClick={() => toggleFavorite(entry.key)}
+                        className="absolute -right-0.5 -top-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-black/55 backdrop-blur-md active:scale-90 transition"
+                      >
+                        <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />
+                      </button>
+                    </div>
+                  ))}
                 </div>
-              </div>
-              <input
-                ref={pdfFileRef}
-                type="file"
-                accept="*/*"
-                className="hidden"
-                onChange={(event) => {
-                  const file = event.target.files?.[0];
-                  event.target.value = '';
-                  if (file) void runPdfImport({ file });
-                }}
-              />
-              <button
-                type="button"
-                disabled={pdfBusy}
-                onClick={() => pdfFileRef.current?.click()}
-                className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-gradient-to-r from-blue-600 to-violet-600 text-[15px] font-semibold text-white disabled:opacity-60"
-              >
-                {pdfBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
-                <span>{pdfBusy ? (pdfProgress || 'Lendo o PDF…') : 'Escolher arquivo do aparelho'}</span>
-              </button>
-              <form
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  if (pdfUrl.trim()) void runPdfImport({ url: pdfUrl.trim() });
-                }}
-                className="space-y-3"
-              >
-                <input
-                  type="text"
-                  inputMode="url"
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  value={pdfUrl}
-                  onChange={(event) => setPdfUrl(event.target.value)}
-                  placeholder="Ou cole o link do PDF, arquivo ou site"
-                  className="h-12 w-full rounded-2xl yc-surface px-4 text-[15px] text-[var(--yc-text)] placeholder:text-[var(--yc-text-muted)] focus:outline-none focus:border-violet-500"
-                />
-                <button
-                  type="submit"
-                  disabled={pdfBusy || !pdfUrl.trim()}
-                  className="flex h-12 w-full items-center justify-center gap-2 rounded-full yc-surface text-[15px] font-semibold text-[var(--yc-text)] disabled:opacity-60"
-                >
-                  {pdfBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
-                  <span>{pdfBusy ? (pdfProgress || 'Lendo o PDF…') : 'Importar pelo link'}</span>
-                </button>
-              </form>
-              {pdfMsg && <p className="text-[13.5px] text-emerald-400" role="status">{pdfMsg}</p>}
+              ) : (
+                <div className="rounded-[24px] yc-glass-panel px-4 py-5 text-center text-[13px] yc-muted">
+                  Toque na estrela de uma fonte para ela ficar aqui.
+                </div>
+              )
+            )}
+          </section>
+
+          <section className="space-y-2.5" aria-label="Adicionar fonte">
+            <h2 className="font-display text-[16px] font-semibold text-[var(--yc-text)]">Adicionar fonte</h2>
+            <input
+              ref={pdfFileRef}
+              type="file"
+              accept="*/*"
+              className="hidden"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = '';
+                if (file) void runFileImport({ file });
+              }}
+            />
+            <div className="grid grid-cols-4 gap-2">
+              {addSquares.map(({ id, label, icon: Icon, onClick }) => {
+                const active = addPanel === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={onClick}
+                    aria-expanded={id === 'file' ? undefined : active}
+                    className={`flex min-h-[76px] flex-col items-center justify-center gap-1.5 rounded-[20px] px-1.5 py-2.5 text-center transition active:scale-95 ${
+                      active ? 'bg-violet-500/30 text-[var(--yc-text)]' : 'yc-glass-panel text-[var(--yc-text)]'
+                    }`}
+                  >
+                    <Icon className="h-5 w-5" />
+                    <span className="text-[11px] font-semibold leading-tight">{label}</span>
+                  </button>
+                );
+              })}
             </div>
-          )}
+            {addPanel && (
+              <form onSubmit={submitAddPanel} className="rounded-[24px] yc-glass-panel p-3">
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    inputMode="url"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    autoFocus
+                    value={addUrl}
+                    onChange={(event) => setAddUrl(event.target.value)}
+                    placeholder={addPanel === 'file-link' ? 'Cole o link do arquivo' : 'Cole o endereço do site'}
+                    aria-label={addPanel === 'file-link' ? 'Link do arquivo' : 'Endereço do site'}
+                    className="h-11 min-w-0 flex-1 rounded-full yc-surface px-4 text-[14px] text-[var(--yc-text)] placeholder:text-[var(--yc-text-muted)] focus:border-violet-500 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={addBusy || !addUrl.trim()}
+                    className="flex h-11 shrink-0 items-center gap-1.5 rounded-full bg-gradient-to-r from-blue-600 to-violet-600 px-4 text-[13.5px] font-semibold text-white disabled:opacity-60 active:scale-95 transition"
+                  >
+                    {addBusy && <Loader2 className="h-4 w-4 animate-spin" />}
+                    {addPanel === 'external' ? 'Abrir site' : addPanel === 'internal' ? 'Adicionar' : 'Importar'}
+                  </button>
+                </div>
+              </form>
+            )}
+            {statusMsg && <p className="px-1 text-[13px] text-emerald-400" role="status">{statusMsg}</p>}
+          </section>
+
+          <section className="space-y-2.5" aria-label="Suas fontes">
+            {sectionHeader('Suas fontes', mineExpanded, () => setMineExpanded((open) => !open), mineEntries.length > 5)}
+            <div className="overflow-hidden rounded-[24px] yc-glass-panel yc-divide-y">
+              {visibleMine.map((entry) => sourceRow(entry))}
+            </div>
+          </section>
 
           {channels.length > 0 && onOpenChannel && (
-            <section className="space-y-3">
-              <h2 className="font-display text-[17px] font-semibold text-[var(--yc-text)]">Seus canais</h2>
-              <div className="overflow-hidden rounded-[26px] yc-glass-panel yc-divide-y">
-                {channels.map((channel) => (
-                  <button
-                    key={channel.id}
-                    type="button"
-                    onClick={() => onOpenChannel(channel)}
-                    className="flex w-full items-center gap-3.5 px-4 py-3.5 text-left hover:bg-white/[0.04] transition"
-                  >
-                    <span className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-full yc-icon-ring text-sm font-semibold text-[var(--yc-text)]">
-                      {channel.photoUrl ? (
-                        <img src={channel.photoUrl} alt={channel.title} referrerPolicy="no-referrer" className="h-full w-full object-cover" />
-                      ) : (
-                        channel.title.slice(0, 1).toUpperCase()
-                      )}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[15px] font-semibold text-[var(--yc-text)]">{channel.title}</span>
-                      <span className="block truncate text-[12.5px] yc-muted">
-                        {channel.videoCount
-                          ? `${channel.videoCount} vídeos`
-                          : channel.username
-                            ? `@${channel.username}`
-                            : 'Canal'}
+            <section className="space-y-2.5" aria-label="Seus canais">
+              {sectionHeader('Seus canais', channelsExpanded, () => setChannelsExpanded((open) => !open), channels.length > 4)}
+              {!channelsExpanded ? (
+                <div className="grid grid-cols-4 gap-x-2 gap-y-4 rounded-[24px] yc-glass-panel px-3 py-4">
+                  {visibleChannels.map((channel) => (
+                    <button
+                      key={channel.id}
+                      type="button"
+                      onClick={() => onOpenChannel(channel)}
+                      className="flex min-w-0 flex-col items-center gap-1.5 text-center active:scale-95 transition"
+                    >
+                      <span className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-full yc-icon-ring text-sm font-semibold text-[var(--yc-text)]">
+                        {channel.photoUrl ? (
+                          <img src={channel.photoUrl} alt="" loading="lazy" referrerPolicy="no-referrer" className="h-full w-full object-cover" />
+                        ) : channel.title.slice(0, 1).toUpperCase()}
                       </span>
-                    </span>
-                    <ChevronRight className="h-4 w-4 shrink-0 yc-muted" />
-                  </button>
-                ))}
-              </div>
+                      <span className="block w-full truncate text-[11.5px] font-medium leading-tight text-[var(--yc-text)]">{channel.title}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="overflow-hidden rounded-[24px] yc-glass-panel yc-divide-y">
+                  {visibleChannels.map((channel) => (
+                    <button
+                      key={channel.id}
+                      type="button"
+                      onClick={() => onOpenChannel(channel)}
+                      className="flex w-full items-center gap-3 px-4 py-2.5 text-left transition hover:bg-white/[0.04] yc-virtual-card"
+                    >
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full yc-icon-ring text-sm font-semibold text-[var(--yc-text)]">
+                        {channel.photoUrl ? (
+                          <img src={channel.photoUrl} alt="" loading="lazy" referrerPolicy="no-referrer" className="h-full w-full object-cover" />
+                        ) : channel.title.slice(0, 1).toUpperCase()}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[14px] font-semibold text-[var(--yc-text)]">{channel.title}</span>
+                        <span className="block truncate text-[12px] yc-muted">
+                          {channel.videoCount ? `${channel.videoCount} vídeos` : channel.username ? `@${channel.username}` : 'Canal'}
+                        </span>
+                      </span>
+                      <ChevronRight className="h-4 w-4 shrink-0 yc-muted" />
+                    </button>
+                  ))}
+                </div>
+              )}
             </section>
           )}
+
+          <section className="space-y-2.5" aria-label="Fontes grátis">
+            {sectionHeader('Fontes grátis', freeExpanded, () => setFreeExpanded((open) => !open), freeEntries.length > 4)}
+            <div className="overflow-hidden rounded-[24px] yc-glass-panel yc-divide-y">
+              {visibleFree.map((entry) => sourceRow(entry))}
+            </div>
+          </section>
         </>
       )}
     </div>
@@ -829,13 +985,23 @@ export const SourcesScreen: React.FC<SourcesScreenProps> = ({
   if (embedded) return content;
 
   return (
-    <div className="min-h-screen pb-36">
-      <header className="px-4 sm:px-7 pt-safe">
-        <h1 className="pt-5 font-display text-[40px] font-bold leading-none tracking-tight text-[var(--yc-text)]">
-          Fontes
-        </h1>
+    <div className="min-h-screen pb-32">
+      <header className="mx-auto flex max-w-2xl items-center justify-between gap-3 px-4 pt-safe sm:px-7">
+        <div className="pt-3">
+          <YuCineLogo size="sm" />
+          <h1 className="sr-only">Fontes</h1>
+        </div>
+        {(sourcesRefreshing || sourcesRefreshError || sourcesUpdatedAt > 0) && (
+          <p className="pt-3 text-[11.5px] yc-muted" role="status">
+            {sourcesRefreshing
+              ? 'Atualizando…'
+              : sourcesRefreshError
+                ? 'Atualizando sozinho'
+                : `Atualizadas às ${new Date(sourcesUpdatedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`}
+          </p>
+        )}
       </header>
-      <main className="mx-auto max-w-2xl px-4 sm:px-7 pt-5">
+      <main className="mx-auto max-w-2xl px-4 pt-4 sm:px-7">
         {content}
       </main>
     </div>

@@ -58,7 +58,7 @@ export const YuCineLogo: React.FC<YuCineLogoProps> = ({
   wordmarkTone = 'auto',
   className = '',
 }) => {
-  const iconPx = size === 'xl' ? 76 : size === 'lg' ? 40 : size === 'md' ? 30 : 24;
+  const iconPx = size === 'xl' ? 76 : size === 'lg' ? 40 : size === 'md' ? 30 : 22;
   const textCls =
     size === 'xl'
       ? 'text-[38px] tracking-tight font-bold'
@@ -66,7 +66,7 @@ export const YuCineLogo: React.FC<YuCineLogoProps> = ({
         ? 'text-[26px] tracking-tight font-bold'
         : size === 'md'
           ? 'text-[21px] tracking-tight font-bold'
-          : 'text-[17px] tracking-tight font-bold';
+          : 'text-[16px] tracking-tight font-bold';
 
   const yuColor = wordmarkTone === 'light' ? 'text-white' : 'text-[var(--yc-text)]';
 
