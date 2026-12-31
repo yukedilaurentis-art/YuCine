@@ -1858,3 +1858,20 @@ export async function handleWebSourceScan(req: Request, res: Response, uid: stri
     res.status(502).json({ ok: false, error: 'Não consegui acessar esse site agora. Tente de novo em instantes.' });
   }
 }
+
+export async function handleWebSourceIndex(req: Request, res: Response): Promise<void> {
+  const body = (req.body || {}) as { sources?: unknown; waitMs?: unknown };
+  const sources: Array<{ url: string; driveIndex: DriveIndexEntry[] }> = [];
+  if (Array.isArray(body.sources)) for (const value of body.sources) {
+    if (typeof value === 'string') sources.push({ url: value, driveIndex: [] });
+    else if (value && typeof value === 'object') { const v=value as Record<string,unknown>; if (typeof v.url==='string') sources.push({url:v.url, driveIndex:Array.isArray(v.driveIndex)?v.driveIndex as DriveIndexEntry[]:[]}); }
+  }
+  const waitMs = Math.min(15000, Math.max(0, Number(body.waitMs || 8000)));
+  await Promise.all(sources.map(async (source) => {
+    try { parsePublicUrl(source.url); } catch { return; }
+    if (source.driveIndex.length) mergeDriveIndexEntries(source.url, source.driveIndex);
+    void startDriveIndex(source.url);
+    await driveIndexWait(source.url, waitMs);
+  }));
+  res.json({ ok: true, driveIndexes: sources.map((source)=>({url:source.url,...driveIndexSnapshot(source.url),driveLinkCount:driveIndexSnapshot(source.url).entries.length,indexing:Boolean(driveIndexState(source.url).promise)})) });
+}
