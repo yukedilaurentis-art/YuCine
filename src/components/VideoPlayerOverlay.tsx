@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import type { UserWatchList, VideoItem, VideoSourceOption } from '../../shared/types';
 import { formatDuration } from '../lib/format';
-import { episodeLabel, isKnownTooShortDuration, withoutTooShortVideos } from '../lib/dedupe';
+import { episodeLabel, withoutTooShortVideos } from '../lib/dedupe';
 import { VideoPoster } from './VideoPoster';
 import { EpisodeEditButton } from './EpisodeEdit';
 import { prefetchVideoStart, refreshMediaToken, withFreshMediaToken } from '../lib/api';
@@ -249,7 +249,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     : currentQueueIdx >= 0
       ? [...visibleQueue.slice(currentQueueIdx + 1), ...visibleQueue.slice(0, currentQueueIdx)].slice(0, 20)
       : visibleQueue.filter((v) => v.videoKey !== video.videoKey).slice(0, 20);
-  const alternatives = (video.alternatives || []).filter((alt) => !isKnownTooShortDuration(alt.duration));
+  const alternatives = video.alternatives || [];
   const otherSources = alternatives.filter((alt) => alt.videoKey !== video.videoKey);
   const inAnyList = lists.some((l) => l.items.some((it) => it.videoKey === video.videoKey));
 
