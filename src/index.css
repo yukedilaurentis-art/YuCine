@@ -95,6 +95,20 @@
       radial-gradient(90% 55% at 85% -5%, rgb(var(--yc-accent-rgb) / 0.14), transparent 62%),
       radial-gradient(80% 50% at 8% 108%, rgb(var(--yc-accent-rgb) / 0.10), transparent 60%);
   }
+  /* Nada do app copiavel, exceto campos de digitar */
+  html, body, #root {
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+  input, textarea, select, [contenteditable="true"] {
+    -webkit-user-select: text;
+    user-select: text;
+    -webkit-touch-callout: default;
+  }
+  img, video {
+    -webkit-user-drag: none;
+  }
   #root {
     position: relative;
     z-index: 1;

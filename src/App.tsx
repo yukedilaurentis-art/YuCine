@@ -33,6 +33,7 @@ import {
   fetchTelegramChannels,
   fetchTelegramStatus,
   getCachedMediaToken,
+  prefetchVideoStart,
   refreshMediaToken,
   requestTelegramCode,
   requestTelegramDisconnect,
@@ -447,12 +448,26 @@ function YuCineApp() {
   const featuredVideo = homeCombined.find((v) => v.source === 'telegram' && v.posterUrl) || homeCombined.find((v) => v.posterUrl) || homeCombined[0] || null;
   const catalogItems = useMemo(() => homeCombined, [homeCombined]);
 
+  // Pre-carrega o comeco dos primeiros cards visiveis (destaque,
+  // continuar assistindo e primeiras sugestoes) sem travar a tela.
+  useEffect(() => {
+    if (!homeCombined.length) return;
+    const timer = window.setTimeout(() => {
+      if (featuredVideo) prefetchVideoStart(featuredVideo.streamUrl);
+      continueItems.slice(0, 2).forEach((e) => prefetchVideoStart(e.video.streamUrl));
+      homeCombined.slice(0, 3).forEach((v) => prefetchVideoStart(v.streamUrl));
+    }, 1200);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [homeCombined.length > 0]);
+
   // Group multi-episode short dramas/series ("Novelinhas") from user's own followed Telegram channels
   const novelinhaGroups = useMemo<NovelinhaGroup[]>(() => {
     const bySeries = new Map<string, VideoItem[]>();
     for (const item of homeTgVideos) {
       if (hiddenIds.has(item.channelId)) continue;
       if (!item.seriesKey || !item.episodeNumber) continue;
+      if (!(item.duration > 0 && item.duration <= 15 * 60)) continue; // novelinha so ate 15 minutos
       const list = bySeries.get(item.seriesKey) || [];
       list.push(item);
       bySeries.set(item.seriesKey, list);
