@@ -240,7 +240,13 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [srcKey, attempt, exhausted, tgWanted]);
 
-  const aspectClass = aspect === 'hero' ? 'aspect-[16/10]' : 'aspect-[3/4]';
+  const aspectClass = aspect === 'hero'
+    ? 'aspect-[16/10]'
+    : aspect === 'video'
+      ? 'aspect-video'
+      : aspect === 'square'
+        ? 'aspect-square'
+        : 'aspect-[3/4]';
   const fallbackTitle = (title || channelName || 'YuCine').trim();
   const initial = fallbackTitle.replace(/^[^A-Za-zÀ-ÿ0-9]+/, '').charAt(0).toUpperCase() || 'Y';
   const showWeb = Boolean(webSrc);

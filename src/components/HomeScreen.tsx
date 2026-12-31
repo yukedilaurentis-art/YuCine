@@ -1,5 +1,5 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Search } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, ChevronLeft, ChevronRight, Info, Plus, Search } from 'lucide-react';
 import type { ChannelItem, UserRatingRecord, VideoItem, WatchProgress } from '../../shared/types';
 import { canonicalSeriesKey, normalizeMediaKey } from '../lib/dedupe';
 import { formatDuration, formatRemaining } from '../lib/format';
@@ -57,6 +57,34 @@ function isSeriesItem(item: VideoItem): boolean {
   );
 }
 
+type HomeFilter = 'all' | 'movies' | 'series' | 'anime' | 'action' | 'comedy';
+
+const HOME_FILTERS: Array<{ id: HomeFilter; label: string }> = [
+  { id: 'all', label: 'Todos' },
+  { id: 'movies', label: 'Filmes' },
+  { id: 'series', label: 'Séries' },
+  { id: 'anime', label: 'Anime' },
+  { id: 'action', label: 'Ação' },
+  { id: 'comedy', label: 'Comédia' },
+];
+
+function normalizedGenre(item: VideoItem): string {
+  return (item.genre || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
+function matchesHomeFilter(item: VideoItem, filter: HomeFilter): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'movies') return !isSeriesItem(item);
+  if (filter === 'series') return isSeriesItem(item);
+  const genre = normalizedGenre(item);
+  if (filter === 'anime') return genre.includes('anime') || genre.includes('animacao') || genre.includes('animation');
+  if (filter === 'action') return genre.includes('acao') || genre.includes('action');
+  return genre.includes('comedia') || genre.includes('comedy');
+}
+
 // Identidade usada para uma recomendacao nao aparecer em duas fileiras.
 // Serie conta pela serie inteira (nao pelo episodio) e filme pelo titulo/ano;
 // as chaves dos episodios e das fontes alternativas tambem entram, para o
@@ -93,7 +121,7 @@ const HorizontalRow: React.FC<{
   return (
     <section className="space-y-3">
       <div className="flex items-center justify-between px-4 sm:px-7">
-        <h2 className="font-display text-[19px] font-semibold tracking-tight text-[var(--yc-text)]">
+        <h2 className="font-display text-[20px] font-semibold tracking-tight text-[var(--yc-text)]">
           {title}
         </h2>
         <div className="flex items-center gap-2">
@@ -129,7 +157,7 @@ const HorizontalRow: React.FC<{
 
       <div
         ref={scrollRef}
-        className="no-scrollbar flex items-start gap-3.5 overflow-x-auto px-4 sm:px-7 scroll-px-4 pb-1 snap-x snap-mandatory"
+        className="no-scrollbar flex items-start gap-3 overflow-x-auto px-4 sm:px-7 scroll-px-4 sm:scroll-px-7 pb-1 snap-x snap-mandatory"
       >
         {children}
       </div>
@@ -143,42 +171,52 @@ const VideoCard: React.FC<{
   priority?: boolean;
   onPlay: HomeScreenProps['onPlay'];
   onEditEpisode?: HomeScreenProps['onEditEpisode'];
-}> = ({ item, queue, priority = false, onPlay, onEditEpisode }) => (
-  <div className="relative w-[150px] sm:w-[164px] shrink-0 snap-start">
-  <button
-    type="button"
-    onClick={() => onPlay(item, queue)}
-    className="w-full yc-card group"
-  >
-    <div className="relative overflow-hidden rounded-2xl border border-[var(--yc-border)]">
-      <VideoPoster
-        src={item.posterUrl}
-        title={item.title}
-        year={item.year}
-        customPoster={item.posterIsCustom} preferWebPoster={Boolean(!item.posterIsCustom && (item.posterSearchTitle || (item.episodeNumber && item.seriesTitle && item.seriesTitle !== item.channelName)))}
-        webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title}
-        aspect="poster"
-        priority={priority}
-        className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
-      />
-      {(item.catalogOnly || item.episodes?.length || item.duration > 0) && (
-        <span className="absolute bottom-2 right-2 rounded-lg bg-black/70 backdrop-blur-md px-1.5 py-0.5 text-[10.5px] text-white font-mono-num">
-          {item.catalogOnly ? 'Trailer' : item.episodes?.length ? `${item.episodes.length} eps` : formatDuration(item.duration)}
-        </span>
-      )}
+}> = ({ item, queue, priority = false, onPlay, onEditEpisode }) => {
+  const label = item.audioType || item.genre;
+  return (
+    <div className="relative w-[132px] sm:w-[156px] shrink-0 snap-start">
+      <button
+        type="button"
+        onClick={() => onPlay(item, queue)}
+        className="w-full yc-card group"
+      >
+        <div className="relative aspect-[3/4] overflow-hidden rounded-[18px] border border-[var(--yc-border)] bg-black/20">
+          <VideoPoster
+            src={item.posterUrl}
+            title={item.title}
+            year={item.year}
+            customPoster={item.posterIsCustom}
+            preferWebPoster={Boolean(!item.posterIsCustom && (item.posterSearchTitle || (item.episodeNumber && item.seriesTitle && item.seriesTitle !== item.channelName)))}
+            webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title}
+            aspect="poster"
+            priority={priority}
+            className="h-full w-full transition-transform duration-300 group-hover:scale-[1.03]"
+          />
+          {(item.catalogOnly || item.episodes?.length || item.duration > 0) && (
+            <span className="absolute bottom-2 right-2 rounded-lg bg-black/70 backdrop-blur-md px-1.5 py-0.5 text-[10.5px] text-white font-mono-num">
+              {item.catalogOnly ? 'Trailer' : item.episodes?.length ? `${item.episodes.length} eps` : formatDuration(item.duration)}
+            </span>
+          )}
+        </div>
+        <p className="yc-card-title text-[13.5px] font-semibold text-[var(--yc-text)]">{item.title}</p>
+        <div className="mt-1 flex h-6 items-center gap-2 text-[11.5px] yc-muted">
+          <span className="shrink-0 font-mono-num">{item.year || '\u00a0'}</span>
+          {label && (
+            <span className="inline-flex h-5 max-w-full items-center truncate rounded-full border border-[var(--yc-border)] bg-white/[0.04] px-2 text-[10.5px] font-medium text-[var(--yc-text-muted)]">
+              {label}
+            </span>
+          )}
+        </div>
+      </button>
+      <EpisodeEditButton item={item} onEditEpisode={onEditEpisode} />
     </div>
-    <p className="yc-card-title text-[13.5px] font-semibold text-[var(--yc-text)]">{item.title}</p>
-    <p className="yc-card-sub text-[11.5px] yc-muted">
-      {[item.year, item.catalogOnly ? item.genre : item.audioType].filter(Boolean).join(' · ') || '\u00a0'}
-    </p>
-  </button>
-  <EpisodeEditButton item={item} onEditEpisode={onEditEpisode} />
-  </div>
-);
+  );
+};
 
 export const HomeScreen: React.FC<HomeScreenProps> = ({
   userName,
   userPhoto,
+  featured,
   continueItems,
   novelinhaGroups,
   favorites,
@@ -191,54 +229,71 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   catalogSeries = [],
   loading,
   onPlay,
+  onToggleFavorite,
   onOpenSearch,
   onOpenChannel,
   onOpenProfile,
   onOpenLibrary,
   onEditEpisode,
 }) => {
-  const [activeFilter, setActiveFilter] = useState<string>('all');
+  const [activeFilter, setActiveFilter] = useState<HomeFilter>('all');
+  const [heroIndex, setHeroIndex] = useState(0);
   const firstName = userName.split(' ')[0] || 'você';
 
-  const filterChips = useMemo(() => {
-    const chips: Array<{ id: string; label: string }> = [{ id: 'all', label: 'Todos' }];
-    if (channels.length > 0) {
-      chips.push({ id: 'telegram', label: 'Canais' });
-    }
-    if (catalogItems.length > 0) {
-      chips.push({ id: 'public', label: 'Filmes' });
-    }
-    if (favorites.length > 0) {
-      chips.push({ id: 'favorites', label: 'Favoritos' });
-    }
-    return chips;
-  }, [channels.length, catalogItems.length, favorites.length]);
+  useEffect(() => {
+    setHeroIndex(0);
+  }, [activeFilter]);
 
   const filterList = useMemo(() => {
-    return (items: VideoItem[]) => {
-      if (activeFilter === 'telegram') return items.filter((i) => i.source === 'telegram' || i.source === 'drive');
-      if (activeFilter === 'public') return items.filter((i) => i.source !== 'telegram' && i.source !== 'drive');
-      if (activeFilter === 'favorites') {
-        const favKeys = new Set(favorites.flatMap((f) => [f.videoKey, ...(f.episodes || []).map((e) => e.videoKey)]));
-        const favSeries = new Set(favorites.map((f) => f.seriesKey).filter(Boolean));
-        return items.filter((i) => favKeys.has(i.videoKey)
-          || (i.seriesKey && favSeries.has(i.seriesKey))
-          || i.episodes?.some((episode) => favKeys.has(episode.videoKey)));
-      }
-      return items;
-    };
-  }, [activeFilter, favorites]);
+    return (items: VideoItem[]) => items.filter((item) => matchesHomeFilter(item, activeFilter));
+  }, [activeFilter]);
 
   const filteredRecent = useMemo(() => filterList(recentItems), [filterList, recentItems]);
   const filteredForYou = useMemo(() => filterList(forYouItems), [filterList, forYouItems]);
   const filteredCatalog = useMemo(() => filterList(catalogItems), [filterList, catalogItems]);
+
+  const filteredContinue = useMemo(
+    () => continueItems.filter((entry) => matchesHomeFilter(entry.video, activeFilter)),
+    [activeFilter, continueItems]
+  );
+
+  // Destaque de lançamentos: catálogo primeiro; se ele ainda não chegou,
+  // usa o melhor item já carregado para a Home nunca abrir com um buraco.
+  const heroItems = useMemo(() => {
+    const pool = [
+      ...filterList(catalogReleases),
+      ...filterList(catalogMovies),
+      ...filterList(catalogSeries),
+      ...(featured ? filterList([featured]) : []),
+      ...filteredRecent,
+      ...filteredForYou,
+      ...filteredCatalog,
+    ];
+    const seen = new Set<string>();
+    const items: VideoItem[] = [];
+    for (const item of pool) {
+      const keys = itemKeys(item);
+      if (keys.some((key) => seen.has(key))) continue;
+      keys.forEach((key) => seen.add(key));
+      items.push(item);
+      if (items.length >= 5) break;
+    }
+    return items;
+  }, [catalogMovies, catalogReleases, catalogSeries, featured, filterList, filteredCatalog, filteredForYou, filteredRecent]);
+  const heroItem = heroItems[Math.min(heroIndex, Math.max(0, heroItems.length - 1))] || null;
+  const heroIsFavorite = heroItem
+    ? favorites.some((favorite) =>
+        favorite.videoKey === heroItem.videoKey ||
+        normalizeMediaKey(favorite.title, favorite.year) === normalizeMediaKey(heroItem.title, heroItem.year))
+    : false;
 
   // Ordem da Home: Continuar assistindo, Para voce, Novidades, Series, Filmes.
   // Cada titulo entra em uma fileira so: o que ja apareceu (inclusive em
   // Continuar assistindo) nao volta nas recomendacoes seguintes.
   const homeRows = useMemo(() => {
     const used = new Set<string>();
-    for (const entry of continueItems) {
+    for (const item of heroItems) itemKeys(item).forEach((key) => used.add(key));
+    for (const entry of filteredContinue) {
       itemKeys(entry.video).forEach((key) => used.add(key));
       if (entry.videoKey) used.add(`video:${entry.videoKey}`);
       used.add(`media:${normalizeMediaKey(entry.title, entry.year)}`);
@@ -258,14 +313,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
     // Novelinhas sao series: entram na fileira Series (e podem aparecer em
     // Para voce), sem fileira separada repetindo os mesmos titulos.
-    const favoriteKeys = new Set(favorites.flatMap((favorite) => [favorite.videoKey, ...(favorite.episodes || []).map((e) => e.videoKey)]));
-    const favoriteSeries = new Set(favorites.map((favorite) => favorite.seriesKey).filter(Boolean));
-    const novelinhaCards: VideoItem[] = activeFilter === 'public'
-      ? []
-      : novelinhaGroups
-          .filter((group) => group.episodes.length > 0)
-          .filter((group) => activeFilter !== 'favorites' || favoriteSeries.has(group.seriesKey) || group.episodes.some((episode) => favoriteKeys.has(episode.videoKey)))
-          .map((group) => ({
+    const novelinhaCards: VideoItem[] = novelinhaGroups
+      .filter((group) => group.episodes.length > 0)
+      .map((group) => ({
             ...group.episodes[0],
             title: group.title,
             seriesTitle: group.title,
@@ -284,18 +334,17 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     // Novidades reserva os mais recentes primeiro; Para voce e exibida antes,
     // mas pega recomendacoes diferentes, sem repetir as novidades.
     const novidades = take([...filteredRecent, ...filteredCatalog]);
-    const paraVoce = take([...filteredForYou, ...filteredCatalog, ...novelinhaCards]);
+    const paraVoce = take([...filteredForYou, ...filteredCatalog, ...filterList(novelinhaCards)]);
     // Lançamentos do catálogo público (filme e série do mundo, com capa).
     // Título que a pessoa já tem na fonte não repete: vale o da fonte.
     const sourceTitles = new Set(filteredCatalog.map((item) =>
       `media:${normalizeMediaKey(item.title, item.year)}`));
-    const catalogOnly = (items: VideoItem[]) => activeFilter === 'telegram' || activeFilter === 'favorites'
-      ? []
-      : items.filter((item) => !sourceTitles.has(`media:${normalizeMediaKey(item.title, item.year)}`));
+    const catalogOnly = (items: VideoItem[]) =>
+      filterList(items).filter((item) => !sourceTitles.has(`media:${normalizeMediaKey(item.title, item.year)}`));
     const lancamentos = take(catalogOnly(catalogReleases));
     const series = take([
       ...filteredCatalog.filter(isSeriesItem),
-      ...novelinhaCards,
+      ...filterList(novelinhaCards),
       ...catalogOnly(catalogSeries),
     ]);
     const filmes = take([
@@ -304,7 +353,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     ]);
 
     return { paraVoce, novidades, lancamentos, series, filmes };
-  }, [activeFilter, catalogMovies, catalogReleases, catalogSeries, continueItems, favorites, filteredCatalog, filteredForYou, filteredRecent, novelinhaGroups]);
+  }, [catalogMovies, catalogReleases, catalogSeries, filterList, filteredCatalog, filteredContinue, filteredForYou, filteredRecent, heroItems, novelinhaGroups]);
 
   const renderRow = (title: string, items: VideoItem[], priorityCount = 0) => (
     items.length > 0 && (
@@ -340,7 +389,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             type="button"
             onClick={onOpenProfile}
             aria-label="Perfil"
-            className="flex h-10 w-10 items-center justify-center overflow-hidden rounded-full yc-surface text-[14px] font-semibold text-[var(--yc-text)] shrink-0"
+            className="flex h-11 w-11 items-center justify-center overflow-hidden rounded-full yc-surface text-[14px] font-semibold text-[var(--yc-text)] shrink-0 ring-2 ring-violet-500/70 ring-offset-2 ring-offset-black"
           >
             {userPhoto ? (
               <img
@@ -357,17 +406,18 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       </header>
 
       <div className="mx-auto max-w-6xl space-y-5 pt-1">
-        <div className="no-scrollbar flex items-center gap-2 overflow-x-auto px-4 sm:px-7 py-0.5">
-          {filterChips.map((chip) => {
+        <div className="no-scrollbar flex items-center gap-2.5 overflow-x-auto px-4 sm:px-7 py-0.5">
+          {HOME_FILTERS.map((chip) => {
             const active = activeFilter === chip.id;
             return (
               <button
                 key={chip.id}
                 type="button"
                 onClick={() => setActiveFilter(chip.id)}
-                className={`h-9 shrink-0 rounded-full px-4 text-[13px] font-medium transition whitespace-nowrap ${
+                aria-pressed={active}
+                className={`h-10 shrink-0 rounded-full px-5 text-[13.5px] font-semibold transition whitespace-nowrap active:scale-95 ${
                   active
-                    ? 'bg-violet-500/25 border border-violet-400/55 text-white shadow-[0_0_20px_rgba(124,58,237,0.22)] backdrop-blur-xl'
+                    ? 'bg-violet-500/30 border border-violet-400/70 text-white shadow-[0_0_24px_rgba(124,58,237,0.35)] backdrop-blur-xl'
                     : 'yc-surface text-[var(--yc-text)] hover:border-white/20'
                 }`}
               >
@@ -375,42 +425,96 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               </button>
             );
           })}
-
-          {channels.slice(0, 10).map((ch) => (
-            <button
-              key={ch.id}
-              type="button"
-              onClick={() => onOpenChannel(ch)}
-              className="inline-flex h-9 max-w-[160px] shrink-0 items-center gap-2 rounded-full yc-surface pl-1.5 pr-3.5 text-[12.5px] font-medium text-[var(--yc-text)] hover:border-white/20 transition whitespace-nowrap"
-            >
-              <span className="flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-full bg-white/10">
-                {ch.photoUrl ? (
-                  <img
-                    src={ch.photoUrl}
-                    alt={ch.title}
-                    loading="lazy"
-                    referrerPolicy="no-referrer"
-                    className="h-full w-full object-cover"
-                  />
-                ) : (
-                  <span className="text-[10px] font-semibold text-violet-300">
-                    {ch.title.slice(0, 1).toUpperCase()}
-                  </span>
-                )}
-              </span>
-              <span className="truncate">{ch.title}</span>
-            </button>
-          ))}
         </div>
 
+        {/* Destaque de lançamentos */}
+        {heroItem ? (
+          <section className="px-4 sm:px-7" aria-label="Destaque de lançamentos">
+            <div className="relative aspect-[16/10] overflow-hidden rounded-[28px] border border-[var(--yc-border)] bg-black shadow-[0_24px_70px_rgba(0,0,0,0.45)] sm:aspect-[21/9]">
+              <VideoPoster
+                src={heroItem.posterUrl}
+                title={heroItem.title}
+                year={heroItem.year}
+                customPoster={heroItem.posterIsCustom}
+                preferWebPoster={Boolean(!heroItem.posterIsCustom && (heroItem.posterSearchTitle || isSeriesItem(heroItem)))}
+                webPosterTitle={heroItem.posterSearchTitle || heroItem.seriesTitle || heroItem.title}
+                aspect="hero"
+                priority
+                className="absolute inset-0 h-full w-full"
+              />
+              <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/90 via-black/25 to-black/5" />
+              <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-black/55 via-transparent to-transparent" />
+              <EpisodeEditButton item={heroItem} onEditEpisode={onEditEpisode} className="right-3 top-3" />
+              <div className="absolute inset-x-0 bottom-0 p-5 pr-16 sm:p-7 sm:pr-20">
+                <p className="text-[11px] font-bold uppercase tracking-[0.22em] text-violet-300">
+                  Lançamentos
+                </p>
+                <h2 className="mt-1.5 line-clamp-2 max-w-[88%] font-display text-[32px] font-bold leading-[0.98] tracking-tight text-white drop-shadow sm:text-[44px]">
+                  {heroItem.title}
+                </h2>
+                <p className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] font-medium text-white/85">
+                  {[heroItem.year, isSeriesItem(heroItem) ? 'Série' : 'Filme', heroItem.genre || heroItem.audioType]
+                    .filter(Boolean)
+                    .map((part, index) => (
+                      <React.Fragment key={`${part}-${index}`}>
+                        {index > 0 && <span aria-hidden="true" className="text-white/45">·</span>}
+                        <span>{part}</span>
+                      </React.Fragment>
+                    ))}
+                </p>
+                <div className="mt-4 flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => onPlay(heroItem, heroItems)}
+                    className="inline-flex h-11 items-center gap-2 rounded-full bg-gradient-to-r from-white to-violet-200 px-5 text-[14px] font-bold text-black shadow-lg shadow-black/40 transition active:scale-95"
+                  >
+                    <Info className="h-4 w-4" />
+                    <span>Detalhes</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onToggleFavorite(heroItem)}
+                    aria-label={heroIsFavorite ? 'Remover dos favoritos' : 'Adicionar aos favoritos'}
+                    className="flex h-11 w-11 items-center justify-center rounded-full border border-white/25 bg-black/35 text-white backdrop-blur-xl transition active:scale-95"
+                  >
+                    {heroIsFavorite ? <Check className="h-5 w-5" /> : <Plus className="h-5 w-5" />}
+                  </button>
+                </div>
+              </div>
+              {heroItems.length > 1 && (
+                <div className="absolute bottom-5 right-5 flex items-center gap-1.5 sm:bottom-7 sm:right-7">
+                  {heroItems.map((item, index) => (
+                    <button
+                      key={item.videoKey}
+                      type="button"
+                      aria-label={`Destaque ${index + 1}`}
+                      aria-pressed={index === Math.min(heroIndex, heroItems.length - 1)}
+                      onClick={() => setHeroIndex(index)}
+                      className={`h-1.5 rounded-full transition-all ${
+                        index === Math.min(heroIndex, heroItems.length - 1)
+                          ? 'w-6 bg-violet-400'
+                          : 'w-1.5 bg-white/45'
+                      }`}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
+        ) : loading ? (
+          <section className="px-4 sm:px-7" aria-label="Carregando lançamentos">
+            <div className="yc-skeleton aspect-[16/10] w-full rounded-[28px] sm:aspect-[21/9]" />
+          </section>
+        ) : null}
+
         {/* 1. Continuar assistindo */}
-        {continueItems.length > 0 && (
+        {filteredContinue.length > 0 && (
           <HorizontalRow
             title="Continuar assistindo"
             actionLabel="Ver tudo"
             onAction={() => onOpenLibrary('continue')}
           >
-            {continueItems.map((entry, idx) => {
+            {filteredContinue.map((entry, idx) => {
               const pct =
                 entry.durationSec > 0 ? Math.min(100, Math.round((entry.positionSec / entry.durationSec) * 100)) : 0;
               return (
@@ -418,16 +522,19 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   key={entry.videoKey}
                   type="button"
                   onClick={() => onPlay(entry.video, catalogItems, entry.positionSec)}
-                  className="w-[150px] sm:w-[164px] shrink-0 snap-start yc-card group"
+                  className="w-[248px] sm:w-[300px] shrink-0 snap-start yc-card group"
                 >
-                  <div className="relative overflow-hidden rounded-2xl border border-[var(--yc-border)]">
+                  <div className="relative aspect-video overflow-hidden rounded-[20px] border border-[var(--yc-border)] bg-black/20">
                     <VideoPoster
                       src={entry.posterUrl}
                       title={entry.title}
                       year={entry.year}
-                      aspect="poster"
+                      customPoster={entry.video.posterIsCustom}
+                      preferWebPoster={Boolean(!entry.video.posterIsCustom && (entry.video.posterSearchTitle || isSeriesItem(entry.video)))}
+                      webPosterTitle={entry.video.posterSearchTitle || entry.video.seriesTitle || entry.title}
+                      aspect="video"
                       priority={idx < 2}
-                      className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
+                      className="h-full w-full transition-transform duration-300 group-hover:scale-[1.03]"
                     />
                   </div>
                   <p className="yc-card-title text-[13.5px] font-semibold text-[var(--yc-text)]">{entry.title}</p>
@@ -454,8 +561,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         {loading && homeRows.novidades.length === 0 ? (
           <HorizontalRow title="Novidades">
             {Array.from({ length: 5 }).map((_, i) => (
-              <div key={i} className="w-[150px] sm:w-[164px] shrink-0 space-y-2">
-                <div className="yc-skeleton aspect-[3/4] w-full rounded-2xl" />
+              <div key={i} className="w-[132px] sm:w-[156px] shrink-0 space-y-2">
+                <div className="yc-skeleton aspect-[3/4] w-full rounded-[18px]" />
                 <div className="yc-skeleton h-9 w-full rounded" />
                 <div className="yc-skeleton h-4 w-2/3 rounded" />
               </div>
@@ -475,7 +582,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         {renderRow('Filmes', homeRows.filmes)}
 
         {/* Seus canais do Telegram */}
-        {channels.length > 0 && (
+        {activeFilter === 'all' && channels.length > 0 && (
           <HorizontalRow title="Seus canais">
             {channels.map((ch, chIndex) => (
               <button
