@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import {
   extractDeepResources,
+  extractDriveContexts,
   extractInternalLinks,
   extractPlayerLinks,
   extractVideoCandidates,
@@ -141,5 +142,15 @@ assert.ok(extractDeepResources(deepHtml, 'https://exemplo.com/').scripts.some((u
 assert.ok(extractDeepResources(deepHtml, 'https://exemplo.com/').feeds.some((url) => url.endsWith('/feed')), 'feed para busca funda');
 assert.ok(extractVideoCandidates(deepHtml, 'https://exemplo.com/').some((item) => item.url.endsWith('/escondido.mp4')), 'video escondido em base64');
 ok('busca funda: player externo, script, feed e base64');
+
+const driveHtml = Array.from({ length: 250 }, (_, i) =>
+  `<h2>Filme Numero ${i}</h2><a href="https://drive.google.com/file/d/FILE${String(i).padStart(10, '0')}ABC/view">Assistir</a>`).join('')
+  + '<h2>Serie Exemplo Temporada 2</h2><a href="https://drive.google.com/drive/folders/FOLDER1234567890ABC">Drive</a>';
+const driveIndex = extractDriveContexts(driveHtml, 'Catalogo', 'https://exemplo.com/catalogo');
+assert.equal(driveIndex.length, 251, 'todos os links Drive, sem teto');
+assert.equal(driveIndex[0].title, 'Filme Numero 0', 'titulo antes do link');
+assert.equal(driveIndex[250].kind, 'folder');
+assert.ok(driveIndex[250].context.includes('Serie Exemplo Temporada 2'));
+ok('indice Drive: todos os links, titulo antes, arquivo e pasta');
 
 console.log(`\n${passed} grupos de teste passaram.`);
