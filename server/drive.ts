@@ -98,7 +98,7 @@ function driveVideoItem(args: {
   fileId: string; fileName: string; captionTitle: string; caption: string;
   channelId: string; channelName: string; mediaToken: string; date: number; messageId: number;
 }): VideoItem {
-  const rawBase = (args.captionTitle && args.captionTitle.length >= 2 ? args.captionTitle : args.fileName) || 'Vídeo do Drive';
+  const rawBase = (VIDEO_EXT_RE.test(args.fileName) ? args.fileName : (args.captionTitle && args.captionTitle.length >= 2 ? args.captionTitle : args.fileName)) || 'Vídeo do Drive';
   const parsed = parseCleanMediaTitle(rawBase, `${args.caption} ${args.fileName}`);
   const token = encodeURIComponent(args.mediaToken);
   const ext = args.fileName.match(VIDEO_EXT_RE)?.[1]?.toLowerCase() || 'mp4';
@@ -135,7 +135,7 @@ export async function driveItemsFromLinks(args: {
   links: DriveLink[]; caption: string; channelId: string; channelName: string;
   mediaToken: string; date: number; messageId: number; query?: string; maxItems?: number;
 }): Promise<VideoItem[]> {
-  const max = args.maxItems ?? 40;
+  const max = args.maxItems ?? 1000;
   const captionTitle = (args.caption || '').split(/\r?\n/)[0]?.trim()
     .replace(/https?:\/\/\S+/g, '').trim() || '';
   const items: VideoItem[] = [];
@@ -153,30 +153,37 @@ export async function driveItemsFromLinks(args: {
     }));
   };
 
-  for (const link of args.links.slice(0, 4)) {
+  // Todos os links da mensagem, sem corte. Arquivos resolvem em paralelo.
+  const fileLinks = args.links.filter((l) => l.kind === 'file');
+  for (let i = 0; i < fileLinks.length && items.length < max; i += 8) {
+    const batch = fileLinks.slice(i, i + 8);
+    const names = await Promise.all(batch.map((l) => getDriveFileName(l.id).catch(() => '')));
+    batch.forEach((link, j) => {
+      const name = names[j];
+      if (name && !VIDEO_EXT_RE.test(name) && /\.(pdf|zip|rar|mp3|jpg|png|srt|ass|txt)$/i.test(name)) return;
+      if (accept(name)) addFile(link.id, name, true);
+    });
+  }
+  for (const link of args.links.filter((l) => l.kind === 'folder')) {
     if (items.length >= max) break;
     try {
-      if (link.kind === 'file') {
-        const name = await getDriveFileName(link.id);
-        if (name && !VIDEO_EXT_RE.test(name) && /\.(pdf|zip|rar|mp3|jpg|png|srt|ass|txt)$/i.test(name)) continue;
-        if (accept(name)) addFile(link.id, name, true);
-      } else {
-        // Pasta (e subpastas, 1 nivel): so videos.
-        const entries = await listDriveFolder(link.id);
-        const queue: DriveEntry[] = [...entries];
-        let subfolders = 0;
-        while (queue.length && items.length < max) {
-          const entry = queue.shift()!;
-          if (VIDEO_EXT_RE.test(entry.name)) {
-            if (accept(entry.name)) addFile(entry.id, entry.name, false);
-          } else if (entry.isFolder && subfolders < 6) {
-            subfolders += 1;
-            const inner = await listDriveFolder(entry.id).catch(() => []);
-            queue.push(...inner);
-          }
+      // Pasta e subpastas (BFS): todos os videos, sem corte de subpastas.
+      const queue: Array<{ entry: DriveEntry; depth: number }> =
+        (await listDriveFolder(link.id)).map((entry) => ({ entry, depth: 0 }));
+      const seenFolders = new Set<string>([link.id]);
+      let folders = 0;
+      while (queue.length && items.length < max) {
+        const { entry, depth } = queue.shift()!;
+        if (VIDEO_EXT_RE.test(entry.name)) {
+          if (accept(entry.name)) addFile(entry.id, entry.name, false);
+        } else if (depth < 3 && folders < 80 && !seenFolders.has(entry.id) && !/\.[a-z0-9]{2,5}$/i.test(entry.name)) {
+          seenFolders.add(entry.id);
+          folders += 1;
+          const inner = await listDriveFolder(entry.id).catch(() => []);
+          queue.push(...inner.map((e) => ({ entry: e, depth: depth + 1 })));
         }
       }
-    } catch { /* link privado/quebrado: ignora, nao quebra o Telegram */ }
+    } catch { /* link privado/quebrado: ignora */ }
   }
   return items;
 }
