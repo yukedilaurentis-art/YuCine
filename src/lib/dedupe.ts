@@ -1,6 +1,6 @@
 import { cleanSeriesName, normalizeSeriesKey, parseCleanMediaTitle, parseEpisodeMetadata } from '../../shared/titleParser';
 import type { SeriesOverride, VideoItem, VideoSourceOption } from '../../shared/types';
-import { getCachedSeriesPoster, getCachedWebPoster, prefetchSeriesPoster, prefetchWebPoster } from './webPoster';
+import { getCachedSeriesPoster, getCachedWebName, getCachedWebPoster, prefetchSeriesPoster, prefetchWebPoster, prettyMediaTitle } from './webPoster';
 
 // Videos conhecidos com menos de 2 minutos ficam ocultos em todo o app.
 // Duracao 0 = desconhecida (ex.: Drive sem metadados) e continua aparecendo.
@@ -117,6 +117,7 @@ export function enrichEpisodeItem(item: VideoItem): VideoItem {
     return {
       ...item,
       ...manualPoster,
+      titleIsCustom: true,
       title: manual.seriesTitle,
       seriesTitle: manual.seriesTitle,
       seriesKey: manual.seriesKey,
@@ -127,7 +128,7 @@ export function enrichEpisodeItem(item: VideoItem): VideoItem {
   }
   if (manualTitle || manualOverride?.posterUrl) {
     // Filme editado na mao: nome e capa novos valem em todo lugar.
-    return { ...item, ...manualPoster, ...(manualTitle ? { title: manualTitle } : {}) };
+    return { ...item, ...manualPoster, ...(manualTitle ? { title: manualTitle, titleIsCustom: true } : {}) };
   }
   const parsed = parseCleanMediaTitle(item.rawTitle || item.title, item.description || '');
   const episodeNumber = item.episodeNumber || parsed.episodeNumber;
@@ -571,10 +572,13 @@ export function groupSeriesVideos(items: VideoItem[], preserveTooShort = false):
     // cola o link da capa em tudo, sem distinguir nem analisar. Vale ate
     // para serie com nome do canal. Nao achou: silencio, fica a miniatura.
     const searchableTitle = title;
+    const manualTitle = Boolean(override?.title || mergedOverride?.title || group.mergedTitle);
     const webPoster = searchableTitle && !customPoster
       ? getCachedSeriesPoster(searchableTitle, group.year || first.year)
       : '';
-    if (searchableTitle && !customPoster && !webPoster) {
+    // Pesquisa mesmo com capa manual: o nome bonito vem da mesma pesquisa
+    // (a capa manual continua mandando e nao e trocada).
+    if (searchableTitle && !manualTitle && (!webPoster || !getCachedWebName(searchableTitle, group.year || first.year).name)) {
       prefetchSeriesPoster(searchableTitle, group.year || first.year);
     }
     placed.push({
@@ -591,6 +595,7 @@ export function groupSeriesVideos(items: VideoItem[], preserveTooShort = false):
         audioType: first.audioType || episodes.find((e) => e.audioType)?.audioType,
         posterUrl: customPoster || webPoster || episodes.find((e) => e.posterUrl)?.posterUrl || first.posterUrl,
         posterIsCustom: Boolean(customPoster),
+        titleIsCustom: manualTitle,
         posterSearchTitle: searchableTitle || undefined,
         duration: 0,
         episodeNumber: undefined,
@@ -610,21 +615,64 @@ export function groupSeriesVideos(items: VideoItem[], preserveTooShort = false):
     });
   }
 
-  return placed.sort((a, b) => a.index - b.index).map((p) => {
-    const item = p.item;
-    if (item.posterIsCustom) return item;
-    const isSeries = Boolean(item.episodes?.length || item.episodeNumber || item.seriesKey);
-    const searchTitle = item.posterSearchTitle || item.seriesTitle || item.title;
-    const cached = getCachedWebPoster(searchTitle, item.year, isSeries);
-    if (!cached) prefetchWebPoster(searchTitle, item.year, isSeries);
-    return {
-      ...item,
-      posterSearchTitle: searchTitle,
-      posterUrl: cached || item.posterUrl,
-      // Mesmo link de capa colado em todos os episodios da serie.
-      episodes: cached && item.episodes?.length
-        ? item.episodes.map((e) => (e.posterIsCustom ? e : { ...e, posterUrl: cached, posterSearchTitle: searchTitle }))
-        : item.episodes,
-    };
-  });
+  return placed.sort((a, b) => a.index - b.index).map((p) => applyAutoArt(p.item));
+}
+
+// Nome automatico bonito + capa automatica, sem tocar no que a pessoa
+// editou na mao: nome exibido vira o nome certinho achado na pesquisa da
+// capa (so o nome, ano separado embaixo); sem nome achado ainda, o nome
+// ja nasce limpo, sem arroba, hashtag, qualidade nem excesso.
+export function applyAutoArt(item: VideoItem): VideoItem {
+  const isSeries = Boolean(item.episodes?.length || item.episodeNumber || item.seriesKey);
+  const searchTitle = item.posterSearchTitle || item.seriesTitle || item.title;
+  const cached = item.posterIsCustom ? '' : getCachedWebPoster(searchTitle, item.year, isSeries);
+  const webName = item.titleIsCustom ? { name: '', year: '' } : getCachedWebName(searchTitle, item.year);
+  if (!item.titleIsCustom && (!cached && !item.posterIsCustom || !webName.name)) {
+    prefetchWebPoster(searchTitle, item.year, isSeries);
+  }
+  const pretty = item.titleIsCustom
+    ? { title: item.title, year: item.year }
+    : prettyNameFor(searchTitle, item.title, item.year, webName);
+  return {
+    ...item,
+    title: pretty.title,
+    year: pretty.year,
+    ...(isSeries ? { seriesTitle: pretty.title } : {}),
+    posterSearchTitle: searchTitle,
+    posterUrl: cached || item.posterUrl,
+    // Mesmo nome bonito e mesmo link de capa em todos os episodios.
+    episodes: item.episodes?.length
+      ? item.episodes.map((e) => ({
+          ...e,
+          ...(item.titleIsCustom ? {} : { seriesTitle: pretty.title }),
+          ...(cached && !e.posterIsCustom ? { posterUrl: cached } : {}),
+          posterSearchTitle: searchTitle,
+        }))
+      : item.episodes,
+  };
+}
+
+const NAME_STOPWORDS = new Set(['a', 'o', 'e', 'de', 'da', 'do', 'das', 'dos', 'em', 'no', 'na', 'um', 'uma', 'the', 'of', 'and', 'in', 'on', 'to', 'filme', 'serie', 'série']);
+function nameWords(text: string): string[] {
+  return text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .split(/[^a-z0-9]+/).filter((w) => w.length >= 3 && !NAME_STOPWORDS.has(w));
+}
+
+// Nome achado so entra se for a mesma obra (palavra em comum com o nome
+// pesquisado); nome de outra obra nao troca o nome da pessoa. Sem nome
+// achado, fica o nome limpo da legenda, so nome e ano.
+function prettyNameFor(
+  searchTitle: string,
+  currentTitle: string,
+  currentYear: string,
+  webName: { name: string; year: string }
+): { title: string; year: string } {
+  const local = prettyMediaTitle(searchTitle) || prettyMediaTitle(currentTitle) || currentTitle;
+  const official = webName.name ? prettyMediaTitle(webName.name) : '';
+  if (official.length >= 2) {
+    const searched = new Set(nameWords(searchTitle));
+    const sameWork = nameWords(official).some((w) => searched.has(w));
+    if (sameWork) return { title: official, year: webName.year || currentYear };
+  }
+  return { title: local, year: currentYear };
 }
