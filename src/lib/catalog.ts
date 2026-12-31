@@ -19,7 +19,8 @@ export interface CatalogEpisode {
   summary?: string;
 }
 
-const HOME_CACHE_KEY = 'yucine-catalogo-home-v5';
+const HOME_CACHE_KEY = 'yucine-catalogo-home-v6';
+const OLD_HOME_CACHE_KEY = 'yucine-catalogo-home-v5';
 const HOME_CACHE_MS = 60 * 60 * 1000;
 
 async function fetchJson(url: string, timeoutMs = 6000, outerSignal?: AbortSignal): Promise<unknown> {
@@ -535,8 +536,8 @@ function tmdbItem(entry: TmdbEntry, kind: MediaKind, listBonus = 0): VideoItem |
     rawTitle,
     posterSearchTitle: rawTitle,
     catalogKind: kind,
-    posterUrl: `https://image.tmdb.org/t/p/w500${entry.poster_path}`,
-    backdropUrl: entry.backdrop_path ? `https://image.tmdb.org/t/p/w1280${entry.backdrop_path}` : undefined,
+    posterUrl: `https://image.tmdb.org/t/p/w342${entry.poster_path}`,
+    backdropUrl: entry.backdrop_path ? `https://image.tmdb.org/t/p/w780${entry.backdrop_path}` : undefined,
     year: yearOf(dateText),
     date: dateText ? Math.floor(Date.parse(dateText) / 1000) : undefined,
     genre: (entry.genre_ids || []).map((id) => TMDB_GENRES[id]).filter(Boolean).slice(0, 3).join(' · ') || undefined,
@@ -619,43 +620,127 @@ async function fetchTmdbLists(): Promise<TmdbLists | null> {
   };
 }
 
-// Catálogo da Home: guardado no aparelho por 3 horas, abre na hora e
-// nao fica mostrando lancamento velho como se fosse novo.
-export async function fetchCatalogHome(): Promise<CatalogHome> {
+type CatalogPoolName = 'releases' | 'news' | 'movies' | 'series' | 'highlights' | 'nowPlaying' | 'upcoming' | 'trendingMovies' | 'trendingSeries' | 'popularMovies' | 'popularSeries' | 'newEpisodes';
+const CATALOG_POOLS: CatalogPoolName[] = ['releases', 'news', 'movies', 'series', 'highlights', 'nowPlaying', 'upcoming', 'trendingMovies', 'trendingSeries', 'popularMovies', 'popularSeries', 'newEpisodes'];
+
+function compactCatalogItem(item: VideoItem): VideoItem {
+  const { overview, trailerUrl, linkedSource, episodes, alternatives, ...rest } = item;
+  void overview; void trailerUrl; void linkedSource; void episodes; void alternatives;
+  return rest;
+}
+
+function saveCatalogHomeCache(data: CatalogHome): void {
   try {
-    const raw = JSON.parse(localStorage.getItem(HOME_CACHE_KEY) || 'null') as
-      { at?: number; data?: CatalogHome } | null;
-    if (raw?.at && raw.data && Date.now() - raw.at < HOME_CACHE_MS) {
+    const items: Record<string, VideoItem> = {};
+    const pools: Record<string, string[]> = {};
+    for (const pool of CATALOG_POOLS) {
+      const list = (data[pool] || []).slice(0, pool === 'movies' || pool === 'series' ? 90 : 60);
+      pools[pool] = list.map((item) => {
+        if (!items[item.videoKey]) items[item.videoKey] = compactCatalogItem(item);
+        return item.videoKey;
+      });
+    }
+    const genres = data.genres.map((row) => ({
+      id: row.id,
+      title: row.title,
+      keys: row.items.slice(0, 24).map((item) => {
+        if (!items[item.videoKey]) items[item.videoKey] = compactCatalogItem(item);
+        return item.videoKey;
+      }),
+    }));
+    localStorage.setItem(HOME_CACHE_KEY, JSON.stringify({ at: Date.now(), items, pools, genres }));
+    localStorage.removeItem(OLD_HOME_CACHE_KEY);
+  } catch { /* quota: tenta de novo na próxima atualização */ }
+}
+
+function readCatalogHomeCache(): { at: number; data: CatalogHome } | null {
+  try {
+    const raw = JSON.parse(localStorage.getItem(HOME_CACHE_KEY) || 'null') as {
+      at?: number;
+      items?: Record<string, VideoItem>;
+      pools?: Record<string, string[]>;
+      genres?: Array<{ id: string; title: string; keys: string[] }>;
+    } | null;
+    if (raw?.at && raw.items && raw.pools) {
+      const pool = (name: CatalogPoolName) => (raw.pools?.[name] || [])
+        .map((key) => raw.items?.[key])
+        .filter((item): item is VideoItem => Boolean(item))
+        .map(applyCatalogOverride);
       return {
-        releases: raw.data.releases.map(applyCatalogOverride),
-        news: (raw.data.news || raw.data.releases).map(applyCatalogOverride),
-        movies: raw.data.movies.map(applyCatalogOverride),
-        series: raw.data.series.map(applyCatalogOverride),
-        genres: (raw.data.genres || []).map((row) => ({
-          ...row,
-          items: row.items.map(applyCatalogOverride),
-        })),
-        highlights: (raw.data.highlights || raw.data.releases).map(applyCatalogOverride),
-        nowPlaying: (raw.data.nowPlaying || []).map(applyCatalogOverride),
-        upcoming: (raw.data.upcoming || []).map(applyCatalogOverride),
-        trendingMovies: (raw.data.trendingMovies || []).map(applyCatalogOverride),
-        trendingSeries: (raw.data.trendingSeries || []).map(applyCatalogOverride),
-        popularMovies: (raw.data.popularMovies || raw.data.movies).map(applyCatalogOverride),
-        popularSeries: (raw.data.popularSeries || raw.data.series).map(applyCatalogOverride),
-        newEpisodes: (raw.data.newEpisodes || []).map(applyCatalogOverride),
+        at: raw.at,
+        data: {
+          releases: pool('releases'), news: pool('news'), movies: pool('movies'), series: pool('series'),
+          highlights: pool('highlights'), nowPlaying: pool('nowPlaying'), upcoming: pool('upcoming'),
+          trendingMovies: pool('trendingMovies'), trendingSeries: pool('trendingSeries'),
+          popularMovies: pool('popularMovies'), popularSeries: pool('popularSeries'), newEpisodes: pool('newEpisodes'),
+          genres: (raw.genres || []).map((row) => ({
+            id: row.id,
+            title: row.title,
+            items: row.keys.map((key) => raw.items?.[key]).filter((item): item is VideoItem => Boolean(item)).map(applyCatalogOverride),
+          })),
+        },
       };
     }
+    const old = JSON.parse(localStorage.getItem(OLD_HOME_CACHE_KEY) || 'null') as { at?: number; data?: CatalogHome } | null;
+    if (old?.at && old.data) return { at: old.at, data: old.data };
   } catch { /* sem cache */ }
-  const [tmdb, wikidata, appleMovies, appleSeries, tvMazeSeries, onAir, wikidataGenres, tvMazeGenreSeries] = await Promise.all([
-    fetchTmdbLists(),
-    fetchWikidataReleases(),
-    fetchAppleChart('movie'),
-    fetchAppleChart('series'),
-    fetchTvMazeShows(),
-    fetchTvMazeOnAir(),
-    fetchWikidataGenres(),
-    fetchTvMazeGenreShows(),
-  ]);
+  return null;
+}
+
+export function getCachedCatalogHome(): CatalogHome | null {
+  return readCatalogHomeCache()?.data || null;
+}
+
+const prefetchedCatalogImages = new Set<string>();
+export function prefetchCatalogImages(data: CatalogHome): void {
+  const urls: string[] = [];
+  const add = (url?: string) => { if (url && !prefetchedCatalogImages.has(url) && !urls.includes(url)) urls.push(url); };
+  for (const item of data.highlights || []) { add(item.backdropUrl); add(item.posterUrl); }
+  for (const item of [...(data.news || []), ...(data.nowPlaying || []), ...(data.trendingMovies || []), ...(data.trendingSeries || [])]) add(item.posterUrl);
+  for (const item of [...data.movies, ...data.series, ...data.genres.flatMap((row) => row.items)]) add(item.posterUrl);
+  const runBatch = (batch: string[], concurrency: number) => {
+    let index = 0;
+    const worker = () => {
+      const url = batch[index++];
+      if (!url) return;
+      prefetchedCatalogImages.add(url);
+      const img = new Image();
+      img.decoding = 'async';
+      img.onload = img.onerror = () => worker();
+      img.src = url;
+    };
+    for (let i = 0; i < Math.min(concurrency, batch.length); i++) worker();
+  };
+  // Capas da primeira tela já; o resto espera a abertura assentar e
+  // entra devagar para a próxima vez abrir tudo guardado.
+  runBatch(urls.slice(0, 42), 6);
+  if (urls.length > 42) {
+    window.setTimeout(() => runBatch(urls.slice(42), 3), 4000);
+  }
+}
+
+interface CatalogExtras {
+  wikidata: Awaited<ReturnType<typeof fetchWikidataReleases>>;
+  appleMovies: VideoItem[];
+  appleSeries: VideoItem[];
+  tvMazeSeries: VideoItem[];
+  onAir: VideoItem[];
+  wikidataGenres: Awaited<ReturnType<typeof fetchWikidataGenres>>;
+  tvMazeGenreSeries: VideoItem[];
+}
+
+const EMPTY_EXTRAS: CatalogExtras = {
+  wikidata: [],
+  appleMovies: [],
+  appleSeries: [],
+  tvMazeSeries: [],
+  onAir: [],
+  wikidataGenres: new Map(),
+  tvMazeGenreSeries: [],
+};
+
+function buildCatalogHome(tmdb: TmdbLists | null, extras: CatalogExtras): CatalogHome {
+  const { wikidata, appleMovies, appleSeries, tvMazeSeries, onAir, wikidataGenres, tvMazeGenreSeries } = extras;
   const wikiMovies = wikidata.filter((r) => r.item.catalogKind === 'movie').map((r) => r.item);
   const wikiSeries = wikidata.filter((r) => r.item.catalogKind === 'series').map((r) => r.item);
   const genreWikiItems = [...wikidataGenres.values()].flat();
@@ -736,10 +821,56 @@ export async function fetchCatalogHome(): Promise<CatalogHome> {
     popularSeries: tmdb?.popularSeries || series,
     newEpisodes: tmdb?.newEpisodes || onAir,
   };
-  if (releases.length || genres.length) {
-    try { localStorage.setItem(HOME_CACHE_KEY, JSON.stringify({ at: Date.now(), data })); } catch { /* ignore */ }
-  }
   return data;
+}
+
+let catalogRefresh: Promise<CatalogHome> | null = null;
+
+async function refreshCatalogHome(onUpdate?: (data: CatalogHome) => void): Promise<CatalogHome> {
+  if (catalogRefresh) return catalogRefresh;
+  catalogRefresh = (async () => {
+    // Primeiro só o que está em alta: abre rápido. Gêneros e reservas
+    // entram depois, sem segurar Destaques, Novidades e Cinema.
+    const tmdb = await fetchTmdbLists();
+    let data = buildCatalogHome(tmdb, EMPTY_EXTRAS);
+    if (tmdb) {
+      saveCatalogHomeCache(data);
+      prefetchCatalogImages(data);
+      onUpdate?.(data);
+    }
+    const [wikidata, appleMovies, appleSeries, tvMazeSeries, onAir, wikidataGenres, tvMazeGenreSeries] = await Promise.all([
+      fetchWikidataReleases(),
+      fetchAppleChart('movie'),
+      fetchAppleChart('series'),
+      fetchTvMazeShows(),
+      fetchTvMazeOnAir(),
+      fetchWikidataGenres(),
+      fetchTvMazeGenreShows(),
+    ]);
+    data = buildCatalogHome(tmdb, { wikidata, appleMovies, appleSeries, tvMazeSeries, onAir, wikidataGenres, tvMazeGenreSeries });
+    if (data.releases.length || data.genres.length) {
+      saveCatalogHomeCache(data);
+      prefetchCatalogImages(data);
+      onUpdate?.(data);
+    }
+    return data;
+  })().finally(() => { catalogRefresh = null; });
+  return catalogRefresh;
+}
+
+// Cache primeiro: segunda abertura mostra capas e fileiras na hora,
+// mesmo se o catálogo guardado já passou da hora de atualizar. A
+// atualização acontece por trás e troca sem tela vazia.
+export async function fetchCatalogHome(onUpdate?: (data: CatalogHome) => void): Promise<CatalogHome> {
+  const cached = readCatalogHomeCache();
+  if (cached) {
+    prefetchCatalogImages(cached.data);
+    if (Date.now() - cached.at >= HOME_CACHE_MS) {
+      void refreshCatalogHome(onUpdate).catch(() => undefined);
+    }
+    return cached.data;
+  }
+  return refreshCatalogHome(onUpdate);
 }
 
 interface ItunesResult {
@@ -1098,6 +1229,78 @@ export async function searchCatalog(
   return ranked;
 }
 
+// Fonte padrão de trailer para todo mundo, sem YouTube e sem chave:
+// Dailymotion. Só aceita vídeo com trailer/teaser no título, duração de
+// trailer e os termos principais da obra; análise, cena e reação ficam
+// fora. O resultado fica guardado no aparelho.
+interface DailymotionVideo {
+  id?: string;
+  title?: string;
+  duration?: number;
+  embed_url?: string;
+  language?: string;
+  views_total?: number;
+  explicit?: boolean;
+}
+
+function trailerWords(text: string): string[] {
+  return normalizeMediaKey(text, '').split('_').filter((word) => word.length > 1
+    && !['de', 'da', 'do', 'das', 'dos', 'e', 'the', 'of', 'a', 'o'].includes(word));
+}
+
+async function fetchDefaultTrailer(item: VideoItem): Promise<string | undefined> {
+  const kind = item.catalogKind || 'movie';
+  const cacheKey = `yucine-trailer-v1:${kind}:${normalizeMediaKey(item.title, item.year || '')}`;
+  try {
+    const cached = JSON.parse(localStorage.getItem(cacheKey) || 'null') as { at?: number; url?: string } | null;
+    if (cached?.at && Date.now() - cached.at < (cached.url ? 7 : 1) * 24 * 60 * 60 * 1000) {
+      return cached.url || undefined;
+    }
+  } catch { /* busca de novo */ }
+
+  const terms = [...new Set([item.title, item.rawTitle, item.posterSearchTitle].filter(Boolean) as string[])];
+  const queries = terms.flatMap((term) => [`${term} trailer oficial dublado`, `${term} trailer oficial`]).slice(0, 4);
+  const lists = await Promise.all(queries.map(async (query) => {
+    const params = new URLSearchParams({
+      search: query,
+      fields: 'id,title,duration,embed_url,language,views_total,explicit',
+      limit: '12',
+      sort: 'relevance',
+    });
+    const data = await fetchJson(`https://api.dailymotion.com/videos?${params.toString()}`, 5000) as { list?: DailymotionVideo[] } | null;
+    return data?.list || [];
+  }));
+
+  const wanted = terms.map(trailerWords).filter((words) => words.length);
+  const banned = ['analise', 'review', 'reacao', 'reaction', 'explicado', 'explicacao', 'cena', 'scene', 'entrevista', 'interview', 'making', 'bastidores', 'fan', 'fandub', 'concept'];
+  let best: { url: string; score: number } | null = null;
+  for (const video of lists.flat()) {
+    if (!video.id || !video.title || video.explicit) continue;
+    const duration = video.duration || 0;
+    if (duration < 20 || duration > 300) continue;
+    const words = trailerWords(video.title);
+    const wordSet = new Set(words);
+    if (!wordSet.has('trailer') && !wordSet.has('teaser')) continue;
+    if (banned.some((word) => wordSet.has(word))) continue;
+    const overlap = Math.max(...wanted.map((termWords) => {
+      const hits = termWords.filter((word) => wordSet.has(word)).length;
+      return termWords.length ? hits / termWords.length : 0;
+    }), 0);
+    if (overlap < 0.6) continue;
+    let score = overlap * 100;
+    if (wordSet.has('oficial') || wordSet.has('official')) score += 25;
+    if (wordSet.has('dublado')) score += 18;
+    if (wordSet.has('legendado') || wordSet.has('subtitulado')) score += 10;
+    if (video.language === 'pt') score += 14;
+    if (duration >= 45 && duration <= 180) score += 10;
+    score += Math.min(12, Math.log10((video.views_total || 0) + 1) * 2);
+    const url = video.embed_url || `https://geo.dailymotion.com/player.html?video=${video.id}`;
+    if (!best || score > best.score) best = { url, score };
+  }
+  try { localStorage.setItem(cacheKey, JSON.stringify({ at: Date.now(), url: best?.url || '' })); } catch { /* sem cache */ }
+  return best?.url;
+}
+
 // Trailer e sinopse do item do catálogo: iTunes traz trailer; sem
 // sinopse ou capa, a Wikipedia completa. Só entra candidato do mesmo
 // título (e ano compatível): capa de outra obra nunca é colada aqui.
@@ -1105,20 +1308,24 @@ export async function searchCatalog(
 export async function enrichCatalogItem(item: VideoItem): Promise<VideoItem> {
   if (item.trailerUrl && item.overview && item.posterUrl) return item;
   const kind = item.catalogKind || 'movie';
-  const [found, wikiPt, wikiEn] = await Promise.all([
-    searchItunesCatalog(item.title, kind, 8),
+  const terms = [...new Set([item.title, item.rawTitle, item.posterSearchTitle].filter(Boolean) as string[])];
+  const [foundLists, wikiPt, wikiEn, defaultTrailer] = await Promise.all([
+    Promise.all(terms.map((term) => searchItunesCatalog(term, kind, 8))),
     item.overview && item.posterUrl ? Promise.resolve([] as VideoItem[]) : searchWikipediaCatalog(item.title, kind, 'pt'),
     item.overview && item.posterUrl ? Promise.resolve([] as VideoItem[]) : searchWikipediaCatalog(item.title, kind, 'en'),
+    item.trailerUrl ? Promise.resolve(undefined) : fetchDefaultTrailer(item),
   ]);
+  const found = foundLists.flat();
+  const termKeys = new Set(terms.map((term) => normalizeMediaKey(term, '')));
   const strictMatch = (candidate: VideoItem) =>
     candidate.catalogKind === kind
-    && normalizeMediaKey(candidate.title, '') === normalizeMediaKey(item.title, '')
+    && termKeys.has(normalizeMediaKey(candidate.title, ''))
     && (!item.year || !candidate.year || candidate.year === item.year);
   const match = found.find(strictMatch);
   const wiki = [...wikiPt, ...wikiEn].find(strictMatch);
   return {
     ...item,
-    trailerUrl: item.trailerUrl || match?.trailerUrl,
+    trailerUrl: item.trailerUrl || match?.trailerUrl || defaultTrailer,
     overview: item.overview && item.overview.length > 80 ? item.overview : (wiki?.overview || item.overview || match?.overview),
     genre: item.genre || match?.genre,
     duration: item.duration || match?.duration || 0,
