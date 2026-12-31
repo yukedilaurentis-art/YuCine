@@ -36,7 +36,7 @@ function titleMatchScore(candidate: string, wanted: string): number {
   return hits ? Math.round((hits / Math.max(1, w.split(' ').length)) * 50) : 0;
 }
 
-async function fetchJson(url: string, timeoutMs = 3500): Promise<unknown> {
+async function fetchJson(url: string, timeoutMs = 2200): Promise<unknown> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -59,7 +59,8 @@ async function searchTvMaze(term: string, year?: string): Promise<string> {
   let bestScore = 0;
   for (const entry of data) {
     const show = entry.show;
-    const image = show?.image?.original || show?.image?.medium || '';
+    // medium (~210px) basta para o card e baixa muito mais rapido que original.
+    const image = show?.image?.medium || show?.image?.original || '';
     if (!show?.name || !image) continue;
     let score = titleMatchScore(show.name, term);
     if (year && show.premiered?.startsWith(year)) score += 15;
@@ -87,19 +88,19 @@ async function searchItunes(term: string, year: string | undefined, series: bool
     if (year && result.releaseDate?.startsWith(year)) score += 15;
     if (score > bestScore) {
       bestScore = score;
-      best = result.artworkUrl100.replace('100x100', '600x600');
+      best = result.artworkUrl100.replace('100x100', '400x400');
     }
   }
   // Serie: so aceita capa com nome batendo, para nao trocar a capa por
   // outra serie parecida. Filme mantem o comportamento anterior.
   if (series && bestScore < 50) return '';
-  return best || results[0]?.artworkUrl100?.replace('100x100', '600x600') || '';
+  return best || results[0]?.artworkUrl100?.replace('100x100', '400x400') || '';
 }
 
 export function fetchWebPoster(cleanTitle: string, year?: string, series = false): Promise<string> {
   const cacheKey = series
-    ? `yucine-series-poster:v3:${cleanTitle.toLowerCase()}|${year || ''}`
-    : `yucine-poster:${cleanTitle.toLowerCase()}|${year || ''}`;
+    ? `yucine-series-poster:v4:${cleanTitle.toLowerCase()}|${year || ''}`
+    : `yucine-poster:v2:${cleanTitle.toLowerCase()}|${year || ''}`;
   const existing = webPosterCache.get(cacheKey);
   if (existing) return existing;
   const promise = (async (): Promise<string> => {
@@ -115,8 +116,12 @@ export function fetchWebPoster(cleanTitle: string, year?: string, series = false
       cleanTitle.split(/[:\-–—]/)[0].trim(),
     ].filter((t, i, arr) => t.length >= 2 && arr.indexOf(t) === i);
     for (const term of terms) {
+      // Fontes em paralelo (antes era uma depois da outra: ate ~7s por termo).
       const art = series
-        ? (await searchTvMaze(term, year)) || (await searchItunes(term, year, true))
+        ? await Promise.any([
+            searchTvMaze(term, year).then((a) => a || Promise.reject(new Error('sem capa'))),
+            searchItunes(term, year, true).then((a) => a || Promise.reject(new Error('sem capa'))),
+          ]).catch(() => '')
         : await searchItunes(term, year, false);
       if (art) {
         try { localStorage.setItem(cacheKey, art); } catch { /* ignore */ }
@@ -135,7 +140,7 @@ export function fetchWebPoster(cleanTitle: string, year?: string, series = false
 
 
 function seriesPosterCacheKey(title: string, year?: string): string {
-  return `yucine-series-poster:v3:${cleanPosterSearchTitle(title).toLowerCase()}|${year || ''}`;
+  return `yucine-series-poster:v4:${cleanPosterSearchTitle(title).toLowerCase()}|${year || ''}`;
 }
 
 // Link da capa ja achado antes (sincrono, para o card nascer com ela).
