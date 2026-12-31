@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import type {
   ChannelItem,
+  DriveIndexEntry,
   HiddenChannel,
   TelegramSourceKind,
   TelegramSourcePrefs,
@@ -25,12 +26,14 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { HomeScreen, type NovelinhaGroup } from './components/HomeScreen';
 import { LibraryScreen, type LibraryTab } from './components/LibraryScreen';
 import { LoginScreen } from './components/LoginScreen';
-import { ProfileScreen } from './components/ProfileScreen';
+import { ProfileScreen, type ProfileSubpage } from './components/ProfileScreen';
 import { SearchScreen } from './components/SearchScreen';
 import { CatalogScreen } from './components/CatalogScreen';
 import { CinemaScreen } from './components/CinemaScreen';
 import { fetchCatalogHome, getCachedCatalogHome, getCachedCatalogSearch, searchCatalog, type CatalogHome } from './lib/catalog';
-import { episodeDisplayTitle, progressDisplayTitle } from '../shared/displayTitle';
+import { episodeDisplayTitle, progressDisplayTitle, workDisplayTitle } from '../shared/displayTitle';
+import { cleanWorkTitle } from '../shared/titleParser';
+import { isCodeJunkTitle, isWorkTitle } from '../shared/workFilter';
 import { franchiseSearchTerms, titleAliases } from '../shared/ptTitles';
 import { canonicalCatalogKey, catalogCardsFromLibraryItems, catalogSearchTerms, findSourceForCatalog, linkCatalogCard, linkCatalogItems, linkSourceItems, mergeSourceCards, overrideChannelsForCatalog, sameWork, sourceCardsFromLibraryItems, wrapSourceAsCatalog } from './lib/catalogLink';
 import { EpisodeEditModal } from './components/EpisodeEdit';
@@ -57,6 +60,7 @@ import {
 } from './lib/api';
 import { MIN_VIDEO_DURATION_SEC, applyAutoArt, canonicalSeriesKey, canonicalSeriesTitle, enrichEpisodeItem, episodeOverrideId, getSeriesOverride, groupDuplicateVideos, groupSeriesVideos, isDisplayableSourceItem, isKnownTooShortDuration, longEnoughVideo, normalizeMediaKey, parseManualEpisodeTitle, seriesBaseKey, seriesBaseTitle, setSeriesOverrides, withoutTooShortVideos } from './lib/dedupe';
 import { isPlaybackActive, waitForPlaybackIdle } from './lib/playbackActivity';
+import { navHistoryDelta, navLayers, topNavLayer } from './lib/navigationStack';
 import {
   DEFAULT_PREFERENCES,
   addFavoriteToCloud,
@@ -123,9 +127,83 @@ function getInitialWebSources(): WebSource[] {
   try { return normalizeWebSources(JSON.parse(localStorage.getItem(WEB_SOURCES_STORAGE_KEY) || '[]')); }
   catch { return []; }
 }
-function saveWebSourcesLocal(list: WebSource[]) {
+function scheduleIdle(task: () => void, timeout = 2500): number {
+  const idle = (window as Window & {
+    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+  }).requestIdleCallback;
+  return idle ? idle(task, { timeout }) : window.setTimeout(task, Math.min(timeout, 900));
+}
+function cancelIdle(id: number) {
+  const cancel = (window as Window & { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback;
+  if (cancel) cancel(id);
+  window.clearTimeout(id);
+}
+
+let pendingWebSourcesSave: WebSource[] | null = null;
+let pendingWebSourcesTimer = 0;
+function flushWebSourcesLocal() {
+  if (!pendingWebSourcesSave) return;
+  const list = pendingWebSourcesSave;
+  pendingWebSourcesSave = null;
   try { localStorage.setItem(WEB_SOURCES_STORAGE_KEY, JSON.stringify(normalizeWebSources(list))); } catch { /* ignore */ }
 }
+function saveWebSourcesLocal(list: WebSource[]) {
+  // Gravar fonte grande a cada rodada travava o toque. Junta e grava
+  // ocioso; sair/esconder o app força a gravação.
+  pendingWebSourcesSave = list;
+  window.clearTimeout(pendingWebSourcesTimer);
+  pendingWebSourcesTimer = window.setTimeout(() => scheduleIdle(flushWebSourcesLocal, 1800), 700);
+}
+try {
+  window.addEventListener('pagehide', flushWebSourcesLocal);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushWebSourcesLocal();
+  });
+} catch { /* sem janela */ }
+function mergeSourceItems(previous: VideoItem[], fresh: VideoItem[]): VideoItem[] {
+  const byKey = new Map(previous.map((item) => [item.videoKey, item]));
+  for (const item of fresh || []) {
+    const old = byKey.get(item.videoKey);
+    // Leitura nova com código/sem nome não apaga item bom já salvo.
+    if (old && isDisplayableSourceItem(old) && !isDisplayableSourceItem(item)) continue;
+    byKey.set(item.videoKey, item);
+  }
+  return [...byKey.values()];
+}
+
+function mergeDriveEntries(previous: DriveIndexEntry[], fresh: DriveIndexEntry[]): DriveIndexEntry[] {
+  const byKey = new Map((previous || []).map((entry) => [`${entry.kind}:${entry.id}`, entry]));
+  for (const entry of fresh || []) {
+    const key = `${entry.kind}:${entry.id}`;
+    const old = byKey.get(key);
+    if (!old) { byKey.set(key, entry); continue; }
+    const freshTitle = entry.title && !isCodeJunkTitle(entry.title) && isWorkTitle(cleanWorkTitle(entry.title))
+      ? entry.title : '';
+    const oldTitle = old.title && !isCodeJunkTitle(old.title) && isWorkTitle(cleanWorkTitle(old.title))
+      ? old.title : '';
+    const freshContext = entry.context && !isCodeJunkTitle(entry.context) ? entry.context : '';
+    const oldContext = old.context && !isCodeJunkTitle(old.context) ? old.context : '';
+    byKey.set(key, {
+      ...old,
+      ...entry,
+      title: freshTitle || oldTitle,
+      context: freshContext && freshContext.length >= oldContext.length ? freshContext : oldContext || freshContext,
+      pageUrl: entry.pageUrl || old.pageUrl,
+    });
+  }
+  return [...byKey.values()];
+}
+
+function webSourcesSignature(list: WebSource[]): string {
+  return list.map((source) => [
+    source.id,
+    source.title,
+    (source.items || []).map((item) => `${item.videoKey}:${item.title}:${item.posterUrl}:${item.streamUrl}:${item.year}:${item.episodes?.length || 0}`).join(','),
+    (source.driveIndex || []).map((entry) => `${entry.kind}:${entry.id}:${entry.title}`).join(','),
+    source.driveIndexComplete ? '1' : '0',
+  ].join('|')).join(';;');
+}
+
 function mergeWebSourceLists(...lists: WebSource[][]): WebSource[] {
   const byId = new Map<string, WebSource>();
   for (const list of lists) {
@@ -133,17 +211,15 @@ function mergeWebSourceLists(...lists: WebSource[][]): WebSource[] {
       const mergeKey = (() => { try { const u=new URL(source.url); return source.sourceKind?.startsWith('pdf') || /\.pdf$/i.test(u.pathname) ? `pdf:${u.hostname}${u.pathname}${u.search}` : `${u.hostname}${u.pathname.replace(/\/$/,'')}`; } catch { return source.id; } })();
       const previous = byId.get(mergeKey);
       if (!previous) { byId.set(mergeKey, source); continue; }
-      const driveByKey = new Map((previous.driveIndex || []).map((e) => [`${e.kind}:${e.id}`, e]));
-      for (const entry of source.driveIndex || []) driveByKey.set(`${entry.kind}:${entry.id}`, entry);
-      const itemsByKey = new Map(previous.items.map((item) => [item.videoKey, item]));
-      for (const item of source.items) itemsByKey.set(item.videoKey, item);
-      const driveIndex = [...driveByKey.values()];
+      const driveIndex = mergeDriveEntries(previous.driveIndex || [], source.driveIndex || []);
+      const mergedItems = mergeSourceItems(previous.items, source.items);
+      const itemsByKey = new Map(mergedItems.map((item) => [item.videoKey, item]));
       byId.set(mergeKey, {
         ...(source.updatedAt >= previous.updatedAt ? source : previous),
         items: [...itemsByKey.values()],
         driveIndex,
         driveLinkCount: driveIndex.length,
-        linkCount: Math.max(previous.linkCount || 0, source.linkCount || 0, driveIndex.length + [...itemsByKey.values()].filter((item) => item.source === 'website').length),
+        linkCount: driveIndex.length,
         pdfLinkCount: Math.max(previous.pdfLinkCount || 0, source.pdfLinkCount || 0) || undefined,
         driveIndexComplete: Boolean(previous.driveIndexComplete || source.driveIndexComplete),
         driveIndexUpdatedAt: Math.max(previous.driveIndexUpdatedAt || 0, source.driveIndexUpdatedAt || 0),
@@ -328,15 +404,14 @@ function YuCineApp() {
   // Serie ja completada nesta sessao: reabrir mostra tudo na hora.
   const completedSeriesRef = useRef<Map<string, VideoItem>>(new Map());
   const [activeTab, setActiveTab] = useState<AppTab>('home');
-  // Abas ja visitadas ficam montadas (escondidas): sair da Home e voltar
-  // nao desmonta as capas, entao nada recarrega nem pisca.
-  const [visitedTabs, setVisitedTabs] = useState<Set<AppTab>>(() => new Set<AppTab>(['home']));
-  useEffect(() => {
-    setVisitedTabs((prev) => (prev.has(activeTab) ? prev : new Set(prev).add(activeTab)));
-  }, [activeTab]);
+  const [profileSubpage, setProfileSubpage] = useState<ProfileSubpage>('root');
+  // Só a Home fica montada escondida (capas não recarregam). As outras
+  // abas montam só quando abertas: aba escondida não renderiza junto
+  // com atualização de fonte/capa e não trava o toque.
   const [libraryTab, setLibraryTab] = useState<LibraryTab>('favorites');
   const [libraryTabNonce, setLibraryTabNonce] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState<SettingsPage | null>(null);
+  const [settingsPage, setSettingsPage] = useState<SettingsPage>('root');
   const [selectedChannel, setSelectedChannel] = useState<ChannelItem | null>(null);
   const [selectedWebSourceId, setSelectedWebSourceId] = useState('');
 
@@ -395,7 +470,7 @@ function YuCineApp() {
   const catalogSourceByKeyRef = useRef(new Map<string, VideoItem>());
   useEffect(() => {
     let alive = true;
-    void fetchCatalogHome((data) => { if (alive) setCatalogHome(data); }).then((data) => { if (alive) setCatalogHome(data); }).catch(() => undefined);
+    void fetchCatalogHome((data) => { if (alive) startTransition(() => setCatalogHome(data)); }).then((data) => { if (alive) startTransition(() => setCatalogHome(data)); }).catch(() => undefined);
     return () => { alive = false; };
   }, []);
   const [globalSeriesOverrides, setGlobalSeriesOverrides] = useState<SeriesOverride[]>(getInitialGlobalSeriesOverrides);
@@ -406,7 +481,7 @@ function YuCineApp() {
     let timer = 0;
     const onArt = () => {
       window.clearTimeout(timer);
-      timer = window.setTimeout(() => setAutoArtNonce((n) => n + 1), 700);
+      timer = window.setTimeout(() => { if (document.visibilityState === 'visible') startTransition(() => setAutoArtNonce((n) => n + 1)); }, 1500);
     };
     window.addEventListener('yucine-nome-auto', onArt);
     return () => { window.clearTimeout(timer); window.removeEventListener('yucine-nome-auto', onArt); };
@@ -448,9 +523,10 @@ function YuCineApp() {
 
   useEffect(() => {
     if (!tgChannels.length && !homeTgVideos.length) return;
-    const t = window.setTimeout(() => {
-      try { localStorage.setItem(HOME_SNAPSHOT_KEY, JSON.stringify({ uid: user?.uid || INITIAL_HINT?.uid, name: profileDisplayName, username: profileUsername, photo: profilePhotoUrl, tgChannels, homeTgVideos: homeTgVideos.filter(isDisplayableSourceItem).slice(0, 400).map((v) => ({ ...v, description: undefined, alternatives: undefined })), publicSources, homePublicVideos: homePublicVideos.filter(isDisplayableSourceItem).slice(0, 40), favorites: favorites.filter(isDisplayableSourceItem).slice(0, 40), history: history.slice(0, 40) })); } catch { /* quota */ }
-    }, 900);
+    const t = window.setTimeout(() => scheduleIdle(() => {
+      const strip = (v: VideoItem): VideoItem => ({ ...v, description: undefined, overview: undefined, alternatives: undefined, episodes: undefined, linkedSource: undefined });
+      try { localStorage.setItem(HOME_SNAPSHOT_KEY, JSON.stringify({ uid: user?.uid || INITIAL_HINT?.uid, name: profileDisplayName, username: profileUsername, photo: profilePhotoUrl, tgChannels, homeTgVideos: homeTgVideos.filter(isDisplayableSourceItem).slice(0, 160).map(strip), publicSources, homePublicVideos: homePublicVideos.filter(isDisplayableSourceItem).slice(0, 40).map(strip), favorites: favorites.filter(isDisplayableSourceItem).slice(0, 40).map(strip), history: history.slice(0, 40) })); } catch { /* quota */ }
+    }, 3000), 2500);
     return () => window.clearTimeout(t);
   }, [user?.uid, tgChannels, homeTgVideos, publicSources, homePublicVideos, favorites, history, profileDisplayName, profileUsername, profilePhotoUrl]);
 
@@ -495,18 +571,24 @@ function YuCineApp() {
       if (!targets.length) return Boolean(fetched);
       let anyItems = false;
       let anyError = fetched === null;
-      // Progressivo: 4 canais por vez, cada resposta ja entra na tela.
+      // Progressivo em lotes: uma renderização por lote, nunca uma por
+      // canal, e respiro entre lotes para o toque passar na frente.
       for (let i = 0; i < targets.length; i += 4) {
         const slice = targets.slice(i, i + 4);
-        await Promise.allSettled(slice.map(async (channel, j) => {
-          const res = await fetchTelegramChannelVideos(channel.id, 0, i + j < 6 ? 60 : 36, true, force, force);
-          if (res.error) anyError = true;
-          if (res.items.length) {
-            anyItems = true;
-            setHomeTgVideos((prev) => stableMergeVideos(prev, res.items));
-          }
-        }));
+        const results = await Promise.allSettled(slice.map((channel, j) =>
+          fetchTelegramChannelVideos(channel.id, 0, i + j < 6 ? 60 : 36, true, force, force)));
+        const batchItems: VideoItem[] = [];
+        for (const result of results) {
+          if (result.status !== 'fulfilled') { anyError = true; continue; }
+          if (result.value.error) anyError = true;
+          batchItems.push(...result.value.items);
+        }
+        if (batchItems.length) {
+          anyItems = true;
+          startTransition(() => setHomeTgVideos((prev) => stableMergeVideos(prev, batchItems)));
+        }
         if (i === 0) setTelegramLoading(false);
+        if (i + 4 < targets.length) await new Promise((r) => setTimeout(r, 60));
       }
       return anyItems || !anyError;
     } catch {
@@ -667,19 +749,20 @@ function YuCineApp() {
     const compact = (item: VideoItem): VideoItem => item.linkedSource
       ? { ...item, linkedSource: { ...item.linkedSource, episodes: undefined } }
       : item;
-    try {
-      localStorage.setItem(
-        'yucine-guest-state',
-        JSON.stringify({
-          favorites: favorites.map(compact),
-          lists: lists.map((list) => ({ ...list, items: list.items.map(compact) })),
-          ratings,
-          history,
-        })
-      );
-    } catch {
-      // ignore storage quota errors
-    }
+    const timer = window.setTimeout(() => scheduleIdle(() => {
+      try {
+        localStorage.setItem(
+          'yucine-guest-state',
+          JSON.stringify({
+            favorites: favorites.map(compact),
+            lists: lists.map((list) => ({ ...list, items: list.items.map(compact) })),
+            ratings,
+            history,
+          })
+        );
+      } catch { /* ignore storage quota errors */ }
+    }, 2500), 1200);
+    return () => window.clearTimeout(timer);
   }, [user, localGuest, favorites, lists, ratings, history]);
 
   // Combined and deduplicated home feed (identical movies across channels merged into 1 card)
@@ -880,16 +963,31 @@ function YuCineApp() {
     (item.episodes || []).map((episode) => episode.videoKey).join(','),
     item.linkedSource?.videoKey || '',
   ].join('|')).join(';;');
+  const libraryNormalizeKeyRef = useRef('');
   useEffect(() => {
-    setFavorites((prev) => {
-      const next = normalizeLibraryItems(prev);
-      return librarySignature(next) === librarySignature(prev) ? prev : next;
-    });
-    setLists((prev) => prev.map((list) => {
-      const next = normalizeLibraryItems(list.items);
-      return librarySignature(next) === librarySignature(list.items) ? list : { ...list, items: next };
-    }));
-  }, [normalizeLibraryItems]);
+    const key = [
+      librarySignature(favorites),
+      lists.map((list) => `${list.listId}:${librarySignature(list.items)}`).join(';;'),
+      catalogPool.length,
+      catalogPool[0]?.videoKey || '',
+      catalogPool[catalogPool.length - 1]?.videoKey || '',
+      effectiveSeriesOverrides.map((entry) => `${entry.id}:${entry.title || ''}:${entry.posterUrl || ''}`).join(','),
+    ].join('|');
+    if (key === libraryNormalizeKeyRef.current) return;
+    libraryNormalizeKeyRef.current = key;
+    const timer = window.setTimeout(() => scheduleIdle(() => {
+      setFavorites((prev) => {
+        const next = normalizeLibraryItems(prev);
+        return librarySignature(next) === librarySignature(prev) ? prev : next;
+      });
+      setLists((prev) => prev.map((list) => {
+        const next = normalizeLibraryItems(list.items);
+        return librarySignature(next) === librarySignature(list.items) ? list : { ...list, items: next };
+      }));
+    }, 2500), 250);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [normalizeLibraryItems, favorites, lists]);
 
   const continueItems = useMemo(() => {
     const kindByChannel = new Map(tgChannels.map((c) => [c.id, c.kind || kindOfItem({ channelId: c.id })]));
@@ -913,12 +1011,12 @@ function YuCineApp() {
             channelId: h.channelId,
             channelName: h.channelName,
             posterUrl: h.posterUrl,
-            posterSearchTitle: h.seriesTitle || cleanTitle,
+            posterSearchTitle: workDisplayTitle(h) || cleanTitle,
             streamUrl: h.streamUrl,
             duration: h.durationSec,
             sizeBytes: 0,
             year: h.year,
-            seriesTitle: h.seriesTitle,
+            seriesTitle: h.seriesTitle && !isCodeJunkTitle(h.seriesTitle) ? h.seriesTitle : undefined,
             seasonNumber: h.seasonNumber,
             episodeNumber: h.episodeNumber,
           } satisfies VideoItem),
@@ -959,41 +1057,47 @@ function YuCineApp() {
         if (res.status !== 'fulfilled' || !res.value.ok) return source;
         ok = true;
         const fresh = res.value.source;
-        const items = [...new Map([...source.items, ...(fresh.items || [])].map((item) => [item.videoKey, item])).values()];
-        const driveIndex = [...new Map([...(source.driveIndex || []), ...(fresh.driveIndex || [])].map((e) => [`${e.kind}:${e.id}`, e])).values()];
-        return { ...source, title: fresh.title || source.title, items, driveIndex, driveLinkCount: driveIndex.length, linkCount: Math.max(source.linkCount || 0, fresh.linkCount || 0, driveIndex.length + items.filter((item) => item.source === 'website').length), driveIndexComplete: Boolean(source.driveIndexComplete || fresh.driveIndexComplete), driveIndexUpdatedAt: Date.now(), updatedAt: Date.now() };
+        const items = mergeSourceItems(source.items, fresh.items || []);
+        const driveIndex = mergeDriveEntries(source.driveIndex || [], fresh.driveIndex || []);
+        return { ...source, title: fresh.title || source.title, items, driveIndex, driveLinkCount: driveIndex.length, linkCount: driveIndex.length, driveIndexComplete: Boolean(source.driveIndexComplete || fresh.driveIndexComplete), driveIndexUpdatedAt: Date.now(), updatedAt: Date.now() };
       });
-      next = normalizeWebSources(next); webSourcesRef.current = next; saveWebSourcesLocal(next);
-      setPrefs((prev) => ({ ...prev, webSources: next }));
+      next = normalizeWebSources(next);
+      if (webSourcesSignature(next) !== webSourcesSignature(webSourcesRef.current)) {
+        webSourcesRef.current = next; saveWebSourcesLocal(next);
+        startTransition(() => setPrefs((prev) => ({ ...prev, webSources: next })));
+      }
       // Drive: indice progressivo em segundo plano, sem travar.
       let previousSignature = '';
       let firstIndexCall = true;
+      let indexRound = 0;
       for (;;) {
         await waitForPlaybackIdle();
         const indexes = await indexWebSources(
           webSourcesRef.current.map((x) => ({ url: x.url, driveIndex: x.driveIndex || [] })),
-          8000,
+          firstIndexCall ? 6000 : 3000,
           force && firstIndexCall
         );
+        indexRound += 1;
         firstIndexCall = false;
         if (!indexes.length) break;
         ok = true;
         next = webSourcesRef.current.map((source) => {
           const upd = indexes.find((e) => e.url === source.url);
           if (!upd) return source;
-          const byKey = new Map((source.driveIndex || []).map((e) => [`${e.kind}:${e.id}`, e]));
-          for (const e of upd.entries || []) byKey.set(`${e.kind}:${e.id}`, e);
-          const driveIndex = [...byKey.values()];
-          const items = [...new Map([...source.items, ...(upd.items || [])].map((item: VideoItem) => [item.videoKey, item])).values()];
-          return { ...source, items, driveIndex, driveLinkCount: driveIndex.length, linkCount: Math.max(source.linkCount || 0, upd.linkCount || 0, driveIndex.length + items.filter((item) => item.source === 'website').length), driveIndexComplete: Boolean(upd.complete && upd.materializedComplete), driveIndexUpdatedAt: Date.now(), updatedAt: Date.now() };
+          const driveIndex = mergeDriveEntries(source.driveIndex || [], upd.entries || []);
+          const items = mergeSourceItems(source.items, upd.items || []);
+          return { ...source, items, driveIndex, driveLinkCount: driveIndex.length, linkCount: driveIndex.length, driveIndexComplete: Boolean(upd.complete && upd.materializedComplete), driveIndexUpdatedAt: Date.now(), updatedAt: Date.now() };
         });
-        next = normalizeWebSources(next); webSourcesRef.current = next; saveWebSourcesLocal(next);
-        setPrefs((prev) => ({ ...prev, webSources: next }));
-        const signature = indexes.map((e) => `${e.entries?.length || 0}:${e.items?.length || 0}:${e.linkCount || 0}:${e.hasVideos}:${e.indexing}:${e.complete}:${e.materializedComplete}`).join('|');
+        next = normalizeWebSources(next);
+        if (webSourcesSignature(next) !== webSourcesSignature(webSourcesRef.current)) {
+          webSourcesRef.current = next; saveWebSourcesLocal(next);
+          startTransition(() => setPrefs((prev) => ({ ...prev, webSources: next })));
+        }
+        const signature = indexes.map((e) => `${e.entries?.length || 0}:${(e.items || []).map((item) => item.videoKey).join(',')}:${e.hasVideos}:${e.indexing}:${e.complete}:${e.materializedComplete}`).join('|');
         if (indexes.every((e) => e.complete && e.materializedComplete)) break;
         if (signature === previousSignature && !indexes.some((e) => e.indexing)) break;
         previousSignature = signature;
-        await new Promise((r) => setTimeout(r, 1500));
+        await new Promise((r) => setTimeout(r, Math.min(8000, 1800 + indexRound * 900)));
       }
       if (auth.currentUser && !auth.currentUser.isAnonymous) {
         void saveUserPreferences(auth.currentUser.uid, { webSources: webSourcesRef.current }).catch(() => undefined);
@@ -1015,7 +1119,7 @@ function YuCineApp() {
       return deferred;
     }
     const now = Date.now();
-    if (!force && now - lastSourcesRefreshRef.current < 60_000) return Promise.resolve(true);
+    if (!force && now - lastSourcesRefreshRef.current < 5 * 60_000) return Promise.resolve(true);
     lastSourcesRefreshRef.current = now;
     setSourcesRefreshing(true);
     const run = (async (): Promise<boolean> => {
@@ -1051,10 +1155,11 @@ function YuCineApp() {
       if (script && previous && previous !== script) buildChanged = true;
       if (script) localStorage.setItem('yucine-build-id', script);
     } catch { /* ignore */ }
-    void refreshAllSources(buildChanged);
+    const initialTimer = window.setTimeout(() => scheduleIdle(() => {
+      void refreshAllSources(buildChanged);
+    }, 3000), buildChanged ? 300 : 1400);
     const maybeRefresh = () => {
       if (document.visibilityState !== 'visible') return;
-      void navigator.serviceWorker?.getRegistration?.().then((r) => r?.update()).catch(() => undefined);
       void refreshAllSources(false);
     };
     const onVisible = () => { if (document.visibilityState === 'visible') maybeRefresh(); };
@@ -1066,6 +1171,7 @@ function YuCineApp() {
     navigator.serviceWorker?.addEventListener?.('controllerchange', onController);
     const timer = window.setInterval(maybeRefresh, 5 * 60 * 1000);
     return () => {
+      window.clearTimeout(initialTimer);
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('focus', maybeRefresh);
       window.removeEventListener('pageshow', maybeRefresh);
@@ -1180,7 +1286,7 @@ function YuCineApp() {
         seen.add(key);
         out.push(item);
       }
-      return out;
+      return out.slice(0, 140);
     };
     if (cached.length || local.length || localSource.length) {
       setSearchResults(mergeResults(linkResults(local), linkResults(cached), localSource));
@@ -1193,7 +1299,7 @@ function YuCineApp() {
         .then((items) => {
           if (searchSeqRef.current !== seq || controller.signal.aborted || !items.length) return;
           const linked = linkSourceItems(groupDuplicateVideos(items, true), catalogPoolRef.current, effectiveSeriesOverridesRef.current);
-          setSearchResults((prev) => mergeResults(linked, prev));
+          startTransition(() => setSearchResults((prev) => mergeResults(linked, prev)));
         })
         .catch(() => undefined);
     }
@@ -1202,12 +1308,12 @@ function YuCineApp() {
         signal: controller.signal,
         onPartial: (items) => {
           if (searchSeqRef.current === seq && !controller.signal.aborted) {
-            setSearchResults((prev) => mergeResults(linkResults(items), prev));
+            startTransition(() => setSearchResults((prev) => mergeResults(linkResults(items), prev)));
           }
         },
       });
       if (searchSeqRef.current === seq && !controller.signal.aborted) {
-        setSearchResults((prev) => mergeResults(linkResults(results), prev));
+        startTransition(() => setSearchResults((prev) => mergeResults(linkResults(results), prev)));
       }
     } finally {
       if (searchSeqRef.current === seq) setSearchLoading(false);
@@ -1475,17 +1581,12 @@ function YuCineApp() {
                 const indexUpdate = webResult.driveIndexes.find((entry) => entry.url === source.url);
                 const fresh = indexUpdate?.items || [];
                 if (!fresh.length && !indexUpdate) return source;
-                const byKey = new Map(source.items.map((item) => [item.videoKey, item]));
-                for (const item of fresh) byKey.set(item.videoKey, item);
-                const driveByKey = new Map((source.driveIndex || []).map((e) => [`${e.kind}:${e.id}`, e]));
-                for (const entry of indexUpdate?.entries || []) driveByKey.set(`${entry.kind}:${entry.id}`, entry);
-                const driveIndex = [...driveByKey.values()];
-                const items = [...byKey.values()];
+                const items = mergeSourceItems(source.items, fresh);
+                const driveIndex = mergeDriveEntries(source.driveIndex || [], indexUpdate?.entries || []);
                 return {
                   ...source, items, driveIndex,
                   driveLinkCount: driveIndex.length,
-                  linkCount: Math.max(source.linkCount || 0, indexUpdate?.linkCount || 0,
-                    driveIndex.length + items.filter((item) => item.source === 'website').length),
+                  linkCount: driveIndex.length,
                   driveIndexComplete: Boolean(source.driveIndexComplete
                     || (indexUpdate?.complete && indexUpdate?.materializedComplete)),
                   driveIndexUpdatedAt: Date.now(), updatedAt: Date.now(),
@@ -1714,7 +1815,7 @@ function YuCineApp() {
     [savedLists]
   );
   const visibleHistory = useMemo(
-    () => history.filter((h) => !isKnownTooShortDuration(h.durationSec)),
+    () => history.filter((h) => !isKnownTooShortDuration(h.durationSec) && Boolean(workDisplayTitle(h))),
     [history]
   );
 
@@ -2185,8 +2286,8 @@ function YuCineApp() {
       id: source.id,
       addedAt: source.addedAt,
       // Atualizar nao apaga o que ja foi achado obra por obra nem o índice.
-      items: [...new Map([...source.items, ...(res.source.items || [])].map((item) => [item.videoKey, item])).values()],
-      driveIndex: [...new Map([...(source.driveIndex || []), ...(res.source.driveIndex || [])].map((e) => [`${e.kind}:${e.id}`, e])).values()],
+      items: mergeSourceItems(source.items, res.source.items || []),
+      driveIndex: mergeDriveEntries(source.driveIndex || [], res.source.driveIndex || []),
       driveIndexComplete: Boolean(source.driveIndexComplete || res.source.driveIndexComplete),
     }])[0];
     if (!fresh) return { ok: true };
@@ -2307,10 +2408,73 @@ function YuCineApp() {
     : '';
   const activeRating = activeRatingKey ? ratings[activeRatingKey]?.stars || 0 : 0;
 
+  // Voltar imediato: histórico interno fecha a camada de cima na hora,
+  // sem esperar fonte/capa/fundo. Botão voltar da tela fecha visualmente
+  // primeiro e a sincronização só devolve a entrada do histórico.
+  const navState = {
+    editing: Boolean(editingItem),
+    playerExpanded,
+    catalog: Boolean(openCatalog),
+    webSource: Boolean(selectedWebSourceId),
+    settingsPage: settingsOpen ? settingsPage : null,
+    channel: Boolean(selectedChannel),
+    profileSubpage,
+    activeTab,
+  };
+  const navStateRef = useRef(navState);
+  navStateRef.current = navState;
+  const navLayersRef = useRef<string[]>([]);
+  const navSuppressRef = useRef(0);
+  const navPopClosingRef = useRef(false);
+  const navReadyRef = useRef(false);
+  useEffect(() => {
+    try { window.history.replaceState({ yucine: 0 }, ''); } catch { /* ignore */ }
+    navLayersRef.current = navLayers(navStateRef.current);
+    navReadyRef.current = true;
+    const onPopState = () => {
+      if (navSuppressRef.current > 0) {
+        navSuppressRef.current -= 1;
+        return;
+      }
+      const top = topNavLayer(navStateRef.current);
+      if (!top) return;
+      navPopClosingRef.current = true;
+      // Fecha já; nenhuma espera de rede/fonte aqui.
+      if (top === 'editing') setEditingItem(null);
+      else if (top === 'player') setPlayerExpanded(false);
+      else if (top === 'catalog') setOpenCatalog(null);
+      else if (top === 'websource') setSelectedWebSourceId('');
+      else if (top === 'settings-subpage') setSettingsPage('root');
+      else if (top === 'settings') setSettingsOpen(null);
+      else if (top === 'channel') setSelectedChannel(null);
+      else if (top === 'profile-subpage') setProfileSubpage('root');
+      else if (top === 'tab') setActiveTab('home');
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    if (!navReadyRef.current) return;
+    const next = navLayers(navState);
+    const delta = navHistoryDelta(navLayersRef.current, next);
+    navLayersRef.current = next;
+    if (delta > 0) {
+      for (let i = 0; i < delta; i += 1) {
+        try { window.history.pushState({ yucine: next.length }, ''); } catch { /* ignore */ }
+      }
+    } else if (delta < 0 && navPopClosingRef.current) {
+      navPopClosingRef.current = false;
+    } else if (delta < 0) {
+      navSuppressRef.current += Math.abs(delta);
+      try { window.history.go(delta); } catch { navSuppressRef.current = 0; }
+    }
+  });
+
   return (
     <div className="min-h-screen yc-bg">
-      {visitedTabs.has('home') && (
-        <div style={{ display: activeTab === 'home' ? undefined : 'none' }}>
+      {(
+        <div style={{ display: activeTab === 'home' ? undefined : 'none' }} aria-hidden={activeTab !== 'home'}>
         <HomeScreen
           userName={userName}
           userPhoto={userPhoto}
@@ -2347,8 +2511,8 @@ function YuCineApp() {
         </div>
       )}
 
-      {visitedTabs.has('search') && (
-        <div style={{ display: activeTab === 'search' ? undefined : 'none' }}>
+      {activeTab === 'search' && (
+        <div>
         <SearchScreen
           suggestions={searchSuggestions}
           results={displayedSearchResults}
@@ -2362,8 +2526,8 @@ function YuCineApp() {
         </div>
       )}
 
-      {visitedTabs.has('cinema') && (
-        <div style={{ display: activeTab === 'cinema' ? undefined : 'none' }}>
+      {activeTab === 'cinema' && (
+        <div>
         <CinemaScreen
           userName={userName}
           userPhoto={userPhoto}
@@ -2387,8 +2551,8 @@ function YuCineApp() {
         </div>
       )}
 
-      {visitedTabs.has('channels') && (
-        <div style={{ display: activeTab === 'channels' ? undefined : 'none' }}>
+      {activeTab === 'channels' && (
+        <div>
         <ChannelsScreen
           channels={visibleChannels}
           publicSources={visiblePublicSources}
@@ -2402,7 +2566,7 @@ function YuCineApp() {
           selectedChannel={selectedChannel}
           onSelectChannel={setSelectedChannel}
           onPlay={(v, q) => void handlePlayVideo(v, q)}
-          onOpenTelegramSettings={() => setSettingsOpen('telegram')}
+          onOpenTelegramSettings={() => { setSettingsPage('telegram'); setSettingsOpen('telegram'); }}
           seriesOverrides={effectiveSeriesOverrides}
           catalogItems={catalogPool}
           onEditEpisode={(item) => setEditingItem(item)}
@@ -2410,8 +2574,8 @@ function YuCineApp() {
         </div>
       )}
 
-      {visitedTabs.has('library') && (
-        <div style={{ display: activeTab === 'library' ? undefined : 'none' }}>
+      {activeTab === 'library' && (
+        <div>
         <LibraryScreen
           initialTab={libraryTab}
           tabNonce={libraryTabNonce}
@@ -2436,8 +2600,8 @@ function YuCineApp() {
         </div>
       )}
 
-      {visitedTabs.has('profile') && (
-        <div style={{ display: activeTab === 'profile' ? undefined : 'none' }}>
+      {activeTab === 'profile' && (
+        <div>
         <ProfileScreen
           userName={userName}
           userEmail={user?.email || undefined}
@@ -2493,7 +2657,9 @@ function YuCineApp() {
             }
             return setOrUpdateAccountPassword(user, newPassword, currentPassword);
           }}
-          onOpenSettings={() => setSettingsOpen('root')}
+          onOpenSettings={() => { setSettingsPage('root'); setSettingsOpen('root'); }}
+          subpage={profileSubpage}
+          onSubpageChange={setProfileSubpage}
           onLogout={() => {
             setProfileDisplayName('');
             setProfileUsername('');
@@ -2525,6 +2691,8 @@ function YuCineApp() {
           lists={visibleSavedLists}
           ratings={ratings}
           initialPage={settingsOpen}
+          page={settingsPage}
+          onPageChange={setSettingsPage}
           onBackToProfile={() => setSettingsOpen(null)}
           onOpenLibraryLists={() => {
             setSettingsOpen(null);
