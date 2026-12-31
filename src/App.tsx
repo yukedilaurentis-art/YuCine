@@ -30,7 +30,7 @@ import { SearchScreen } from './components/SearchScreen';
 import { SeriesScreen } from './components/SeriesScreen';
 import { CatalogScreen } from './components/CatalogScreen';
 import { CinemaScreen } from './components/CinemaScreen';
-import { fetchCatalogHome, getCachedCatalogSearch, searchCatalog, type CatalogHome } from './lib/catalog';
+import { fetchCatalogHome, getCachedCatalogHome, getCachedCatalogSearch, searchCatalog, type CatalogHome } from './lib/catalog';
 import { episodeDisplayTitle, progressDisplayTitle } from '../shared/displayTitle';
 import { canonicalCatalogKey, catalogCardsFromLibraryItems, catalogSearchTerms, findSourceForCatalog, linkCatalogCard, linkCatalogItems, linkSourceItems, mergeSourceCards, overrideChannelsForCatalog, sameWork, sourceCardsFromLibraryItems, wrapSourceAsCatalog } from './lib/catalogLink';
 import { EpisodeEditModal } from './components/EpisodeEdit';
@@ -314,7 +314,7 @@ function YuCineApp() {
   const [openSeries, setOpenSeries] = useState<VideoItem | null>(null);
   const [editingItem, setEditingItem] = useState<VideoItem | null>(null);
   // Catálogo público (filmes e séries do mundo) e item aberto dele.
-  const [catalogHome, setCatalogHome] = useState<CatalogHome>({ releases: [], news: [], movies: [], series: [], genres: [] });
+  const [catalogHome, setCatalogHome] = useState<CatalogHome>(() => getCachedCatalogHome() || { releases: [], news: [], movies: [], series: [], genres: [] });
   const [openCatalog, setOpenCatalog] = useState<VideoItem | null>(null);
   const [catalogSource, setCatalogSource] = useState<VideoItem | null>(null);
   const [catalogSearchingSource, setCatalogSearchingSource] = useState(false);
@@ -323,7 +323,7 @@ function YuCineApp() {
   const catalogSourceByKeyRef = useRef(new Map<string, VideoItem>());
   useEffect(() => {
     let alive = true;
-    void fetchCatalogHome().then((data) => { if (alive) setCatalogHome(data); }).catch(() => undefined);
+    void fetchCatalogHome((data) => { if (alive) setCatalogHome(data); }).then((data) => { if (alive) setCatalogHome(data); }).catch(() => undefined);
     return () => { alive = false; };
   }, []);
   const [globalSeriesOverrides, setGlobalSeriesOverrides] = useState<SeriesOverride[]>(getInitialGlobalSeriesOverrides);
