@@ -17,7 +17,7 @@ interface VideoPosterProps {
 const loadedKeys = new Set<string>();
 const failedAt = new Map<string, number>();
 const webPosterCache = new Map<string, Promise<string>>();
-const FAIL_COOLDOWN_MS = 5 * 60 * 1000;
+const FAIL_COOLDOWN_MS = 30 * 1000;
 
 function normalizeKey(url?: string): string {
   if (!url) return '';
@@ -81,6 +81,7 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
   const [loaded, setLoaded] = useState<boolean>(() => loadedKeys.has(srcKey));
   const [webPoster, setWebPoster] = useState('');
   const retriedRef = useRef(false);
+  const attemptsRef = useRef(0);
   const lastKeyRef = useRef(srcKey);
 
   // So troca a imagem quando a capa muda de verdade (token novo nao conta).
@@ -89,6 +90,8 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
     if (lastKeyRef.current === srcKey) return;
     lastKeyRef.current = srcKey;
     retriedRef.current = false;
+    attemptsRef.current = 0;
+    setExhausted(false);
     setWebPoster('');
     if (src && isSafeMediaUrl(src)) {
       setDisplaySrc(withFreshMediaToken(src, getCachedMediaToken()));
@@ -100,8 +103,8 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [srcKey]);
 
-  const srcFailedRecently = srcKey ? Date.now() - (failedAt.get(srcKey) || 0) < FAIL_COOLDOWN_MS : false;
-  const showSrc = displaySrc && !srcFailedRecently ? displaySrc : '';
+  const [exhausted, setExhausted] = useState(false);
+  const showSrc = displaySrc && !exhausted ? displaySrc : '';
   const effectiveSrc = showSrc || webPoster;
 
   // Sem capa do Telegram (ou ela falhou): busca rapida por titulo+ano,
@@ -118,26 +121,23 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
   }, [showSrc, webPoster, title, year]);
 
   const handleError = () => {
-    if (effectiveSrc === webPoster && webPoster) {
-      setWebPoster('');
+    if (effectiveSrc === webPoster && webPoster) { setWebPoster(''); return; }
+    // Capas da home falhavam em tempestade e ficavam bloqueadas 5 min.
+    // Agora tenta de novo com espera crescente, token novo e cache-bust,
+    // igual a busca (que carrega depois, com o servidor ja aquecido).
+    if (src && attemptsRef.current < 4) {
+      attemptsRef.current += 1;
+      const attempt = attemptsRef.current;
+      window.setTimeout(() => {
+        void refreshMediaToken(attempt > 1).then((token) => {
+          const base = withFreshMediaToken(src, token || getCachedMediaToken());
+          setDisplaySrc(`${base}${base.includes('?') ? '&' : '?'}r=${attempt}`);
+        });
+      }, 700 * attempt * attempt);
       return;
     }
-    // Uma unica nova tentativa, so se o token renovado for diferente.
-    if ((src?.startsWith('/api/telegram/') || src?.startsWith('/api/drive/')) && !retriedRef.current) {
-      retriedRef.current = true;
-      void refreshMediaToken(true).then((token) => {
-        const next = token ? withFreshMediaToken(src, token) : '';
-        if (next && next !== displaySrc) {
-          setDisplaySrc(next);
-        } else if (srcKey) {
-          failedAt.set(srcKey, Date.now());
-          setDisplaySrc('');
-        }
-      });
-      return;
-    }
-    if (srcKey) failedAt.set(srcKey, Date.now());
-    setDisplaySrc('');
+    if (srcKey) failedAt.delete(srcKey);
+    setExhausted(true);
   };
 
   const aspectClass = aspect === 'hero' ? 'aspect-[16/10]' : 'aspect-[3/4]';
@@ -187,14 +187,14 @@ export const VideoPoster: React.FC<VideoPosterProps> = ({
                     const lum = 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2];
                     sum += lum; if (lum > max) max = lum;
                   }
-                  if (sum / (px.length / 4) < 14 && max < 42) {
+                  if (sum / (px.length / 4) < 7 && max < 24) {
                     handleError();
                     return;
                   }
                 }
               } catch { /* imagem externa sem leitura: mantem */ }
             }
-            if (srcKey && effectiveSrc !== webPoster) loadedKeys.add(srcKey);
+            if (srcKey && effectiveSrc !== webPoster) { loadedKeys.add(srcKey); failedAt.delete(srcKey); }
             setLoaded(true);
           }}
           onError={handleError}

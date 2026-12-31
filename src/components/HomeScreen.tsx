@@ -380,7 +380,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                       title={entry.title}
                       year={entry.year}
                       aspect="poster"
-                      priority={idx < 8}
+                      priority={idx < 2}
                       className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
                     />
                   </div>
@@ -416,7 +416,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                     src={group.posterUrl}
                     title={group.title}
                     aspect="poster"
-                    priority={idx < 8}
+                    priority={idx < 2}
                     className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
                   />
                   <span className="absolute bottom-2 right-2 rounded-lg bg-black/70 backdrop-blur-md px-1.5 py-0.5 text-[10.5px] text-white font-mono-num">
@@ -453,7 +453,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                       title={item.title}
                       year={item.year}
                       aspect="poster"
-                      priority={idx < 8}
+                      priority={idx < 4}
                       className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
                     />
                     {item.duration > 0 && (
@@ -486,7 +486,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                     title={item.title}
                     year={item.year}
                     aspect="poster"
-                    priority={idx < 8}
+                    priority={false}
                     className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
                   />
                   {item.duration > 0 && (
@@ -522,7 +522,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                     title={item.title}
                     year={item.year}
                     aspect="poster"
-                    priority={idx < 8}
+                    priority={false}
                     className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
                   />
                   {item.duration > 0 && (
