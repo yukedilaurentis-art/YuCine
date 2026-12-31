@@ -6,7 +6,7 @@ import { formatDuration, formatRemaining } from '../lib/format';
 import { VideoPoster } from './VideoPoster';
 import { CATALOG_GENRE_DEFS, genreMatches, type CatalogGenreRow } from '../lib/catalog';
 import { sameWork } from '../lib/catalogLink';
-import { progressDisplayTitle } from '../../shared/displayTitle';
+import { progressDisplayTitle, workDisplayTitle } from '../../shared/displayTitle';
 import { EpisodeEditButton } from './EpisodeEdit';
 import { YuCineLogo } from './YuCineLogo';
 
@@ -212,7 +212,7 @@ const VideoCard: React.FC<{
             </span>
           )}
         </div>
-        <p className="yc-card-title text-[13.5px] font-semibold text-[var(--yc-text)]">{item.title}</p>
+        <p className="yc-card-title text-[13.5px] font-semibold text-[var(--yc-text)]">{workDisplayTitle(item)}</p>
         <div className="mt-1 flex h-6 items-center gap-2 text-[11.5px] yc-muted">
           <span className="shrink-0 font-mono-num">{item.year || '\u00a0'}</span>
           {label && (
@@ -457,7 +457,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         {heroItem && (
           <div className="absolute inset-x-0 bottom-0 z-10 px-4 pb-7 pr-16 sm:px-7 sm:pr-20">
             <p className="text-[11px] font-bold uppercase tracking-[0.24em] text-violet-300">Destaques</p>
-            <h2 className="mt-1.5 line-clamp-2 max-w-[92%] font-display text-[38px] font-bold leading-[0.98] tracking-tight text-white drop-shadow sm:text-[54px]">{heroItem.title}</h2>
+            <h2 className="mt-1.5 line-clamp-2 max-w-[92%] font-display text-[38px] font-bold leading-[0.98] tracking-tight text-white drop-shadow sm:text-[54px]">{workDisplayTitle(heroItem)}</h2>
             <p className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] font-medium text-white/90">
               {[heroItem.year, isSeriesItem(heroItem) ? 'Série' : 'Filme', heroItem.genre || heroItem.audioType].filter(Boolean).map((part, index) => (
                 <React.Fragment key={`${part}-${index}`}>
@@ -467,7 +467,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               ))}
             </p>
             <div className="mt-4 flex items-center gap-2.5">
-              <button type="button" onClick={() => onPlay(heroItem, heroItems)} className="inline-flex h-11 items-center gap-2 rounded-full bg-gradient-to-r from-white to-violet-200 px-5 text-[14px] font-bold text-black shadow-lg shadow-black/40 transition active:scale-95">
+              <button type="button" onClick={() => onPlay(heroItem, heroItems, 0)} className="inline-flex h-11 items-center gap-2 rounded-full bg-gradient-to-r from-white to-violet-200 px-5 text-[14px] font-bold text-black shadow-lg shadow-black/40 transition active:scale-95">
                 <Info className="h-4 w-4" /><span>Detalhes</span>
               </button>
               <button type="button" onClick={() => onToggleFavorite(heroItem)} aria-label={heroIsFavorite ? 'Remover dos favoritos' : 'Adicionar aos favoritos'} className="flex h-11 w-11 items-center justify-center rounded-full border border-white/25 bg-black/35 text-white backdrop-blur-xl transition active:scale-95">

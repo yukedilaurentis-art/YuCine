@@ -3,7 +3,7 @@ import { Bookmark, ChevronLeft, Clock, ListVideo, Play, Plus, Trash2 } from 'luc
 import type { UserWatchList, VideoItem, WatchProgress } from '../../shared/types';
 import { formatDuration, formatRemaining } from '../lib/format';
 import { VideoPoster } from './VideoPoster';
-import { progressDisplayTitle } from '../../shared/displayTitle';
+import { progressDisplayTitle, workDisplayTitle } from '../../shared/displayTitle';
 import { EpisodeEditButton } from './EpisodeEdit';
 import { YuCineLogo } from './YuCineLogo';
 
@@ -144,7 +144,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                       <VideoPoster src={item.posterUrl} title={item.title} year={item.year} customPoster={item.posterIsCustom} officialPosterOnly directPosterIsOfficial={item.source === 'catalog'} preferWebPoster={Boolean(item.episodes?.length || item.posterSearchTitle)} webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title} aspect="video" className="h-full w-full" />
                     </div>
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-[14px] font-semibold text-[var(--yc-text)]">{item.title}</p>
+                      <p className="truncate text-[14px] font-semibold text-[var(--yc-text)]">{workDisplayTitle(item)}</p>
                       <p className="truncate text-[12px] yc-muted">
                         {[item.episodes?.length ? `${item.episodes.length} ${item.episodes.length === 1 ? 'episódio' : 'episódios'}` : item.duration > 0 ? formatDuration(item.duration) : '', item.year, item.genre, item.audioType].filter(Boolean).join(' · ')}
                       </p>
@@ -209,7 +209,7 @@ export const LibraryScreen: React.FC<LibraryScreenProps> = ({
                           <VideoPoster src={item.posterUrl} title={item.title} year={item.year} customPoster={item.posterIsCustom} officialPosterOnly directPosterIsOfficial={item.source === 'catalog'} preferWebPoster={Boolean(item.episodes?.length || item.posterSearchTitle)} webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title} aspect="video" className="h-full w-full" />
                         </div>
                         <div className="min-w-0 flex-1">
-                          <p className="truncate text-[14px] font-semibold text-[var(--yc-text)]">{item.title}</p>
+                          <p className="truncate text-[14px] font-semibold text-[var(--yc-text)]">{workDisplayTitle(item)}</p>
                           <p className="truncate text-[12px] yc-muted">{[item.episodes?.length ? `${item.episodes.length} ${item.episodes.length === 1 ? 'episódio' : 'episódios'}` : '', item.year, item.genre, item.audioType].filter(Boolean).join(' · ')}</p>
                         </div>
                       </button>

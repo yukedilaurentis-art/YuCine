@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { workDisplayTitle } from '../../shared/displayTitle';
 import { Check, ChevronRight, Info, Plus, Search } from 'lucide-react';
 import type { VideoItem } from '../../shared/types';
 import type { CatalogGenreRow } from '../lib/catalog';
@@ -20,7 +21,7 @@ interface CinemaScreenProps {
   genres: CatalogGenreRow[];
   favorites: VideoItem[];
   loading: boolean;
-  onPlay: (video: VideoItem, queue?: VideoItem[]) => void;
+  onPlay: (video: VideoItem, queue?: VideoItem[], startAt?: number) => void;
   onToggleFavorite: (video: VideoItem) => void;
   onOpenSearch: () => void;
   onOpenProfile: () => void;
@@ -85,7 +86,7 @@ const Card: React.FC<{
         />
       </div>
     </div>
-    <p className="yc-card-title text-[13.5px] font-semibold text-[var(--yc-text)]">{item.title}</p>
+    <p className="yc-card-title text-[13.5px] font-semibold text-[var(--yc-text)]">{workDisplayTitle(item)}</p>
     <p className="mt-1 h-5 truncate text-[11.5px] yc-muted">
       {[item.year, item.rating ? `★ ${item.rating.toFixed(1).replace('.', ',')}` : '', item.genre].filter(Boolean).join(' · ')}
     </p>
@@ -225,12 +226,12 @@ export const CinemaScreen: React.FC<CinemaScreenProps> = ({
             <p className="text-[11px] font-bold uppercase tracking-[0.24em] text-violet-300">
               {tab === 'soon' ? 'Em breve' : isSeries(hero) ? 'Séries em alta' : 'Lançamentos'}
             </p>
-            <h2 className="mt-1.5 line-clamp-2 max-w-[94%] font-display text-[40px] font-bold leading-[0.98] tracking-tight text-white drop-shadow sm:text-[56px]">{hero.title}</h2>
+            <h2 className="mt-1.5 line-clamp-2 max-w-[94%] font-display text-[40px] font-bold leading-[0.98] tracking-tight text-white drop-shadow sm:text-[56px]">{workDisplayTitle(hero)}</h2>
             <p className="mt-2.5 text-[12.5px] font-medium text-white/90">
               {[hero.year, isSeries(hero) ? 'Série' : 'Filme', hero.genre].filter(Boolean).join(' · ')}
             </p>
             <div className="mt-4 flex items-center gap-2.5">
-              <button type="button" onClick={() => onPlay(hero, heroPool)} className="inline-flex h-11 items-center gap-2 rounded-full bg-gradient-to-r from-white to-violet-200 px-5 text-[14px] font-bold text-black shadow-lg shadow-black/40 transition active:scale-95">
+              <button type="button" onClick={() => onPlay(hero, heroPool, 0)} className="inline-flex h-11 items-center gap-2 rounded-full bg-gradient-to-r from-white to-violet-200 px-5 text-[14px] font-bold text-black shadow-lg shadow-black/40 transition active:scale-95">
                 <Info className="h-4 w-4" /><span>Detalhes</span>
               </button>
               <button type="button" onClick={() => onToggleFavorite(hero)} aria-label={heroFavorite ? 'Remover dos favoritos' : 'Adicionar aos favoritos'} className="flex h-11 w-11 items-center justify-center rounded-full border border-white/25 bg-black/35 text-white backdrop-blur-xl transition active:scale-95">

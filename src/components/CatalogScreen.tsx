@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { workDisplayTitle } from '../../shared/displayTitle';
 import { Bookmark, Check, ChevronLeft, Heart, Play, Star } from 'lucide-react';
 import type { UserWatchList, VideoItem, WatchProgress } from '../../shared/types';
 import { enrichCatalogItem, fetchCatalogEpisodes, type CatalogEpisode } from '../lib/catalog';
@@ -6,6 +7,7 @@ import { sameWork } from '../lib/catalogLink';
 import { formatDuration } from '../lib/format';
 import { VideoPoster } from './VideoPoster';
 import { PlayerControls } from './PlayerControls';
+import { EpisodeEditButton } from './EpisodeEdit';
 
 // Tela do catálogo, tipo Stremio/Letterboxd: capa, nome, ano, gênero,
 // sinopse, avaliar, favoritar, lista e editar. Filme: Assistir só com
@@ -25,6 +27,9 @@ interface CatalogScreenProps {
   history?: WatchProgress[];
   onBack: () => void;
   onWatch: (video: VideoItem, queue?: VideoItem[], startAt?: number) => void;
+  onSearchSource?: () => void;
+  onOpenWork?: (video: VideoItem, queue?: VideoItem[]) => void;
+  onEditEpisode?: (item: VideoItem) => void;
   onToggleFavorite?: (item: VideoItem) => void;
   onToggleListVideo?: (listId: string, item: VideoItem) => void;
   onCreateListWithVideo?: (name: string, item: VideoItem) => void;
@@ -43,6 +48,9 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
   history = [],
   onBack,
   onWatch,
+  onSearchSource,
+  onOpenWork,
+  onEditEpisode,
   onToggleFavorite,
   onToggleListVideo,
   onCreateListWithVideo,
@@ -86,7 +94,7 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
       if (alive) setEnriching(false);
       if (alive) setItem((prev) => ({
         ...enriched,
-        title: prev.title,
+        title: prev.titleIsCustom ? prev.title : enriched.title,
         titleIsCustom: prev.titleIsCustom,
         posterUrl: prev.posterIsCustom ? prev.posterUrl : enriched.posterUrl,
         posterIsCustom: prev.posterIsCustom,
@@ -172,8 +180,10 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
       || ((episode.seasonNumber || 1) === (resumeEntry.seasonNumber || 1)
         && episode.episodeNumber === resumeEntry.episodeNumber))
     : undefined;
-  const playTarget = isSeries ? (resumeEpisode || firstSourceEpisode) : movieSource;
-  const playStartAt = resumeEntry && playTarget ? resumeEntry.positionSec : undefined;
+  // Play do meio: série com fonte carrega logo o primeiro episódio;
+  // filme toca a fonte. Continuar fica no episódio/card próprio.
+  const playTarget = isSeries ? firstSourceEpisode : movieSource;
+  const playStartAt = !isSeries && resumeEntry && playTarget ? resumeEntry.positionSec : undefined;
   useEffect(() => {
     if (!pendingCenterPlay) return;
     const t = window.setTimeout(() => { setPendingCenterPlay(false); setCenterPlaySawSearch(false); }, 65000);
@@ -297,7 +307,7 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
                 if (el) el.currentTime = seconds;
                 setTrailerTime(seconds);
               }}
-              onNext={() => recommendationItems[0] && onWatch(recommendationItems[0], recommendationItems)}
+              onNext={() => recommendationItems[0] && (onOpenWork ? onOpenWork(recommendationItems[0], recommendationItems) : onWatch(recommendationItems[0], recommendationItems))}
               onMinimize={() => { trailerRef.current?.pause(); setTrailerOpen(false); setLocked(false); }}
               onCast={castTrailer}
               onToggleLock={() => { setLocked((value) => !value); setLockVisible(true); setControlsVisible(true); }}
@@ -317,13 +327,16 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
               <button type="button" aria-label="Voltar" onClick={onBack} className="mt-3 flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/20 bg-black/35 text-white backdrop-blur-xl">
                 <ChevronLeft className="h-5 w-5" />
               </button>
+              <span className="relative mt-3 h-10 w-10 shrink-0">
+                <EpisodeEditButton item={item} onEditEpisode={onEditEpisode} className="!right-0 !top-0 h-10 w-10" />
+              </span>
             </div>
             <button
               type="button"
-              aria-label={playStartAt ? 'Continuar assistindo' : 'Assistir'}
+              aria-label={isSeries && playTarget ? 'Assistir ao primeiro episódio' : playStartAt ? 'Continuar assistindo' : 'Assistir'}
               onClick={() => {
                 if (playTarget) onWatch(playTarget, isSeries ? sourceQueue : undefined, playStartAt);
-                else { setPendingCenterPlay(true); onWatch(item); }
+                else { setPendingCenterPlay(true); if (onSearchSource) onSearchSource(); else onWatch(item); }
               }}
               className="absolute left-1/2 top-1/2 flex h-16 w-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-white/30 bg-black/45 text-white backdrop-blur-xl transition active:scale-95"
             >
@@ -358,7 +371,7 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
         </div>
 
         <div>
-          <h2 className="font-display text-[30px] font-bold leading-tight text-[var(--yc-text)]">{item.title}</h2>
+          <h2 className="font-display text-[30px] font-bold leading-tight text-[var(--yc-text)]">{workDisplayTitle(item)}</h2>
           <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[12.5px] yc-muted font-mono-num">
             <span>{[item.year, isSeries ? 'Série' : 'Filme', item.genre, !isSeries && item.duration > 0 ? formatDuration(item.duration) : '', isSeries && displayEpisodes.length ? `${displayEpisodes.length} episódios` : ''].filter(Boolean).join(' · ')}</span>
             {item.rating ? <span className="inline-flex items-center gap-1 rounded-full border border-[var(--yc-border)] px-2 py-0.5 text-[var(--yc-text)]"><Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />{item.rating.toFixed(1).replace('.', ',')}</span> : null}
@@ -499,11 +512,11 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
             <h3 className="font-display text-[21px] font-semibold text-[var(--yc-text)]">Mais recomendações</h3>
             <div className="grid grid-cols-3 gap-3 sm:grid-cols-4">
               {recommendationItems.map((candidate) => (
-                <button key={candidate.videoKey} type="button" onClick={() => onWatch(candidate, recommendationItems)} className="min-w-0 text-left">
+                <button key={candidate.videoKey} type="button" onClick={() => onOpenWork ? onOpenWork(candidate, recommendationItems) : onWatch(candidate, recommendationItems)} className="min-w-0 text-left">
                   <span className="block aspect-[3/4] overflow-hidden rounded-[16px] border border-[var(--yc-border)] bg-black/20">
                     <VideoPoster src={candidate.posterUrl} title={candidate.title} year={candidate.year} officialPosterOnly directPosterIsOfficial={candidate.source === 'catalog'} webPosterTitle={candidate.posterSearchTitle || candidate.title} aspect="poster" className="h-full w-full" />
                   </span>
-                  <span className="yc-card-title text-[12.5px] font-semibold text-[var(--yc-text)]">{candidate.title}</span>
+                  <span className="yc-card-title text-[12.5px] font-semibold text-[var(--yc-text)]">{workDisplayTitle(candidate)}</span>
                   <span className="mt-0.5 block text-[11px] yc-muted">{candidate.year}</span>
                 </button>
               ))}

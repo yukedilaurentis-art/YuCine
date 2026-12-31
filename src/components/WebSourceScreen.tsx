@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { workDisplayTitle } from '../../shared/displayTitle';
 import { ChevronLeft, Globe, Loader2, Play, Search } from 'lucide-react';
 import type { SeriesOverride, VideoItem, WebSource } from '../../shared/types';
 import { groupDuplicateVideos, withoutTooShortVideos } from '../lib/dedupe';
@@ -19,8 +20,8 @@ function normalized(text: string): string {
   return text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 }
 
-// Abrir a fonte mostra as mídias dela dentro do YuCine: filme toca no
-// player novo, série abre os episódios. O catálogo só empresta nome
+// Abrir a fonte mostra as mídias dela dentro do YuCine: tocar numa
+// obra abre o mesmo detalhe atual, com a fonte dentro. O catálogo só empresta nome
 // brasileiro/capa quando casa; sem catálogo, a mídia da fonte aparece
 // e toca do mesmo jeito. Sem lapisinho aqui: edição é só do Telegram.
 export const WebSourceScreen: React.FC<WebSourceScreenProps> = ({
@@ -71,9 +72,9 @@ export const WebSourceScreen: React.FC<WebSourceScreenProps> = ({
       onPlay(item, displayItems);
       return;
     }
-    // Filme associado ao catálogo toca direto pela fonte, sem depender
-    // de abrir a tela do catálogo antes.
-    onPlay(item.linkedSource || item, displayItems);
+    // Mesmo layout atual do detalhe para qualquer fonte; o play do
+    // meio lá dentro toca a fonte/primeiro episódio.
+    onPlay(item, displayItems);
   };
 
   return (
@@ -155,7 +156,7 @@ export const WebSourceScreen: React.FC<WebSourceScreenProps> = ({
                     </span>
                   </span>
                   <span className="mt-2 block truncate text-[13.5px] font-semibold leading-tight text-[var(--yc-text)]">
-                    {item.title}
+                    {workDisplayTitle(item)}
                   </span>
                   {detail && (
                     <span className="mt-0.5 block truncate text-[12px] yc-muted">{detail}</span>

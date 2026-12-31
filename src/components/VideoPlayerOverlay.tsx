@@ -20,7 +20,7 @@ import { VideoPoster } from './VideoPoster';
 import { EpisodeEditButton } from './EpisodeEdit';
 import { prefetchVideoStart, refreshMediaToken, withFreshMediaToken } from '../lib/api';
 import { PlayerControls } from './PlayerControls';
-import { episodeDisplayTitle } from '../../shared/displayTitle';
+import { episodeDisplayTitle, workDisplayTitle } from '../../shared/displayTitle';
 
 interface VideoPlayerOverlayProps {
   video: VideoItem;
@@ -945,7 +945,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
                     <VideoPoster src={item.posterUrl} title={item.seriesTitle || item.title} year={item.year} customPoster={item.posterIsCustom} officialPosterOnly directPosterIsOfficial={item.source === 'catalog'} webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title} aspect="video" className="h-full w-full" />
                   </div>
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-[14px] font-semibold text-[var(--yc-text)]">{isSeriesQueue ? episodeLabel(item) : item.title}</p>
+                    <p className="truncate text-[14px] font-semibold text-[var(--yc-text)]">{isSeriesQueue ? episodeLabel(item) : workDisplayTitle(item)}</p>
                     <p className="truncate text-[12px] yc-muted font-mono-num">
                       {[item.audioType, item.channelName, item.duration > 0 ? formatDuration(item.duration) : '']
                         .filter(Boolean)

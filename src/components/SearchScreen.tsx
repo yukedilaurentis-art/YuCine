@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { workDisplayTitle } from '../../shared/displayTitle';
 import { Loader2, Search, X } from 'lucide-react';
 import type { VideoItem } from '../../shared/types';
 import type { CatalogGenreRow } from '../lib/catalog';
@@ -62,7 +63,7 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
             className="w-full transition-transform duration-300 group-hover:scale-[1.03]"
           />
         </div>
-        <p className="yc-card-title text-[13.5px] font-semibold text-[var(--yc-text)]">{item.title}</p>
+        <p className="yc-card-title text-[13.5px] font-semibold text-[var(--yc-text)]">{workDisplayTitle(item)}</p>
         <div className="yc-card-sub flex items-center gap-1.5 text-[12px] yc-muted">
           <span className="truncate">
             {[item.year, item.source !== 'catalog' ? item.channelName : item.catalogKind === 'series' ? 'Série' : 'Filme', item.genre]

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { workDisplayTitle } from '../../shared/displayTitle';
 import { ChevronLeft, EyeOff, Loader2, Tv } from 'lucide-react';
 import type { ChannelItem, SeriesOverride, VideoItem } from '../../shared/types';
 import { fetchPublicCatalog, fetchTelegramChannelVideos } from '../lib/api';
@@ -270,7 +271,7 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
                         </span>
                       )}
                     </div>
-                    <p className="yc-card-title text-[13.5px] font-semibold text-[var(--yc-text)]">{item.title}</p>
+                    <p className="yc-card-title text-[13.5px] font-semibold text-[var(--yc-text)]">{workDisplayTitle(item)}</p>
                     <p className="yc-card-sub text-[11.5px] yc-muted">{[item.year, item.audioType].filter(Boolean).join(' · ') || '\u00a0'}</p>
                   </button>
                   <EpisodeEditButton item={item} onEditEpisode={onEditEpisode} />

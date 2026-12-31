@@ -36,7 +36,7 @@ import type {
 import { formatDuration, formatRemaining } from '../lib/format';
 import { isVerifiedAccount } from '../lib/verified';
 import { VideoPoster } from './VideoPoster';
-import { progressDisplayTitle } from '../../shared/displayTitle';
+import { progressDisplayTitle, workDisplayTitle } from '../../shared/displayTitle';
 import { YuCineLogo } from './YuCineLogo';
 
 export type ProfileSubpage =
@@ -401,7 +401,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
                                   <VideoPoster src={item.posterUrl} title={item.title} year={item.year} customPoster={item.posterIsCustom} officialPosterOnly directPosterIsOfficial={item.source === 'catalog'} preferWebPoster={Boolean(item.episodes?.length || item.posterSearchTitle)} webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title} aspect="video" className="h-full w-full" />
                                 </div>
                                 <div className="min-w-0 flex-1">
-                                  <p className="truncate text-[14.5px] font-semibold text-[var(--yc-text)]">{item.title}</p>
+                                  <p className="truncate text-[14.5px] font-semibold text-[var(--yc-text)]">{workDisplayTitle(item)}</p>
                                   {item.episodes?.length ? (
                                     <p className="mt-0.5 text-[12px] yc-muted font-mono-num">{item.episodes.length} {item.episodes.length === 1 ? 'episódio' : 'episódios'}</p>
                                   ) : item.duration > 0 && (
@@ -444,7 +444,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
                         <VideoPoster src={item.posterUrl} title={item.title} year={item.year} customPoster={item.posterIsCustom} officialPosterOnly directPosterIsOfficial={item.source === 'catalog'} preferWebPoster={Boolean(item.episodes?.length || item.posterSearchTitle)} webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title} aspect="video" className="h-full w-full" />
                       </div>
                       <div className="min-w-0 flex-1">
-                        <p className="truncate text-[14.5px] font-semibold text-[var(--yc-text)]">{item.title}</p>
+                        <p className="truncate text-[14.5px] font-semibold text-[var(--yc-text)]">{workDisplayTitle(item)}</p>
                         <p className="mt-0.5 text-[12px] yc-muted font-mono-num">
                           {[item.episodes?.length ? `${item.episodes.length} ${item.episodes.length === 1 ? 'episódio' : 'episódios'}` : '', item.year, item.genre, item.audioType, !item.episodes?.length && item.duration > 0 ? formatDuration(item.duration) : '']
                             .filter(Boolean)
