@@ -11,6 +11,23 @@ async function authHeaders(): Promise<Record<string, string>> {
   };
 }
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function fetchWithRetry(input: string, init: RequestInit, attempts = 3): Promise<Response> {
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    try {
+      const res = await fetch(input, init);
+      if (res.ok || attempt === attempts - 1) return res;
+    } catch (err) {
+      lastError = err;
+      if (attempt === attempts - 1) throw err;
+    }
+    await sleep(700 * (attempt + 1));
+  }
+  throw lastError instanceof Error ? lastError : new Error('Falha de rede.');
+}
+
 let cachedMediaToken: string | null = null;
 let cachedMediaTokenAt = 0;
 const MEDIA_TOKEN_CACHE_MS = 4 * 60 * 60 * 1000; // 4 hours (server validity is 6h)
@@ -71,11 +88,16 @@ export async function fetchTelegramStatus(envelope?: {
   username?: string;
   connectedAt?: string;
 }): Promise<TelegramStatus> {
-  const res = await fetch('/api/telegram/status', {
-    method: 'POST',
-    headers: await authHeaders(),
-    body: JSON.stringify(envelope || {}),
-  });
+  let res: Response;
+  try {
+    res = await fetchWithRetry('/api/telegram/status', {
+      method: 'POST',
+      headers: await authHeaders(),
+      body: JSON.stringify(envelope || {}),
+    });
+  } catch {
+    return { configured: false, connected: false };
+  }
   if (!res.ok) return { configured: false, connected: false };
   return (await res.json()) as TelegramStatus;
 }
@@ -127,9 +149,12 @@ export async function requestTelegramDisconnect(): Promise<void> {
 }
 
 export async function fetchTelegramChannels(): Promise<ChannelItem[]> {
-  const res = await fetch('/api/telegram/channels', {
-    headers: await authHeaders(),
-  });
+  let res: Response;
+  try {
+    res = await fetchWithRetry('/api/telegram/channels', { headers: await authHeaders() });
+  } catch {
+    return [];
+  }
   if (!res.ok) return [];
   const data = (await res.json()) as { channels?: ChannelItem[] };
   const channels = data.channels || [];
@@ -147,9 +172,16 @@ export async function fetchTelegramChannelVideos(
     offsetId: String(offsetId),
     limit: String(limit),
   });
-  const res = await fetch(`/api/telegram/channels/${encodeURIComponent(channelId)}/videos?${params.toString()}`, {
-    headers: await authHeaders(),
-  });
+  let res: Response;
+  try {
+    res = await fetchWithRetry(
+      `/api/telegram/channels/${encodeURIComponent(channelId)}/videos?${params.toString()}`,
+      { headers: await authHeaders() },
+      2
+    );
+  } catch {
+    return { items: [], nextOffsetId: 0 };
+  }
   if (!res.ok) return { items: [], nextOffsetId: 0 };
   const data = (await res.json()) as { items: VideoItem[]; nextOffsetId: number; channel?: ChannelItem };
   if (data.items[0]?.streamUrl) captureTokenFromUrl(data.items[0].streamUrl);
@@ -159,9 +191,12 @@ export async function fetchTelegramChannelVideos(
 export async function searchTelegramApi(query: string, channelId?: string): Promise<VideoItem[]> {
   const params = new URLSearchParams({ q: query });
   if (channelId) params.set('channelId', channelId);
-  const res = await fetch(`/api/telegram/search?${params.toString()}`, {
-    headers: await authHeaders(),
-  });
+  let res: Response;
+  try {
+    res = await fetchWithRetry(`/api/telegram/search?${params.toString()}`, { headers: await authHeaders() }, 2);
+  } catch {
+    return [];
+  }
   if (!res.ok) return [];
   const data = (await res.json()) as { items?: VideoItem[] };
   const items = data.items || [];
