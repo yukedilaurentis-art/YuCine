@@ -405,15 +405,24 @@ export function normalizeWebSources(raw: unknown): WebSource[] {
     }
     const now = Date.now();
     const realItems = items.filter(isRealSourceWork);
+    const sourceKind = e.sourceKind === 'pdf' || e.sourceKind === 'pdf-file'
+      ? e.sourceKind
+      : /\/pdf-import\//.test(url) ? 'pdf-file' as const : 'website' as const;
+    const pdfLinkCount = clamp(Math.round(Number(e.pdfLinkCount || 0)), 0, 100000000);
     out.push({
       id,
       title,
       url,
       host,
+      sourceKind,
+      pdfLinkCount: pdfLinkCount || undefined,
       items: realItems,
       driveIndex,
       driveLinkCount: driveIndex.length,
-      linkCount: driveIndex.length + realItems.filter((item) => item.source === 'website').length,
+      linkCount: Math.max(
+        clamp(Math.round(Number(e.linkCount || 0)), 0, 100000000),
+        driveIndex.length + realItems.filter((item) => item.source === 'website').length,
+      ),
       driveIndexUpdatedAt: clamp(Math.round(Number(e.driveIndexUpdatedAt || now)), 0, 4102444800000),
       driveIndexComplete: e.driveIndexComplete === true,
       addedAt: clamp(Math.round(Number(e.addedAt || now)), 0, 4102444800000),

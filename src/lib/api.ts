@@ -460,3 +460,74 @@ export async function indexWebSources(
     return res.ok && data?.ok && Array.isArray(data.driveIndexes) ? data.driveIndexes.map((entry) => ({ ...entry, items: (entry.items || []).filter(isRealSourceWork) })) : [];
   } catch { return []; }
 }
+
+export interface PdfImportStats {
+  pdfLinkCount: number;
+  mediaLinkCount: number;
+  videoCount: number;
+  indexing: boolean;
+}
+
+// Importar PDF: um PDF = uma fonte só, com todos os links/vídeos dentro
+// dela. Arquivo do aparelho ou link do PDF; progresso real do envio e
+// contagem real de links/vídeos achados.
+export async function importPdfSource(
+  input: { file?: File; url?: string },
+  onProgress?: (text: string) => void,
+): Promise<{ ok: true; source: WebSource; stats: PdfImportStats } | { ok: false; error: string }> {
+  const parse = (data: unknown, status: number) => {
+    const d = data as {
+      ok?: boolean; source?: WebSource; error?: string;
+      pdfLinkCount?: number; mediaLinkCount?: number; videoCount?: number; indexing?: boolean;
+    } | null;
+    if (status >= 200 && status < 300 && d?.ok && d.source) {
+      const source = normalizeWebSources([d.source])[0] || { ...d.source, items: [] };
+      return {
+        ok: true as const,
+        source,
+        stats: {
+          pdfLinkCount: Number(d.pdfLinkCount || source.pdfLinkCount || 0),
+          mediaLinkCount: Number(d.mediaLinkCount || source.linkCount || 0),
+          videoCount: Number(d.videoCount || source.items.length || 0),
+          indexing: Boolean(d.indexing),
+        },
+      };
+    }
+    return { ok: false as const, error: d?.error || 'Não consegui ler esse PDF agora.' };
+  };
+  try {
+    if (input.file) {
+      onProgress?.('Enviando o PDF…');
+      const headers = await authHeaders();
+      return await new Promise((resolve) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', '/api/web-source/import-pdf');
+        xhr.setRequestHeader('Content-Type', 'application/pdf');
+        xhr.setRequestHeader('X-File-Name', encodeURIComponent(input.file!.name || 'PDF'));
+        if (headers.Authorization) xhr.setRequestHeader('Authorization', headers.Authorization);
+        xhr.upload.onprogress = (event) => {
+          if (event.lengthComputable && event.total > 0) {
+            const pct = Math.min(100, Math.round((event.loaded / event.total) * 100));
+            onProgress?.(pct >= 100 ? 'Lendo os links do PDF…' : `Enviando o PDF… ${pct}%`);
+          }
+        };
+        xhr.onload = () => {
+          let data: unknown = null;
+          try { data = JSON.parse(xhr.responseText || 'null'); } catch { /* erro abaixo */ }
+          resolve(parse(data, xhr.status));
+        };
+        xhr.onerror = () => resolve({ ok: false, error: 'Não consegui enviar esse PDF agora.' });
+        xhr.send(input.file);
+      });
+    }
+    onProgress?.('Lendo os links do PDF…');
+    const res = await fetch('/api/web-source/import-pdf', {
+      method: 'POST',
+      headers: await authHeaders(),
+      body: JSON.stringify({ url: input.url || '' }),
+    });
+    return parse(await res.json().catch(() => null), res.status);
+  } catch {
+    return { ok: false, error: 'Não consegui ler esse PDF agora.' };
+  }
+}
