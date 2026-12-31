@@ -752,10 +752,17 @@ function YuCineApp() {
       })
       .slice(0, 24);
   }, [openCatalog, searchResults, catalogPool]);
-  const linkedHomeItems = useMemo(
-    () => linkSourceItems(homeCombined, catalogPool, effectiveSeriesOverrides),
-    [homeCombined, catalogPool, effectiveSeriesOverrides]
-  );
+  const linkedHomeItems = useMemo(() => {
+    const linked = linkSourceItems(homeCombined, catalogPool, effectiveSeriesOverrides);
+    const byWork = new Map<string, VideoItem>();
+    for (const item of linked) {
+      const key = item.catalogKey || item.seriesKey || normalizeMediaKey(item.seriesTitle || item.title, item.year);
+      const previous = byWork.get(key);
+      const score = (v: VideoItem) => Number(Boolean(v.posterIsCustom)) * 100 + Number(Boolean(v.posterUrl)) * 40 + (v.episodes?.length || 0);
+      if (!previous || score(item) > score(previous)) byWork.set(key, item);
+    }
+    return [...byWork.values()];
+  }, [homeCombined, catalogPool, effectiveSeriesOverrides]);
   useEffect(() => {
     for (const item of [
       ...linkedHomeItems,
@@ -882,8 +889,9 @@ function YuCineApp() {
       webSourcesRef.current = next; saveWebSourcesLocal(next);
       setPrefs((prev) => ({ ...prev, webSources: next }));
       // Drive: indice progressivo em segundo plano, sem travar.
-      for (const waitMs of [8000, 8000, 15000]) {
-        const indexes = await indexWebSources(webSourcesRef.current.map((x) => ({ url: x.url, driveIndex: x.driveIndex || [] })), waitMs, force);
+      let previousSignature = '';
+      for (;;) {
+        const indexes = await indexWebSources(webSourcesRef.current.map((x) => ({ url: x.url, driveIndex: x.driveIndex || [] })), 8000, force);
         if (!indexes.length) break;
         ok = true;
         next = webSourcesRef.current.map((source) => {
@@ -892,12 +900,16 @@ function YuCineApp() {
           const byKey = new Map((source.driveIndex || []).map((e) => [`${e.kind}:${e.id}`, e]));
           for (const e of upd.entries || []) byKey.set(`${e.kind}:${e.id}`, e);
           const driveIndex = [...byKey.values()];
-          return { ...source, driveIndex, driveLinkCount: driveIndex.length, driveIndexComplete: Boolean(upd.complete), driveIndexUpdatedAt: Date.now(), updatedAt: Date.now() };
+          const items = [...new Map([...source.items, ...(upd.items || [])].map((item: VideoItem) => [item.videoKey, item])).values()];
+          return { ...source, items, driveIndex, driveLinkCount: driveIndex.length, driveIndexComplete: Boolean(upd.complete && upd.materializedComplete), driveIndexUpdatedAt: Date.now(), updatedAt: Date.now() };
         });
         webSourcesRef.current = next; saveWebSourcesLocal(next);
         setPrefs((prev) => ({ ...prev, webSources: next }));
-        if (indexes.every((e: any) => e.complete)) break;
-        await new Promise((r) => setTimeout(r, 2000));
+        const signature = indexes.map((e: any) => `${e.entries?.length || 0}:${e.items?.length || 0}:${e.complete}:${e.materializedComplete}`).join('|');
+        if (indexes.every((e: any) => e.complete && e.materializedComplete)) break;
+        if (signature === previousSignature && !indexes.some((e: any) => e.indexing)) break;
+        previousSignature = signature;
+        await new Promise((r) => setTimeout(r, 1500));
       }
       if (auth.currentUser && !auth.currentUser.isAnonymous) {
         void saveUserPreferences(auth.currentUser.uid, { webSources: webSourcesRef.current }).catch(() => undefined);
@@ -1899,6 +1911,8 @@ function YuCineApp() {
     if (!source) return { ok: true };
     const next = mergeWebSourceLists(prefs.webSources || [], [source]);
     await handleUpdatePrefs({ webSources: next });
+    webSourcesRef.current = next;
+    void refreshAllSources(true);
     return { ok: true };
   };
 
@@ -1918,6 +1932,9 @@ function YuCineApp() {
     if (!fresh) return { ok: true };
     const next = (prefs.webSources || []).map((item) => item.id === source.id ? fresh : item);
     await handleUpdatePrefs({ webSources: next });
+    webSourcesRef.current = next;
+    // Atualizar = como acabou de colocar: revarre site e Drive inteiro.
+    await refreshAllSources(true);
     return { ok: true };
   };
 
@@ -2059,6 +2076,7 @@ function YuCineApp() {
             setActiveTab('channels');
           }}
           onOpenProfile={() => setActiveTab('profile')}
+          onEditEpisode={(item) => setEditingItem(item)}
           onOpenLibrary={(section) => {
             setLibraryTab(section);
             setLibraryTabNonce((n) => n + 1);
@@ -2126,6 +2144,7 @@ function YuCineApp() {
           onOpenTelegramSettings={() => setSettingsOpen('telegram')}
           seriesOverrides={effectiveSeriesOverrides}
           catalogItems={catalogPool}
+          onEditEpisode={(item) => setEditingItem(item)}
         />
         </div>
       )}
@@ -2326,6 +2345,7 @@ function YuCineApp() {
           onBack={() => setOpenSeries(null)}
           onPlayEpisode={(episode, episodes) => void handlePlayVideo(episode, episodes)}
           onSaveOverride={handleSaveSeriesOverride}
+          onEditEpisode={(item) => setEditingItem(item)}
           isFavorite={savedFavorites.some((fav) => sameSavedItem(fav, openSeries))}
           onToggleFavorite={(series) => void handleToggleFavorite(series)}
           lists={visibleSavedLists}
