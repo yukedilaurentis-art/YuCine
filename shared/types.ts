@@ -11,7 +11,7 @@ export const ACCENT_COLORS: Record<AccentColor, { hex: string; rgb: string }> = 
   red: { hex: '#dc2626', rgb: '220 38 38' },
 };
 
-export type VideoSource = 'telegram' | 'archive' | 'wikimedia' | 'mec' | 'nasa' | 'pexels' | 'pixabay';
+export type VideoSource = 'telegram' | 'drive' | 'archive' | 'wikimedia' | 'mec' | 'nasa' | 'pexels' | 'pixabay';
 
 export type AudioType = 'Dublado' | 'Legendado';
 
