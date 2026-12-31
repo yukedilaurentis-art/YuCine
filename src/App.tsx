@@ -27,7 +27,6 @@ import { LibraryScreen, type LibraryTab } from './components/LibraryScreen';
 import { LoginScreen } from './components/LoginScreen';
 import { ProfileScreen } from './components/ProfileScreen';
 import { SearchScreen } from './components/SearchScreen';
-import { SeriesScreen } from './components/SeriesScreen';
 import { CatalogScreen } from './components/CatalogScreen';
 import { CinemaScreen } from './components/CinemaScreen';
 import { fetchCatalogHome, getCachedCatalogHome, getCachedCatalogSearch, searchCatalog, type CatalogHome } from './lib/catalog';
@@ -246,7 +245,7 @@ function getInitialAccent(): AccentColor {
 }
 
 
-const HOME_SNAPSHOT_KEY = 'yucine-home-snapshot-v2'; // v2 limpa snapshot velho sem capas
+const HOME_SNAPSHOT_KEY = 'yucine-home-snapshot-v3'; // v3 invalida snapshot com título em inglês
 const SESSION_HINT_KEY = 'yucine-session-hint';
 interface HomeSnapshot { uid?: string; name?: string; username?: string; photo?: string; tgChannels: ChannelItem[]; homeTgVideos: VideoItem[]; publicSources: ChannelItem[]; homePublicVideos: VideoItem[]; favorites: VideoItem[]; history: WatchProgress[]; }
 function readHomeSnapshot(): HomeSnapshot | null {
@@ -345,7 +344,6 @@ function YuCineApp() {
   const [playerQueue, setPlayerQueue] = useState<VideoItem[]>([]);
   const [playerStartAt, setPlayerStartAt] = useState(0);
   const [playerExpanded, setPlayerExpanded] = useState(false);
-  const [openSeries, setOpenSeries] = useState<VideoItem | null>(null);
   const [editingItem, setEditingItem] = useState<VideoItem | null>(null);
   // Catálogo público (filmes e séries do mundo) e item aberto dele.
   const [catalogHome, setCatalogHome] = useState<CatalogHome>(() => getCachedCatalogHome() || { releases: [], news: [], movies: [], series: [], genres: [] });
@@ -375,7 +373,7 @@ function YuCineApp() {
   }, []);
   useEffect(() => {
     if (!autoArtNonce) return;
-    setOpenSeries((prev) => (prev ? applyAutoArt(prev) : prev));
+    setOpenCatalog((prev) => (prev ? applyAutoArt(prev) : prev));
     setActiveVideo((prev) => (prev ? applyAutoArt(prev) : prev));
   }, [autoArtNonce]);
   // Edicao global mais recente do canal vale para todos; a copia pessoal
@@ -1212,15 +1210,11 @@ function YuCineApp() {
         posterSearchTitle: completed.posterSearchTitle || video.posterSearchTitle || video.title,
       };
       completedSeriesRef.current.set(backfillKey, merged);
-      setOpenSeries((prev) => {
-        if (!prev || (prev.seriesKey !== video.seriesKey && prev.title !== video.title)) return prev;
-        return {
-          ...merged,
-          title: prev.title,
-          seriesTitle: prev.title,
-          posterUrl: prev.posterIsCustom ? prev.posterUrl : merged.posterUrl || prev.posterUrl,
-          posterIsCustom: prev.posterIsCustom,
-        };
+      setCatalogSource((prev) => prev && (prev.seriesKey === video.seriesKey || prev.title === video.title) ? merged : prev);
+      setOpenCatalog((prev) => {
+        if (!prev || (prev.seriesKey !== video.seriesKey && prev.title !== video.title
+          && prev.linkedSource?.seriesKey !== video.seriesKey && prev.linkedSource?.title !== video.title)) return prev;
+        return linkCatalogCard(prev, [merged], effectiveSeriesOverridesRef.current);
       });
     };
     const addFetched = (items: VideoItem[]) => {
@@ -1252,11 +1246,73 @@ function YuCineApp() {
     } catch { /* silencio: fica a lista que ja estava */ }
   }, []);
 
-  // Direct streaming player launcher (uses cached mediaToken synchronously to preserve user gesture)
+  // Abrir obra e assistir são coisas diferentes: tocar num card de
+  // qualquer fonte (Telegram, Drive, site) abre o mesmo layout atual
+  // do catálogo/detalhe; só o play do meio, episódio, Assistir e
+  // Continuar tocam direto. Nunca volta para layout antigo de série.
   const handlePlayVideo = useCallback(
-    async (rawVideo: VideoItem, queue?: VideoItem[], startAt?: number, expand = true) => {
-      // Item do catálogo: abre a tela dele (trailer, avaliar, episódios).
-      // Assistir só se a fonte da pessoa tiver o título; procura na hora.
+    async (rawVideo: VideoItem, queue?: VideoItem[], startAt?: number, expand = true, intent: 'open' | 'watch' | 'search' = 'open') => {
+      // Continuar assistindo/histórico passam posição: toca direto.
+      const effectiveIntent = intent === 'open' && typeof startAt === 'number' ? 'watch' : intent;
+      const playDirect = async (rawTarget: VideoItem, queueArg?: VideoItem[], startAtArg?: number, expandArg = true) => {
+        const sortedEpisodes = withoutTooShortVideos(rawTarget.episodes || [])
+          .sort((a, b) => (a.seasonNumber || 1) - (b.seasonNumber || 1) || (a.episodeNumber || 0) - (b.episodeNumber || 0));
+        const target = sortedEpisodes.length ? sortedEpisodes[0] : withoutTooShortVideos([rawTarget])[0];
+        if (!target) return;
+        if (sortedEpisodes.length && !queueArg?.length) queueArg = sortedEpisodes;
+        const savedProgress = history.find((h) => h.videoKey === target.videoKey);
+        const resumeAt =
+          typeof startAt === 'number'
+            ? startAt
+            : savedProgress && !savedProgress.completed && savedProgress.positionSec > 5
+              ? savedProgress.positionSec
+              : 0;
+
+        const applyMt = (v: VideoItem, token: string): VideoItem => ({
+          ...v,
+          streamUrl: withFreshMediaToken(v.streamUrl, token),
+          posterUrl: withFreshMediaToken(v.posterUrl, token),
+          channelPhotoUrl: v.channelPhotoUrl ? withFreshMediaToken(v.channelPhotoUrl, token) : undefined,
+          alternatives: v.alternatives?.map((alt) => ({
+            ...alt,
+            streamUrl: withFreshMediaToken(alt.streamUrl, token),
+            posterUrl: withFreshMediaToken(alt.posterUrl, token),
+            channelPhotoUrl: alt.channelPhotoUrl ? withFreshMediaToken(alt.channelPhotoUrl, token) : undefined,
+          })),
+        });
+
+        const needsFreshMt =
+          target.source === 'telegram' || target.source === 'drive' || target.source === 'website' ||
+          target.streamUrl.startsWith('/api/telegram/') || target.streamUrl.startsWith('/api/drive/') ||
+          target.streamUrl.startsWith('/api/web-source/') ||
+          Boolean(target.alternatives?.some((alt) => alt.streamUrl.startsWith('/api/telegram/') || alt.streamUrl.startsWith('/api/drive/') || alt.streamUrl.startsWith('/api/web-source/')));
+
+        // Fonte por site de convidado: entra anônimo para o proxy aceitar.
+        if (target.source === 'website' && !auth.currentUser) {
+          await loginAsGuest().catch(() => undefined);
+        }
+        const cachedMt = getCachedMediaToken();
+        if (needsFreshMt && !cachedMt && (user || auth.currentUser)) {
+          const freshMt = await refreshMediaToken();
+          const prepared = freshMt ? applyMt(target, freshMt) : target;
+          setActiveVideo(prepared);
+        } else {
+          const prepared = needsFreshMt && cachedMt ? applyMt(target, cachedMt) : target;
+          setActiveVideo(prepared);
+        }
+
+        if (queueArg && queueArg.length > 0) {
+          // Fila sem card agrupado: episodio toca com os proximos da serie embaixo.
+          const flat = withoutTooShortVideos(queueArg.flatMap((v) => (v.episodes?.length ? v.episodes : [v])));
+          const videoSeriesKey = target.episodeNumber ? canonicalSeriesKey(target) : '';
+          const sameSeries = videoSeriesKey
+            ? flat.filter((v) => v.episodeNumber && canonicalSeriesKey(v) === videoSeriesKey)
+            : [];
+          setPlayerQueue(sameSeries.length > 1 ? sameSeries : flat);
+        }
+        setPlayerStartAt(resumeAt);
+        if (expandArg) setPlayerExpanded(true);
+      };
       if (rawVideo.source === 'catalog' || rawVideo.catalogOnly) {
         // Vinculo na abertura: fonte ja dentro do card, fonte carregada
         // na Home ou fonte guardada de busca/favorito. Nome editado e
@@ -1272,6 +1328,19 @@ function YuCineApp() {
           || findSourceForCatalog(linked, homeCombinedRef.current, overrides);
         setCatalogSource(local || null);
         const isSeries = (linked.catalogKind || linked.kindOverride) === 'series';
+        // Play do meio / Assistir: com fonte já conhecida toca na hora,
+        // série pelo primeiro episódio da fonte, filme pela fonte.
+        // Nunca trailer.
+        if (local && effectiveIntent === 'watch') {
+          const episodes = withoutTooShortVideos(local.episodes?.length ? local.episodes : linked.episodes || [])
+            .sort((a, b) => (a.seasonNumber || 1) - (b.seasonNumber || 1) || (a.episodeNumber || 0) - (b.episodeNumber || 0));
+          const target = isSeries ? episodes[0] : (local.episodes?.[0] || local);
+          if (target) {
+            setOpenCatalog(linkCatalogCard(linked, [local], overrides));
+            await playDirect(target, isSeries ? episodes : queue, startAt, expand);
+            return;
+          }
+        }
         if (local && !isSeries) {
           setOpenCatalog(linkCatalogCard(linked, [local], overrides));
           return;
@@ -1282,11 +1351,11 @@ function YuCineApp() {
           setCatalogSearchingSource(true);
           try {
             const baseTerms = catalogSearchTerms(linked, overrides);
-            const translated = await Promise.all(baseTerms.slice(0, 5).flatMap((term) => [
+            const translated = await Promise.all(baseTerms.flatMap((term) => [
               fetch(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(term)}&langpair=en|pt-BR`).then((r) => r.json()).then((d) => d?.responseData?.translatedText || '').catch(() => ''),
               fetch(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(term)}&langpair=pt-BR|en`).then((r) => r.json()).then((d) => d?.responseData?.translatedText || '').catch(() => ''),
             ]));
-            const terms = [...new Set([...baseTerms, ...translated.filter(Boolean)])].slice(0, 16);
+            const terms = [...new Set([...baseTerms, ...translated.filter(Boolean)])];
             const overrideChannels = overrideChannelsForCatalog(linked, overrides)
               .filter((entry) => !hiddenIdsRef.current.has(entry.channelId));
             const [searched, channelItems, webResult] = await Promise.all([
@@ -1358,6 +1427,14 @@ function YuCineApp() {
               setOpenCatalog((prev) => prev && prev.videoKey === linked.videoKey
                 ? linkCatalogCard(prev, [source], overrides)
                 : prev);
+              // Assistir sem fonte conhecida: achou na busca, toca logo
+              // o primeiro episódio/filme da fonte, sem trailer.
+              if (effectiveIntent === 'watch' && !local) {
+                const episodes = withoutTooShortVideos(source.episodes || [])
+                  .sort((a, b) => (a.seasonNumber || 1) - (b.seasonNumber || 1) || (a.episodeNumber || 0) - (b.episodeNumber || 0));
+                const target = isSeries ? episodes[0] : (source.episodes?.[0] || source);
+                if (target) await playDirect(target, isSeries ? episodes : queue, startAt, expand);
+              }
             }
           } catch { if (!local) setCatalogSource(null); }
           finally { setCatalogSearchingSource(false); }
@@ -1366,73 +1443,53 @@ function YuCineApp() {
       }
       const video = withoutTooShortVideos([rawVideo])[0];
       if (!video) return;
-      // Card de serie: tocar abre os episodios ordenados, nao toca direto.
-      if (video.episodes && video.episodes.length >= 1) {
-        // Serie ja completada nesta sessao abre com tudo na hora.
-        const channelIds = [...new Set(video.episodes
-          .filter((e) => e.source === 'telegram' || e.source === 'drive')
-          .map((e) => e.channelId))];
-        const cached = completedSeriesRef.current.get(
-          `${video.seriesKey || video.title}:${channelIds.join(',')}`);
-        const opening = cached && (cached.episodes?.length || 0) > video.episodes.length
-          ? { ...cached, title: video.title, seriesTitle: video.title, posterUrl: video.posterIsCustom ? video.posterUrl : cached.posterUrl || video.posterUrl, posterIsCustom: video.posterIsCustom }
-          : video;
-        setOpenSeries(opening);
-        void completeSeriesFromSeasonOne(opening);
+      if (effectiveIntent === 'watch') {
+        const episodes = withoutTooShortVideos(video.episodes || [])
+          .sort((a, b) => (a.seasonNumber || 1) - (b.seasonNumber || 1) || (a.episodeNumber || 0) - (b.episodeNumber || 0));
+        await playDirect(episodes[0] || video, episodes.length ? episodes : queue, startAt, expand);
         return;
       }
-      const savedProgress = history.find((h) => h.videoKey === video.videoKey);
-      const resumeAt =
-        typeof startAt === 'number'
-          ? startAt
-          : savedProgress && !savedProgress.completed && savedProgress.positionSec > 5
-            ? savedProgress.positionSec
-            : 0;
-
-      const applyMt = (v: VideoItem, token: string): VideoItem => ({
-        ...v,
-        streamUrl: withFreshMediaToken(v.streamUrl, token),
-        posterUrl: withFreshMediaToken(v.posterUrl, token),
-        channelPhotoUrl: v.channelPhotoUrl ? withFreshMediaToken(v.channelPhotoUrl, token) : undefined,
-        alternatives: v.alternatives?.map((alt) => ({
-          ...alt,
-          streamUrl: withFreshMediaToken(alt.streamUrl, token),
-          posterUrl: withFreshMediaToken(alt.posterUrl, token),
-          channelPhotoUrl: alt.channelPhotoUrl ? withFreshMediaToken(alt.channelPhotoUrl, token) : undefined,
-        })),
-      });
-
-      const needsFreshMt =
-        video.source === 'telegram' || video.source === 'drive' || video.source === 'website' ||
-        video.streamUrl.startsWith('/api/telegram/') || video.streamUrl.startsWith('/api/drive/') ||
-        video.streamUrl.startsWith('/api/web-source/') ||
-        Boolean(video.alternatives?.some((alt) => alt.streamUrl.startsWith('/api/telegram/') || alt.streamUrl.startsWith('/api/drive/') || alt.streamUrl.startsWith('/api/web-source/')));
-
-      // Fonte por site de convidado: entra anônimo para o proxy aceitar.
-      if (video.source === 'website' && !auth.currentUser) {
-        await loginAsGuest().catch(() => undefined);
+      // Obra da fonte: mesmo detalhe do catálogo, com a fonte dentro.
+      // Fila do canal/fonte completa os episódios da mesma série.
+      const overrides = effectiveSeriesOverridesRef.current;
+      let sourceCard = video;
+      if (queue?.length) {
+        const flatSource = withoutTooShortVideos(queue.flatMap((item) =>
+          item.linkedSource?.episodes?.length ? item.linkedSource.episodes
+            : item.episodes?.length ? item.episodes
+            : [item.linkedSource || item]))
+          .filter((item) => item.source !== 'catalog');
+        const grouped = groupDuplicateVideos(flatSource, true);
+        const found = grouped.find((card) =>
+          card.videoKey === video.videoKey
+          || (card.episodes || []).some((episode) => episode.videoKey === video.videoKey)
+          || sameWork(card, video, overrides));
+        if (found && (found.episodes?.length || 0) > (video.episodes?.length || 0)) {
+          sourceCard = {
+            ...found,
+            title: video.titleIsCustom ? video.title : found.title,
+            titleIsCustom: video.titleIsCustom || found.titleIsCustom,
+            posterUrl: video.posterIsCustom ? video.posterUrl : found.posterUrl || video.posterUrl,
+            posterIsCustom: video.posterIsCustom || found.posterIsCustom,
+          };
+        }
       }
-      const cachedMt = getCachedMediaToken();
-      if (needsFreshMt && !cachedMt && (user || auth.currentUser)) {
-        const freshMt = await refreshMediaToken();
-        const prepared = freshMt ? applyMt(video, freshMt) : video;
-        setActiveVideo(prepared);
-      } else {
-        const prepared = needsFreshMt && cachedMt ? applyMt(video, cachedMt) : video;
-        setActiveVideo(prepared);
+      const channelIds = [...new Set((sourceCard.episodes?.length ? sourceCard.episodes : [sourceCard])
+        .filter((e) => e.source === 'telegram' || e.source === 'drive')
+        .map((e) => e.channelId))];
+      const cached = completedSeriesRef.current.get(
+        `${sourceCard.seriesKey || sourceCard.title}:${channelIds.join(',')}`);
+      const openingSource = cached && (cached.episodes?.length || 0) > (sourceCard.episodes?.length || 0)
+        ? { ...cached, title: sourceCard.title, seriesTitle: sourceCard.title, posterUrl: sourceCard.posterIsCustom ? sourceCard.posterUrl : cached.posterUrl || sourceCard.posterUrl, posterIsCustom: sourceCard.posterIsCustom }
+        : sourceCard;
+      const opening = linkSourceItems([openingSource], catalogPoolRef.current, overrides)[0]
+        || wrapSourceAsCatalog(openingSource, overrides);
+      setOpenCatalog(opening);
+      setCatalogSource(opening.linkedSource || openingSource);
+      setCatalogSearchingSource(false);
+      if (openingSource.episodes?.length || openingSource.episodeNumber) {
+        void completeSeriesFromSeasonOne(openingSource);
       }
-
-      if (queue && queue.length > 0) {
-        // Fila sem card agrupado: episodio toca com os proximos da serie embaixo.
-        const flat = withoutTooShortVideos(queue.flatMap((v) => (v.episodes?.length ? v.episodes : [v])));
-        const videoSeriesKey = video.episodeNumber ? canonicalSeriesKey(video) : '';
-        const sameSeries = videoSeriesKey
-          ? flat.filter((v) => v.episodeNumber && canonicalSeriesKey(v) === videoSeriesKey)
-          : [];
-        setPlayerQueue(sameSeries.length > 1 ? sameSeries : flat);
-      }
-      setPlayerStartAt(resumeAt);
-      if (expand) setPlayerExpanded(true);
     },
     [history, user, completeSeriesFromSeasonOne, telegramStatus.connected]
   );
@@ -1864,7 +1921,6 @@ function YuCineApp() {
         episodes: prev.linkedSource.episodes?.map((e) => ({ ...e, seriesTitle: displayTitle || e.seriesTitle, ...(entry.posterUrl ? { posterUrl: entry.posterUrl, posterIsCustom: true } : {}) })),
       } : prev.linkedSource,
     });
-    setOpenSeries((prev) => prev && sameWork(prev, series, effectiveSeriesOverrides) ? applySeriesEdit(prev) : prev);
     setOpenCatalog((prev) => prev && sameWork(prev, series, effectiveSeriesOverrides) ? applySeriesEdit(prev) : prev);
     if (catalogSource && sameWork(catalogSource, series, effectiveSeriesOverrides)) {
       setCatalogSource(applySeriesEdit(catalogSource));
@@ -1930,8 +1986,7 @@ function YuCineApp() {
     } : prev);
     await refreshSavedCollections();
     setSearchResults((prev) => relinkSearchResults(prev, entries));
-    // Editou episodio dentro da serie aberta: fecha para mostrar ja fundido.
-    setOpenSeries(null);
+    // Editou episodio dentro da obra aberta: o detalhe atualiza ja fundido.
   };
 
   // Adicionar fonte por URL (Configurações > Fontes). Convidado local
@@ -2175,7 +2230,7 @@ function YuCineApp() {
           genres={visibleCatalogHome.genres}
           favorites={visibleSavedFavorites}
           loading={catalogLoading}
-          onPlay={(v, q) => void handlePlayVideo(v, q)}
+          onPlay={(v, q, s) => void handlePlayVideo(v, q, s)}
           onToggleFavorite={(v) => void handleToggleFavorite(v)}
           onOpenSearch={() => setActiveTab('search')}
           onOpenProfile={() => setActiveTab('profile')}
@@ -2407,21 +2462,6 @@ function YuCineApp() {
         }}
       />
 
-      {openSeries && (
-        <SeriesScreen
-          series={openSeries}
-          history={visibleHistory}
-          onBack={() => setOpenSeries(null)}
-          onPlayEpisode={(episode, episodes) => void handlePlayVideo(episode, episodes)}
-          onSaveOverride={handleSaveSeriesOverride}
-          onEditEpisode={(item) => setEditingItem(item)}
-          isFavorite={savedFavorites.some((fav) => sameSavedItem(fav, openSeries))}
-          onToggleFavorite={(series) => void handleToggleFavorite(series)}
-          lists={visibleSavedLists}
-          onToggleListVideo={(listId, series) => void handleToggleListVideo(listId, series)}
-          onCreateListWithVideo={(name, series) => void handleCreateListWithVideo(name, series)}
-        />
-      )}
 
       {openCatalog && (
         <CatalogScreen
@@ -2435,7 +2475,10 @@ function YuCineApp() {
           recommendations={catalogRecommendations}
           history={visibleHistory}
           onBack={() => setOpenCatalog(null)}
-          onWatch={(video, queue, startAt) => void handlePlayVideo(video, queue, startAt)}
+          onWatch={(video, queue, startAt) => void handlePlayVideo(video, queue, startAt, true, 'watch')}
+          onSearchSource={() => void handlePlayVideo(openCatalog, undefined, undefined, true, 'search')}
+          onOpenWork={(video, queue) => void handlePlayVideo(video, queue)}
+          onEditEpisode={(item) => setEditingItem(item)}
           onToggleFavorite={(item) => void handleToggleFavorite(item)}
           onToggleListVideo={handleToggleListVideo}
           onCreateListWithVideo={handleCreateListWithVideo}
@@ -2471,7 +2514,7 @@ function YuCineApp() {
           onCreateListWithVideo={handleCreateListWithVideo}
           onRateVideo={handleRateVideo}
           onSwitchSource={handleSwitchSource}
-          onSelectVideo={(next) => void handlePlayVideo(next, playerQueue, 0, playerExpanded)}
+          onSelectVideo={(next) => void handlePlayVideo(next, playerQueue, 0, playerExpanded, 'watch')}
           onProgress={(pos, dur) => void handleSaveProgress(pos, dur)}
           onPlayStateChange={() => undefined}
         />
