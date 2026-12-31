@@ -522,6 +522,97 @@ export async function fetchYouTubeHomeMovies(signal?: AbortSignal): Promise<Vide
   }
 }
 
+// Browse infinito da fonte YouTube: sem query, muitos filmes/séries
+// completos variados; com query, busca interna pelo título. O cursor
+// é opaco: devolve o nextCursor na próxima chamada para continuar.
+export async function fetchYouTubeBrowse(input: {
+  query?: string;
+  cursor?: string;
+  signal?: AbortSignal;
+}): Promise<{ items: VideoItem[]; nextCursor: string }> {
+  try {
+    const res = await fetch('/api/youtube/browse', {
+      method: 'POST',
+      headers: await authHeaders(),
+      body: JSON.stringify({
+        query: String(input.query || '').slice(0, 160),
+        cursor: input.cursor && input.cursor.length <= 8192 ? input.cursor : '',
+      }),
+      signal: input.signal,
+    });
+    const data = await res.json().catch(() => null) as {
+      ok?: boolean; items?: VideoItem[]; nextCursor?: string;
+    } | null;
+    if (!res.ok || !data?.ok || !Array.isArray(data.items)) {
+      return { items: [], nextCursor: '' };
+    }
+    const seen = new Set<string>();
+    const items = data.items.filter((item) => {
+      if (!isRealSourceWork(item) || seen.has(item.videoKey)) return false;
+      seen.add(item.videoKey);
+      return true;
+    });
+    return { items, nextCursor: typeof data.nextCursor === 'string' ? data.nextCursor : '' };
+  } catch {
+    return { items: [], nextCursor: '' };
+  }
+}
+
+// Busca por título no YouTube mesmo sem catálogo: só filme/série
+// completo com match forte, sem celebridade/trailer/clipe.
+export async function searchYouTubeWorks(
+  query: string,
+  signal?: AbortSignal,
+): Promise<VideoItem[]> {
+  const text = String(query || '').trim();
+  if (text.length < 2) return [];
+  const first = await fetchYouTubeBrowse({ query: text, signal });
+  if (first.items.length >= 6 || !first.nextCursor) return first.items;
+  const second = await fetchYouTubeBrowse({ query: text, cursor: first.nextCursor, signal });
+  const seen = new Set(first.items.map((item) => item.videoKey));
+  return [...first.items, ...second.items.filter((item) => !seen.has(item.videoKey))];
+}
+
+// Fontes oficiais gratuitas: YouTube no centro, Dailymotion e
+// PeerTube ao lado, só embed oficial público. Sem Archive/Wikimedia/
+// NASA/Pexels/Pixabay e sem Vimeo (busca exige token).
+export type OfficialSourceId = 'youtube' | 'dailymotion' | 'peertube';
+
+export async function fetchOfficialSourceBrowse(input: {
+  source: OfficialSourceId;
+  query?: string;
+  cursor?: string;
+  signal?: AbortSignal;
+}): Promise<{ items: VideoItem[]; nextCursor: string }> {
+  try {
+    const res = await fetch('/api/sources/browse', {
+      method: 'POST',
+      headers: await authHeaders(),
+      body: JSON.stringify({
+        source: input.source,
+        query: String(input.query || '').slice(0, 160),
+        cursor: input.cursor && input.cursor.length <= 8192 ? input.cursor : '',
+      }),
+      signal: input.signal,
+    });
+    const data = await res.json().catch(() => null) as {
+      ok?: boolean; items?: VideoItem[]; nextCursor?: string;
+    } | null;
+    if (!res.ok || !data?.ok || !Array.isArray(data.items)) {
+      return { items: [], nextCursor: '' };
+    }
+    const seen = new Set<string>();
+    const items = data.items.filter((item) => {
+      if (!isRealSourceWork(item) || seen.has(item.videoKey)) return false;
+      seen.add(item.videoKey);
+      return true;
+    });
+    return { items, nextCursor: typeof data.nextCursor === 'string' ? data.nextCursor : '' };
+  } catch {
+    return { items: [], nextCursor: '' };
+  }
+}
+
 export async function indexWebSources(
   sources: Array<{ url: string; driveIndex?: DriveIndexEntry[] }>,
   waitMs = 8000,
