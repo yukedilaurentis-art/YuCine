@@ -202,7 +202,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     setSourceBusy(false);
     if (res.ok) {
       setSourceUrl('');
-      setSourceMsg({ ok: true, text: res.count ? `Fonte adicionada · ${res.count} vídeos` : 'Fonte adicionada' });
+      setSourceMsg({ ok: true, text: 'Fonte adicionada' });
     } else {
       setSourceMsg({ ok: false, text: res.error || 'Não há vídeos nesse site.' });
     }
@@ -215,7 +215,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     const res = await onRefreshWebSource(source);
     setRefreshingSourceId('');
     setSourceMsg(res.ok
-      ? { ok: true, text: res.count ? `Fonte atualizada · ${res.count} vídeos` : 'Fonte atualizada' }
+      ? { ok: true, text: 'Fonte atualizada' }
       : { ok: false, text: res.error || 'Não foi possível reler esse site agora.' });
   };
 
@@ -466,7 +466,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-[15px] font-semibold text-[var(--yc-text)]">{source.title}</span>
                       <span className="block truncate text-[12.5px] yc-muted">
-                        {source.host} · {source.items.length} vídeos
+                        {source.host}
                       </span>
                     </span>
                     <button

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Bookmark, Check, ChevronLeft, Clapperboard, Heart, Pencil, Play, Star } from 'lucide-react';
-import type { UserWatchList, VideoItem } from '../../shared/types';
+import type { UserWatchList, VideoItem, WatchProgress } from '../../shared/types';
 import { enrichCatalogItem, fetchCatalogEpisodes, type CatalogEpisode } from '../lib/catalog';
 import { sameWork } from '../lib/catalogLink';
 import { formatDuration } from '../lib/format';
@@ -21,8 +21,9 @@ interface CatalogScreenProps {
   userRatingComment?: string;
   lists?: UserWatchList[];
   recommendations?: VideoItem[];
+  history?: WatchProgress[];
   onBack: () => void;
-  onWatch: (video: VideoItem, queue?: VideoItem[]) => void;
+  onWatch: (video: VideoItem, queue?: VideoItem[], startAt?: number) => void;
   onToggleFavorite?: (item: VideoItem) => void;
   onToggleListVideo?: (listId: string, item: VideoItem) => void;
   onCreateListWithVideo?: (name: string, item: VideoItem) => void;
@@ -39,6 +40,7 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
   userRatingComment = '',
   lists,
   recommendations = [],
+  history = [],
   onBack,
   onWatch,
   onToggleFavorite,
@@ -141,6 +143,25 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
   const movieSource = !isSeries ? (effectiveSource?.episodes?.[0] || effectiveSource) : null;
   const canWatchMovie = Boolean(movieSource);
   const firstSourceEpisode = sourceQueue[0];
+  const resumeEntry = [...history]
+    .filter((entry) => !entry.completed && entry.positionSec > 5)
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .find((entry) => {
+      if (isSeries) {
+        return sourceQueue.some((episode) => episode.videoKey === entry.videoKey
+          || ((episode.seasonNumber || 1) === (entry.seasonNumber || 1)
+            && episode.episodeNumber === entry.episodeNumber
+            && (entry.seriesTitle || entry.title).toLowerCase().includes(item.title.toLowerCase())));
+      }
+      return Boolean(movieSource && entry.videoKey === movieSource.videoKey);
+    });
+  const resumeEpisode = resumeEntry
+    ? sourceQueue.find((episode) => episode.videoKey === resumeEntry.videoKey
+      || ((episode.seasonNumber || 1) === (resumeEntry.seasonNumber || 1)
+        && episode.episodeNumber === resumeEntry.episodeNumber))
+    : undefined;
+  const playTarget = isSeries ? (resumeEpisode || firstSourceEpisode) : movieSource;
+  const playStartAt = resumeEntry && playTarget ? resumeEntry.positionSec : undefined;
 
   const openTrailer = () => {
     setTrailerOpen(true);
@@ -174,15 +195,11 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
             </button>
           )}
         </div>
-        {(canWatchMovie || firstSourceEpisode || item.trailerUrl) && (
+        {playTarget && (
           <button
             type="button"
-            aria-label={canWatchMovie || firstSourceEpisode ? 'Assistir' : 'Ver trailer'}
-            onClick={() => {
-              if (canWatchMovie && movieSource) onWatch(movieSource);
-              else if (firstSourceEpisode) onWatch(firstSourceEpisode, sourceQueue);
-              else openTrailer();
-            }}
+            aria-label={playStartAt ? 'Continuar assistindo' : 'Assistir'}
+            onClick={() => onWatch(playTarget, isSeries ? sourceQueue : undefined, playStartAt)}
             className="absolute left-1/2 top-1/2 flex h-16 w-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-white/30 bg-black/45 text-white backdrop-blur-xl transition active:scale-95"
           >
             <Play className="ml-1 h-7 w-7 fill-current" />
@@ -226,16 +243,6 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
           </div>
         </div>
 
-        {canWatchMovie && movieSource && (
-          <button type="button" onClick={() => onWatch(movieSource)} className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-gradient-to-r from-white to-violet-200 text-[15px] font-bold text-black shadow-lg shadow-black/30 transition active:scale-[0.98]">
-            <Play className="h-5 w-5 fill-current" /><span>Assistir</span>
-          </button>
-        )}
-        {isSeries && firstSourceEpisode && (
-          <button type="button" onClick={() => onWatch(firstSourceEpisode, sourceQueue)} className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-gradient-to-r from-white to-violet-200 text-[15px] font-bold text-black shadow-lg shadow-black/30 transition active:scale-[0.98]">
-            <Play className="h-5 w-5 fill-current" /><span>Assistir</span>
-          </button>
-        )}
         {(onToggleListVideo || onCreateListWithVideo) && (
           <button type="button" onClick={() => setListOpen((value) => !value)} className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-gradient-to-r from-white to-violet-200 text-[15px] font-bold text-black shadow-lg shadow-black/30 transition active:scale-[0.98]">
             <Bookmark className="h-5 w-5 fill-current" /><span>Lista</span>
@@ -354,7 +361,7 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
                 {selectedEpisodeData && (
                   <button
                     type="button"
-                    onClick={() => selectedEpisodeSource ? onWatch(selectedEpisodeSource, sourceQueue) : item.trailerUrl ? openTrailer() : undefined}
+                    onClick={() => selectedEpisodeSource ? onWatch(selectedEpisodeSource, sourceQueue, resumeEpisode?.videoKey === selectedEpisodeSource.videoKey ? playStartAt : undefined) : item.trailerUrl ? openTrailer() : undefined}
                     className="flex w-full items-center gap-3.5 rounded-3xl yc-surface p-3 text-left transition hover:opacity-90"
                   >
                     <span className="relative aspect-video w-[132px] shrink-0 overflow-hidden rounded-2xl border border-[var(--yc-border)]">
@@ -362,7 +369,7 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
                       <span className="absolute inset-0 flex items-center justify-center bg-black/25 text-white"><Play className="h-6 w-6 fill-current" /></span>
                     </span>
                     <span className="min-w-0 flex-1">
-                      <span className="block text-[15px] font-semibold text-[var(--yc-text)]">Episódio {selectedEpisodeData.episode}</span>
+                      <span className="block text-[15px] font-semibold text-[var(--yc-text)]">Episódio {selectedEpisodeData.episode}{selectedEpisodeData.name && selectedEpisodeData.name !== `Episódio ${selectedEpisodeData.episode}` ? ` · ${selectedEpisodeData.name}` : ''}</span>
                       <span className="mt-1 block text-[12px] yc-muted font-mono-num">
                         {[selectedEpisodeData.airdate ? selectedEpisodeData.airdate.split('-').reverse().join('/') : '', selectedEpisodeData.runtime ? formatDuration(selectedEpisodeData.runtime * 60) : '', selectedEpisodeSource ? 'Na sua fonte' : 'Sem fonte'].filter(Boolean).join(' · ')}
                       </span>
