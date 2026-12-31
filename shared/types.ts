@@ -11,7 +11,9 @@ export const ACCENT_COLORS: Record<AccentColor, { hex: string; rgb: string }> = 
   red: { hex: '#dc2626', rgb: '220 38 38' },
 };
 
-export type VideoSource = 'telegram' | 'drive' | 'archive' | 'wikimedia' | 'mec' | 'nasa' | 'pexels' | 'pixabay';
+export type VideoSource = 'telegram' | 'drive' | 'archive' | 'wikimedia' | 'mec' | 'nasa' | 'pexels' | 'pixabay' | 'catalog';
+
+export type MediaKind = 'movie' | 'series';
 
 export type AudioType = 'Dublado' | 'Legendado';
 
@@ -70,6 +72,15 @@ export interface VideoItem {
   isNovelinha?: boolean;
   folderName?: string;
   posterIsCustom?: boolean;
+  // Catalogo publico (filmes e series do mundo): sem fonte, toca o trailer;
+  // com fonte da pessoa (Telegram/Drive), assiste normal, sem restricao.
+  catalogKind?: MediaKind;
+  catalogOnly?: boolean;
+  trailerUrl?: string;
+  overview?: string;
+  genre?: string;
+  // Filme ou serie mudado na mao pelo botaozinho de editar.
+  kindOverride?: MediaKind;
   // Nome que a pessoa editou na mao: nome automatico nunca troca.
   titleIsCustom?: boolean;
   // Nome limpo da serie para pesquisar a capa real na internet ao agrupar.
@@ -115,6 +126,8 @@ export interface SeriesOverride {
   channelId?: string;
   title?: string;
   posterUrl?: string;
+  // Mudou de serie para filme (ou o contrario) na mao.
+  kind?: MediaKind;
   updatedAt?: number;
 }
 
