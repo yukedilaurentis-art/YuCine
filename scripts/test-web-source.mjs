@@ -104,7 +104,7 @@ const manifest = [
   '/abs/seg2.ts',
 ].join('\n');
 const rewritten = rewriteHlsManifest(manifest, 'https://cdn.exemplo.com/filme/master.m3u8', 'TOKEN');
-assert.ok(rewritten.includes('URI="/api/web-source/stream?url=https%3A%2F%2Fcdn.exemplo.com%2Ffilme%2Fchave.key&mt=TOKEN"'), 'chave pelo proxy');
+assert.ok(rewritten.includes('URI="/api/web-source/stream?url=https%3A%2F%2Fcdn.exemplo.com%2Ffilme%2Fchave.key&mt=TOKEN&ref=https%3A%2F%2Fcdn.exemplo.com%2Ffilme%2Fmaster.m3u8"'), 'chave pelo proxy com referer');
 assert.ok(rewritten.includes('url=https%3A%2F%2Fcdn.exemplo.com%2Ffilme%2F720p%2Findex.m3u8&mt=TOKEN'), 'variante relativa');
 assert.ok(rewritten.includes('url=https%3A%2F%2Fcdn2.exemplo.com%2Fseg1.ts%3Fsig%3D1&mt=TOKEN'), 'segmento absoluto');
 assert.ok(rewritten.includes('url=https%3A%2F%2Fcdn.exemplo.com%2Fabs%2Fseg2.ts&mt=TOKEN'), 'segmento /abs');
@@ -213,8 +213,8 @@ collectWebCandidates(sourceUrl, independent);
 snapshot = driveMaterializedSnapshot(sourceUrl);
 assert.equal(snapshot.hasVideos, true, 'vídeo independente materializado');
 assert.ok(snapshot.items.some((item) => item.title.includes('Uma Noite de Crime')), 'mídia na fonte');
-assert.ok(snapshot.linkCount >= 5, 'links Drive + independentes');
-ok('materialização: snapshot, hasVideos real e linkCount total');
+assert.equal(snapshot.linkCount, 1, 'contagem só Drive, independente fora');
+ok('materialização: snapshot, hasVideos real e contagem só Drive');
 
 // --- DASH rewrite preserva template e manda segmento pelo proxy ---
 const dash = `<?xml version="1.0"?><MPD><Period><AdaptationSet>
@@ -382,7 +382,7 @@ const imported = await importPdfSource({ buffer: makeManyLinksPdf(), fileName: '
 assert.equal(imported.source.sourceKind, 'pdf-file', 'PDF importado é uma fonte só');
 assert.equal(imported.source.title, 'Catalogo Completo');
 assert.ok(imported.pdfLinkCount >= 7, 'contagem real de links do PDF');
-assert.ok(imported.mediaLinkCount >= 7, 'contagem real de links de mídia');
+assert.equal(imported.mediaLinkCount, (imported.source.driveIndex || []).length, 'contagem de links é só Drive');
 assert.ok((imported.source.driveIndex || []).length >= 5, 'links Drive dentro da mesma fonte');
 assert.ok(imported.source.items.length >= 2, 'vídeos independentes materializados na mesma fonte');
 assert.ok(imported.source.items.every((item) => item.channelId === imported.source.id),
@@ -497,28 +497,27 @@ assert.equal(linksOnlyPdf.links.length, 3, 'PDF só links: lê os 3 links clicá
 assert.ok(linksOnlyPdf.links.every((link) => !link.title), 'PDF só links: nenhum título inventado');
 const linksOnlyPage = pdfPageResult(makeLinksOnlyPdf(), 'https://exemplo.com/links.pdf', 'Links');
 assert.equal(linksOnlyPage.drive.length, 2, 'PDF só links: Drive arquivo+pasta para acessar');
-assert.equal(linksOnlyPage.candidates.length, 1, 'PDF só links: vídeo direto sem título entra');
+assert.equal(linksOnlyPage.candidates.length, 1, 'PDF só links: link direto é lido');
 assert.equal(linksOnlyPage.candidates[0].documentLink, true);
 const linksOnlyImported = await importPdfSource({
   buffer: makeLinksOnlyPdf(), fileName: 'links.pdf', mediaToken: '',
 });
 assert.equal(linksOnlyImported.pdfLinkCount, 3);
-assert.equal(linksOnlyImported.mediaLinkCount, 3);
+assert.equal(linksOnlyImported.mediaLinkCount, 2, 'link direto não-Drive fora da contagem');
 assert.equal((linksOnlyImported.source.driveIndex || []).length, 2);
-assert.equal(linksOnlyImported.source.items.length, 1, 'vídeo sem título materializa na fonte');
-assert.equal(linksOnlyImported.source.items[0].documentLink, true);
-assert.equal(isRealSourceWork(linksOnlyImported.source.items[0]), true,
-  'vídeo real importado sem título não some no filtro');
-ok('PDF só links acessíveis, sem texto: lê, acessa e materializa');
+assert.equal(linksOnlyImported.source.items.length, 0,
+  'vídeo direto sem nome específico não aparece; Drive resolve pelo nome real do arquivo');
+ok('PDF só links acessíveis, sem texto: lê e acessa, sem inventar nome');
 
 // --- Qualquer arquivo com links: TXT e DOCX/ZIP ---
 const txtImported = await importPdfSource({
-  buffer: Buffer.from('https://drive.google.com/file/d/TXTFILE12345678901/view\nhttps://cdn.exemplo.com/filme-txt.mp4'),
+  buffer: Buffer.from('https://drive.google.com/file/d/TXTFILE12345678901/view\nhttps://cdn.exemplo.com/sereia.mp4\nhttps://cdn.exemplo.com/filme-txt.mp4'),
   fileName: 'links.txt', mediaToken: '',
 });
-assert.equal(txtImported.pdfLinkCount, 2);
+assert.equal(txtImported.pdfLinkCount, 3);
 assert.equal((txtImported.source.driveIndex || []).length, 1);
-assert.equal(txtImported.source.items.length, 1);
+assert.equal(txtImported.source.items.length, 1, 'nome real materializa, genérico sem nome não');
+assert.equal(txtImported.source.items[0].title, 'Sereia');
 function makeStoredZip(name, content) {
   const nameBuffer = Buffer.from(name);
   const data = Buffer.from(content);
@@ -553,7 +552,7 @@ assert.equal(cleanSeriesName('Sereia Temporada 2 Dublado 1080p').title, 'Sereia'
 assert.equal(cleanSeriesName('Sereia Temporada 2 Dublado 1080p').seasonNumber, 2);
 assert.equal(isWorkTitle('YYJÁÉ'), false, 'código aleatório com acento não é obra');
 assert.equal(workDisplayTitle({ title: 'YYJÁÉ', rawTitle: 'sereia dominio publico dublado.mkv' }), 'Sereia');
-assert.equal(workDisplayTitle({ title: 'YYJ' }), 'Filme');
+assert.equal(workDisplayTitle({ title: 'YYJ' }), '');
 const sereiaSource = {
   videoKey: 'drive_SEREIAFILE1234567', source: 'drive',
   title: 'sereia dominio publico dublado',
@@ -625,5 +624,53 @@ assert.equal(needsTranscodeForIphone({ url: '/api/web-source/stream?url=https%3A
 ok('playback: formato incompatível converte em Drive/site/Telegram');
 
 
-console.log(`\n${passed} grupos de teste passaram.`);
 
+
+
+// --- Script minificado ao redor do link não vira título/contexto ---
+const codeJunk = 'a return a?a height/a rows:0 SUa=function a return a qj?a TD:a Yc TUa-function a,b a=a Yc*';
+const codePageWithRealName = `<html><head><title>${codeJunk}</title></head><body>
+  <h2>Sereia (2023)</h2>
+  <script>${codeJunk}; var file = "https://cdn.exemplo.com/arquivo-generico-123456.mp4";</script>
+</body></html>`;
+const codeCandidates = extractVideoCandidates(codePageWithRealName, 'https://fonte-codigo.exemplo/catalogo');
+assert.equal(codeCandidates.length, 1, 'nome real antes do script salva o vídeo');
+assert.equal(codeCandidates[0].title, 'Sereia (2023)');
+assert.equal(/return|function|rows:/.test(codeCandidates[0].context || ''), false, 'contexto sem código');
+const codePageNoName = `<html><head><title>${codeJunk}</title></head><body>
+  <script>${codeJunk}; var file = "https://cdn.exemplo.com/arquivo-generico-123456.mp4";</script>
+</body></html>`;
+assert.deepEqual(extractVideoCandidates(codePageNoName, 'https://fonte-codigo.exemplo/sem-nome'), [],
+  'código + arquivo genérico, sem nome específico: nada aparece');
+const codeDrive = extractDriveContexts(
+  `<h2>Lucinda (2023)</h2><script>${codeJunk}; var u = "https://drive.google.com/file/d/LUCINDACODE1234567/view";</script>`,
+  codeJunk,
+  'https://fonte-codigo.exemplo/drive',
+);
+assert.equal(codeDrive.length, 1);
+assert.equal(codeDrive[0].title, 'Lucinda (2023)', 'Drive em script usa título real antes do link');
+assert.equal(/return|function|rows:/.test(codeDrive[0].context), false, 'contexto Drive sem código');
+const codeDriveNoName = extractDriveContexts(
+  `<script>${codeJunk}; var u = "https://drive.google.com/file/d/SEMnomE12345678901/view";</script>`,
+  codeJunk,
+  'https://fonte-codigo.exemplo/drive-sem-nome',
+);
+assert.equal(codeDriveNoName[0].title, '');
+assert.equal(/return|function|rows:/.test(codeDriveNoName[0].context), false);
+collectWebCandidates('https://fonte-codigo.exemplo/coletar', [{
+  url: 'https://cdn.exemplo.com/arquivo-generico-123456.mp4', title: codeJunk,
+  posterUrl: '', pageUrl: 'https://fonte-codigo.exemplo/coletar', kind: 'script',
+  context: codeJunk, documentLink: true,
+}]);
+assert.equal(driveMaterializedSnapshot('https://fonte-codigo.exemplo/coletar').items.length, 0,
+  'candidato código/sem nome não materializa');
+collectWebCandidates('https://fonte-codigo.exemplo/coletar-real', [{
+  url: 'https://cdn.exemplo.com/sereia-2023-dublado.mp4', title: codeJunk,
+  posterUrl: '', pageUrl: 'https://fonte-codigo.exemplo/coletar-real', kind: 'script',
+  context: codeJunk, documentLink: true,
+}]);
+assert.equal(driveMaterializedSnapshot('https://fonte-codigo.exemplo/coletar-real').items[0]?.title, 'Sereia',
+  'arquivo com nome real materializa limpo mesmo com título código');
+ok('script código: não vira título/contexto, nome real salva, sem nome some');
+
+console.log(`\n${passed} grupos de teste passaram.`);
