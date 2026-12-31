@@ -271,7 +271,7 @@ function YuCineApp() {
   useEffect(() => {
     if (!tgChannels.length && !homeTgVideos.length) return;
     const t = window.setTimeout(() => {
-      try { localStorage.setItem(HOME_SNAPSHOT_KEY, JSON.stringify({ uid: user?.uid || INITIAL_HINT?.uid, name: profileDisplayName, username: profileUsername, photo: profilePhotoUrl, tgChannels, homeTgVideos: homeTgVideos.slice(0, 160).map((v) => ({ ...v, description: undefined, alternatives: undefined })), publicSources, homePublicVideos: homePublicVideos.slice(0, 40), favorites: favorites.slice(0, 40), history: history.slice(0, 40) })); } catch { /* quota */ }
+      try { localStorage.setItem(HOME_SNAPSHOT_KEY, JSON.stringify({ uid: user?.uid || INITIAL_HINT?.uid, name: profileDisplayName, username: profileUsername, photo: profilePhotoUrl, tgChannels, homeTgVideos: homeTgVideos.slice(0, 400).map((v) => ({ ...v, description: undefined, alternatives: undefined })), publicSources, homePublicVideos: homePublicVideos.slice(0, 40), favorites: favorites.slice(0, 40), history: history.slice(0, 40) })); } catch { /* quota */ }
     }, 900);
     return () => window.clearTimeout(t);
   }, [user?.uid, tgChannels, homeTgVideos, publicSources, homePublicVideos, favorites, history, profileDisplayName, profileUsername, profilePhotoUrl]);
@@ -312,7 +312,7 @@ function YuCineApp() {
       for (let i = 0; i < targets.length; i += 4) {
         const slice = targets.slice(i, i + 4);
         await Promise.allSettled(slice.map(async (channel, j) => {
-          const { items } = await fetchTelegramChannelVideos(channel.id, 0, i + j < 6 ? 20 : 14, true);
+          const { items } = await fetchTelegramChannelVideos(channel.id, 0, i + j < 6 ? 60 : 36, true);
           if (items.length) {
             setHomeTgVideos((prev) => stableMergeVideos(firstBatch && replace ? [] : prev, items));
           }
@@ -751,8 +751,30 @@ function YuCineApp() {
     setPlayerExpanded(false);
   };
 
+  // Serie favoritada/listada como um item so (capa/nome da serie,
+  // episodios dentro); na nuvem guarda o primeiro episodio como entrada.
+  const asSeriesItem = (video: VideoItem): VideoItem => {
+    if (!video.episodes?.length) return video;
+    const first = video.episodes[0];
+    return {
+      ...first,
+      videoKey: `serie_${(video.seriesKey || canonicalSeriesKey(video)).replace(/[^a-zA-Z0-9_-]/g, '_')}`,
+      title: video.title,
+      rawTitle: video.title,
+      seriesTitle: video.title,
+      seriesKey: video.seriesKey || canonicalSeriesKey(video),
+      posterUrl: video.posterUrl || first.posterUrl,
+      posterIsCustom: video.posterIsCustom,
+      duration: 0,
+      episodeNumber: undefined,
+      seasonNumber: undefined,
+      episodes: video.episodes,
+    };
+  };
+
   // Toggle favorite
-  const handleToggleFavorite = async (video: VideoItem) => {
+  const handleToggleFavorite = async (rawVideo: VideoItem) => {
+    const video = asSeriesItem(rawVideo);
     if (!user && !localGuest) return;
     const exists = favorites.some((f) => f.videoKey === video.videoKey);
     if (exists) {
@@ -773,7 +795,8 @@ function YuCineApp() {
     setLists((prev) => [...prev, created]);
   };
 
-  const handleCreateListWithVideo = async (name: string, video: VideoItem) => {
+  const handleCreateListWithVideo = async (name: string, rawVideo: VideoItem) => {
+    const video = asSeriesItem(rawVideo);
     if (!user && !localGuest) return;
     const created: UserWatchList = user
       ? await createListInCloud(user.uid, name)
@@ -795,7 +818,8 @@ function YuCineApp() {
     }
   };
 
-  const handleToggleListVideo = async (listId: string, video: VideoItem) => {
+  const handleToggleListVideo = async (listId: string, rawVideo: VideoItem) => {
+    const video = asSeriesItem(rawVideo);
     if (!user && !localGuest) return;
     const target = lists.find((l) => l.listId === listId);
     if (!target) return;
@@ -904,7 +928,10 @@ function YuCineApp() {
       seriesTitle: entry.title || prev.seriesTitle,
       posterUrl: entry.posterUrl || prev.posterUrl,
       posterIsCustom: Boolean(entry.posterUrl),
+      episodes: prev.episodes?.map((e) => ({ ...e, seriesTitle: entry.title || e.seriesTitle, ...(entry.posterUrl ? { posterUrl: entry.posterUrl, posterIsCustom: true } : {}) })),
     } : prev);
+    // Favoritos/listas da serie acompanham nome/capa novos.
+    setFavorites((prev) => prev.map((fav) => fav.seriesKey === id || fav.videoKey === `serie_${id.replace(/[^a-zA-Z0-9_-]/g, '_')}` ? { ...fav, title: entry.title || fav.title, posterUrl: entry.posterUrl || fav.posterUrl, posterIsCustom: Boolean(entry.posterUrl) } : fav));
     // Resultados ja na tela reagrupam com nome/capa novos.
     setSearchResults((prev) => prev.length
       ? groupDuplicateVideos(prev.flatMap((v) => v.episodes?.length ? v.episodes : [v]))
@@ -1272,6 +1299,11 @@ function YuCineApp() {
           onBack={() => setOpenSeries(null)}
           onPlayEpisode={(episode, episodes) => void handlePlayVideo(episode, episodes)}
           onSaveOverride={handleSaveSeriesOverride}
+          isFavorite={favorites.some((fav) => fav.seriesKey === openSeries.seriesKey || fav.videoKey === asSeriesItem(openSeries).videoKey)}
+          onToggleFavorite={(series) => void handleToggleFavorite(series)}
+          lists={lists}
+          onToggleListVideo={(listId, series) => void handleToggleListVideo(listId, series)}
+          onCreateListWithVideo={(name, series) => void handleCreateListWithVideo(name, series)}
         />
       )}
 
