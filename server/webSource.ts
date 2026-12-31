@@ -7,6 +7,7 @@ import zlib from 'zlib';
 import type { Request, Response } from 'express';
 import { parseCleanMediaTitle } from '../shared/titleParser.js';
 import type { VideoItem } from '../shared/types.js';
+import { driveItemsFromLinks, extractDriveLinks, type DriveLink } from './drive.js';
 
 // Fonte generica por URL: a pessoa cola o endereco de um site e o servidor
 // procura videos publicos nas paginas dele (mp4/webm/mov/m4v/m3u8), sem
@@ -823,6 +824,33 @@ interface PageResult {
   scripts: string[];
   feeds: string[];
   directVideo?: string;
+  drive: Array<{ links: DriveLink[]; caption: string }>;
+}
+
+function extractDriveContexts(html: string, pageTitle: string): Array<{ links: DriveLink[]; caption: string }> {
+  const decoded = decodeHtmlEntities(html).replace(/\\\//g, '/');
+  const out: Array<{ links: DriveLink[]; caption: string }> = [];
+  const seen = new Set<string>();
+  const strip = (t: string) => t.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  for (const m of decoded.matchAll(/<a\b[^>]*href=["']([^"']*(?:drive|docs)\.google\.com[^"']*)["'][^>]*>([\s\S]{0,300}?)<\/a>/gi)) {
+    const links = extractDriveLinks(m[1]);
+    if (!links.length) continue;
+    const before = strip(decoded.slice(Math.max(0, (m.index || 0) - 500), m.index || 0)).slice(-220);
+    const caption = `${pageTitle} ${before} ${strip(m[2])}`.trim();
+    for (const link of links) {
+      const key = `${link.kind}:${link.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ links: [link], caption });
+    }
+  }
+  for (const link of extractDriveLinks(decoded)) {
+    const key = `${link.kind}:${link.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ links: [link], caption: pageTitle });
+  }
+  return out;
 }
 
 async function fetchPage(url: string, rootUrl: string, deadline: number): Promise<PageResult> {
@@ -848,7 +876,7 @@ async function fetchPage(url: string, rootUrl: string, deadline: number): Promis
       finalUrl,
       meta: { title: '', siteName: '', posterUrl: '' },
       candidates: [{ url: finalUrl, title: '', posterUrl: '', pageUrl: finalUrl, kind: 'video' }],
-      links: [], playerLinks: [], scripts: [], feeds: [],
+      links: [], playerLinks: [], scripts: [], feeds: [], drive: [],
       directVideo: finalUrl,
     };
   }
@@ -856,14 +884,16 @@ async function fetchPage(url: string, rootUrl: string, deadline: number): Promis
     contentType.includes('text/') || contentType.includes('json') || contentType.includes('xml') || contentType.includes('javascript') || contentType.includes('ecmascript') || !contentType;
   if (!looksText) {
     res.body.destroy();
-    return { finalUrl, meta: { title: '', siteName: '', posterUrl: '' }, candidates: [], links: [], playerLinks: [], scripts: [], feeds: [] };
+    return { finalUrl, meta: { title: '', siteName: '', posterUrl: '' }, candidates: [], links: [], playerLinks: [], scripts: [], feeds: [], drive: [] };
   }
   const { buffer } = await readBodyCapped(res, WEB_SOURCE_LIMITS.pageBytes, deadline);
   const html = decodeText(buffer, contentType);
   const resources = extractDeepResources(html, finalUrl);
+  const meta = extractPageMeta(html, finalUrl);
   return {
     finalUrl,
-    meta: extractPageMeta(html, finalUrl),
+    meta,
+    drive: extractDriveContexts(html, meta.title),
     candidates: extractVideoCandidates(html, finalUrl),
     links: extractInternalLinks(html, finalUrl, rootUrl),
     playerLinks: extractPlayerLinks(html, finalUrl),
@@ -1357,7 +1387,7 @@ function normalizedWords(text: string): string[] {
     .split(/[^a-z0-9]+/).filter((word) => word.length > 1 && !['de', 'da', 'do', 'das', 'dos', 'e', 'the', 'of'].includes(word));
 }
 
-export async function findInWebSource(rawUrl: string, terms: string[]): Promise<VideoItem[]> {
+export async function findInWebSource(rawUrl: string, terms: string[], mediaToken = ''): Promise<VideoItem[]> {
   const deadline = Date.now() + 60000;
   const rootParsed = parsePublicUrl(rawUrl);
   const rootUrl = rootParsed.toString();
@@ -1387,12 +1417,17 @@ export async function findInWebSource(rawUrl: string, terms: string[]): Promise<
     }
   };
 
+  const driveContexts: Array<{ links: DriveLink[]; caption: string; pageScore: number }> = [];
+  const collectDrive = (page: PageResult) => {
+    const pageScore = Math.max(overlap(page.finalUrl), overlap(page.meta.title));
+    for (const ctx of page.drive || []) driveContexts.push({ ...ctx, pageScore });
+  };
   let rootPage: PageResult | null = null;
   try {
     rootPage = await fetchPage(rootUrl, rootUrl, deadline);
   } catch { /* raiz bloqueada nao encerra: sementes e sitemap ainda tentam */ }
   const finalRootUrl = rootPage?.finalUrl || rootUrl;
-  if (rootPage) addMatching(rootPage.candidates, rootPage);
+  if (rootPage) { addMatching(rootPage.candidates, rootPage); collectDrive(rootPage); }
 
   const seeds = new Set<string>();
   // Todos os titulos conhecidos (portugues, ingles, original e traduzidos)
@@ -1466,18 +1501,34 @@ export async function findInWebSource(rawUrl: string, terms: string[]): Promise<
     for (const { job, result } of results) {
       if (!result) continue;
       addMatching(result.candidates, result);
+      collectDrive(result);
       if (job.depth >= 8) continue;
       enqueue(result.playerLinks, job.depth + 1, 30);
       enqueue(result.links, job.depth + 1, 8);
       enqueue(result.feeds, job.depth + 1, 12);
       enqueue(result.scripts, job.depth + 1, 10);
     }
-    if (found.size >= 3 && pages >= 24) break;
+    if ((found.size >= 3 || driveContexts.length >= 3) && pages >= 24) break;
   }
-  return sourceFromFound(finalRootUrl, rootPage, found).items;
+  const webItems = sourceFromFound(finalRootUrl, rootPage, found).items;
+  if (!mediaToken || !driveContexts.length) return webItems;
+  const host = new URL(finalRootUrl).hostname.toLowerCase().replace(/^www\./, '');
+  const sourceId = webItems[0]?.channelId || `web_${hash16(`${host}\n${canonicalUrlKey(new URL(finalRootUrl))}`)}`;
+  const relevant = driveContexts.filter((ctx) => Math.max(ctx.pageScore, overlap(ctx.caption)) >= 0.2 || ctx.links.some((l) => l.kind === 'folder'));
+  const driveItems: VideoItem[] = [];
+  for (let i = 0; i < relevant.length; i += 8) {
+    const lists = await Promise.all(relevant.slice(i, i + 8).map((ctx) =>
+      driveItemsFromLinks({ links: ctx.links, caption: ctx.caption, channelId: sourceId, channelName: host, mediaToken, date: Date.now(), messageId: 0, maxItems: 1000 }).catch(() => [] as VideoItem[])));
+    driveItems.push(...lists.flat());
+  }
+  const matched = driveItems.filter((item) =>
+    Math.max(overlap(item.title), overlap(item.rawTitle || ''), overlap(item.seriesTitle || ''), overlap(item.folderName || '')) >= 0.34
+    || (item.episodeNumber !== undefined && relevant.some((ctx) => Math.max(ctx.pageScore, overlap(ctx.caption)) >= 0.34)));
+  const seen = new Set(webItems.map((item) => item.videoKey));
+  return [...webItems, ...matched.filter((item) => !seen.has(item.videoKey) && seen.add(item.videoKey))];
 }
 
-export async function handleWebSourceFind(req: Request, res: Response): Promise<void> {
+export async function handleWebSourceFind(req: Request, res: Response, mediaToken = ''): Promise<void> {
   const body = (req.body || {}) as { sources?: unknown; terms?: unknown };
   const sources = Array.isArray(body.sources)
     ? body.sources.filter((value): value is string => typeof value === 'string' && value.length <= 8192).slice(0, 100)
@@ -1489,7 +1540,7 @@ export async function handleWebSourceFind(req: Request, res: Response): Promise<
     res.json({ ok: true, items: [] });
     return;
   }
-  const lists = await Promise.all(sources.map((source) => findInWebSource(source, terms).catch(() => [] as VideoItem[])));
+  const lists = await Promise.all(sources.map((source) => findInWebSource(source, terms, mediaToken).catch(() => [] as VideoItem[])));
   const seen = new Set<string>();
   const items = lists.flat().filter((item) => {
     if (seen.has(item.videoKey)) return false;
