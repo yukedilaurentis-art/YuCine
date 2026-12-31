@@ -79,7 +79,7 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
         </button>
       </div>
 
-      <div className="flex items-center justify-center gap-6">
+      <div className="flex translate-y-3 items-center justify-center gap-6">
         <button type="button" aria-label="Voltar 10 segundos" onClick={() => onSeekBy(-10)} className={`${glass} relative h-12 w-12`}>
           <RotateCcw className="h-6 w-6" />
           <span className="absolute text-[9px] font-bold">10</span>

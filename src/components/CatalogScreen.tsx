@@ -237,6 +237,7 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
       <section
         ref={trailerBoxRef}
         className={`relative w-full overflow-hidden bg-black ${trailerOpen ? 'aspect-video' : 'aspect-[16/10] max-h-[460px] sm:aspect-[21/9]'}`}
+        style={trailerOpen ? { marginTop: 'calc(env(safe-area-inset-top, 0px) + 10px)' } : undefined}
         onClick={() => {
           if (!trailerOpen) return;
           if (locked) setLockVisible((value) => !value);
