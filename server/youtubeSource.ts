@@ -26,7 +26,9 @@ const YOUTUBE_HOSTS = new Set([
   'youtu.be', 'www.youtu.be', 'youtube-nocookie.com', 'www.youtube-nocookie.com',
 ]);
 const VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
-const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
+// Desktop de propósito: com UA de iPhone o YouTube devolve a página
+// móvel sem ytInitialData/videoRenderer e a fileira vinha vazia.
+const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 export function isYouTubeHost(hostname: string): boolean {
   return YOUTUBE_HOSTS.has(String(hostname || '').toLowerCase().replace(/\.$/, ''));
@@ -627,8 +629,22 @@ export async function fetchYouTubeHomeMovies(
       'filmes completos dublado',
       'full movie',
     ];
-    const sources = await Promise.all(queries.map((text) =>
+    let sources = await Promise.all(queries.map((text) =>
       scanYouTubeSource(youtubeSearchUrl(text), fetchImpl, now).catch(() => null)));
+    // Falha parcial não pode deixar a fileira vazia: se veio pouco,
+    // tenta outras buscas de filme completo antes de responder.
+    const firstCount = sources.reduce((sum, source) => sum + (source?.items.length || 0), 0);
+    if (firstCount < 12) {
+      const extraQueries = [
+        'filme completo',
+        'cinema filme completo dublado',
+        'longa metragem completo dublado',
+        'filme dublado completo 2024',
+      ];
+      const extra = await Promise.all(extraQueries.map((text) =>
+        scanYouTubeSource(youtubeSearchUrl(text), fetchImpl, now).catch(() => null)));
+      sources = [...sources, ...extra];
+    }
     const seenVideo = new Set<string>();
     const seenWork = new Set<string>();
     const out: VideoItem[] = [];
