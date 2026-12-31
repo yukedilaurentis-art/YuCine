@@ -11,7 +11,7 @@ export const ACCENT_COLORS: Record<AccentColor, { hex: string; rgb: string }> = 
   red: { hex: '#dc2626', rgb: '220 38 38' },
 };
 
-export type VideoSource = 'telegram' | 'drive' | 'website' | 'archive' | 'wikimedia' | 'mec' | 'nasa' | 'pexels' | 'pixabay' | 'catalog';
+export type VideoSource = 'telegram' | 'drive' | 'website' | 'youtube' | 'archive' | 'wikimedia' | 'mec' | 'nasa' | 'pexels' | 'pixabay' | 'catalog';
 
 export type MediaKind = 'movie' | 'series';
 
@@ -44,6 +44,8 @@ export interface VideoSourceOption {
   telegramKind?: TelegramSourceKind;
   audioType?: AudioType;
   mimeType?: string;
+  youtubeVideoId?: string;
+  youtubeUrl?: string;
 }
 
 export interface VideoItem {
@@ -104,6 +106,10 @@ export interface VideoItem {
   // aparece mesmo sem título no documento; título vem do arquivo/catálogo.
   documentLink?: boolean;
   provenVideo?: boolean;
+  // YouTube: reprodução só pelo embed oficial; o YuCine não hospeda
+  // nem extrai o stream do vídeo.
+  youtubeVideoId?: string;
+  youtubeUrl?: string;
   // Título de exibição já é o oficial brasileiro (metadado PT-BR),
   // ou ainda é o original interno aguardando metadado PT-BR.
   titleLanguage?: 'pt' | 'original';
@@ -175,7 +181,7 @@ export interface WebSource {
   host: string;
   // Um PDF importado é uma fonte só: todos os links/vídeos dele ficam
   // dentro desta fonte, nunca cada link vira uma fonte diferente.
-  sourceKind?: 'website' | 'pdf' | 'pdf-file';
+  sourceKind?: 'website' | 'pdf' | 'pdf-file' | 'youtube';
   pdfLinkCount?: number;
   items: VideoItem[];
   // Índice leve de todos os links Drive encontrados no site. Só URL,

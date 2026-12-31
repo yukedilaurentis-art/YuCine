@@ -38,6 +38,9 @@ export function detectAudioType(text: string): AudioType | undefined {
 const NOISE_PHRASES = [
   'dominio publico', 'public domain', 'licenca livre', 'creative commons',
   'filme completo', 'serie completa', 'episodio completo', 'video completo',
+  'full movie', 'complete movie', 'filme inteiro', 'movie completo',
+  'filme dublado completo', 'filme legendado completo', 'completo dublado',
+  'completo legendado', 'episodio inteiro', 'full episode',
   'versao dublada', 'versao legendada', 'versao original', 'audio portugues',
   'audio original', 'dual audio', 'assistir online', 'assistir gratis',
   'ver online', 'alta definicao', 'full hd', 'google drive', 'tela cheia',
@@ -57,6 +60,7 @@ const NOISE_TOKENS = new Set([
   'extended', 'uncut', 'drive', 'arquivo', 'file', 'video', 'filme',
   'movie', 'media', 'stream', 'streaming', 'player', 'link', 'links',
   'backup', 'copia', 'final', 'oficial', 'official', 'qualidade', 'quality',
+  'youtube', 'yt', 'inteiro', 'inteira', 'full',
   'tamanho', 'size', 'parteunica',
 ]);
 const VIDEO_EXT_NOISE_RE = /\.(mp4|mkv|avi|mov|webm|m4v|ts|m2ts|mts|m2v|mpg|mpeg|mp4v|ogv|3gp|3gpp|3g2|flv|wmv|asf|divx|vob|rm|rmvb|f4v|qt|m3u8|mpd|srt|ass|vtt)$/i;

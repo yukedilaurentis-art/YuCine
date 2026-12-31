@@ -194,6 +194,8 @@ export interface SourceWorkLike {
   titleIsCustom?: boolean;
   documentLink?: boolean;
   provenVideo?: boolean;
+  youtubeVideoId?: string;
+  youtubeUrl?: string;
   channelName?: string;
   posterSearchTitle?: string;
   description?: string;
@@ -252,7 +254,15 @@ export function isRealSourceWork(item: SourceWorkLike): boolean {
         || namedProof;
     } catch { webInnerProof = false; }
   }
-  const playableProof = item.provenVideo === true
+  if (item.source === 'youtube' && (item.duration || 0) > 0 && (item.duration || 0) < 120) return false;
+  const youtubeId = String(item.youtubeVideoId || '').trim();
+  const youtubeProof = item.source === 'youtube'
+    && /^[A-Za-z0-9_-]{11}$/.test(youtubeId)
+    && /^https:\/\/www\.youtube-nocookie\.com\/embed\/[A-Za-z0-9_-]{11}(?:[?#]|$)/.test(stream);
+  // YouTube só vale pelo embed oficial; stream extraído/proxy fora.
+  if (item.source === 'youtube' && !youtubeProof) return false;
+  const playableProof = youtubeProof
+    || (item.source !== 'youtube' && item.provenVideo === true)
     || /^\/api\/(telegram|drive)\/(stream|transcode)\b/.test(stream)
     || webInnerProof
     || (!stream.startsWith('/api/web-source/') && (VIDEO_EXT_RE.test(`.${ext}`)
