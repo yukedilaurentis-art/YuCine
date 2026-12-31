@@ -1,8 +1,10 @@
 // Capa e nome automaticos de filme, serie e episodio: pesquisa pelo nome,
 // copia o link da capa que aparecer e cola em todos, e de quebra arruma o
 // nome exibido para o nome certinho da obra (so o nome, ano separado),
-// tirando arroba, hashtag e excesso da legenda. Sem distinguir filme de
-// serie: a primeira capa que chegar vence. Fontes gratis e sem chave
+// tirando arroba, hashtag e excesso da legenda. A pesquisa sempre leva a
+// palavra-chave do tipo (filme ou serie) e so aceita link de capa de
+// filme/serie (iTunes filme/temporada, TVmaze serie, Wikipedia com a
+// palavra filme/serie na busca): nada de imagem aleatoria. Fontes gratis e sem chave
 // (iTunes, TVmaze, Wikipedia), todas ao mesmo tempo, sem limite de
 // pesquisas. Capa e nome ficam guardados no aparelho pelo nome pesquisado,
 // entao o mesmo filme/serie nasce igual em qualquer tela. Nome/capa que a
@@ -82,14 +84,18 @@ export function prettyMediaTitle(rawTitle: string): string {
   return text.slice(0, 90).trim();
 }
 
-function cacheKeyFor(cleanTitle: string, year?: string): string {
-  // Uma capa e um nome so por obra (filme, serie e episodio usam o mesmo).
-  return `yucine-capa-auto:v7:${cleanTitle.toLowerCase()}|${year || ''}`;
+export type PosterKind = 'movie' | 'series';
+
+function cacheKeyFor(cleanTitle: string, year?: string, kind: PosterKind = 'movie'): string {
+  // Uma capa e um nome so por obra e tipo: filme e serie de mesmo nome
+  // nao trocam capa entre si.
+  return `yucine-capa-auto:v8:${kind}:${cleanTitle.toLowerCase()}|${year || ''}`;
 }
 
-function readCachedArt(cleanTitle: string, year?: string): WebArt | null {
+function readCachedArt(cleanTitle: string, year?: string, kind: PosterKind = 'movie'): WebArt | null {
   try {
-    const raw = localStorage.getItem(cacheKeyFor(cleanTitle, year));
+    const raw = localStorage.getItem(cacheKeyFor(cleanTitle, year, kind))
+      || localStorage.getItem(`yucine-capa-auto:v7:${cleanTitle.toLowerCase()}|${year || ''}`);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<WebArt>;
       if (parsed && (parsed.poster || parsed.name)) {
@@ -129,9 +135,13 @@ function stripSeasonSuffix(name: string): string {
 
 // iTunes: filme e temporada de serie na mesma pesquisa, primeira capa,
 // com o nome certinho e o ano da mesma obra.
-async function searchItunes(term: string): Promise<WebArt> {
+async function searchItunes(term: string, kind: PosterKind): Promise<WebArt> {
+  // Palavra-chave do tipo na pesquisa e entidade so daquele tipo: o link
+  // que volta e capa de filme (movie) ou de temporada de serie (tvSeason).
+  const keyword = kind === 'series' ? 'série' : 'filme';
+  const entity = kind === 'series' ? 'tvSeason' : 'movie';
   const data = await fetchJson(
-    `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&media=movie&entity=movie,tvSeason&limit=5&country=BR`
+    `https://itunes.apple.com/search?term=${encodeURIComponent(`${term} ${keyword}`)}&media=movie&entity=${entity}&limit=5&country=BR`
   ) as { results?: Array<{ artworkUrl100?: string; trackName?: string; collectionName?: string; releaseDate?: string }> } | null;
   const first = (data?.results || []).find((r) => r.artworkUrl100);
   if (!first?.artworkUrl100) return EMPTY_ART;
@@ -159,11 +169,16 @@ async function searchTvMaze(term: string): Promise<WebArt> {
 // Wikipedia (pt e en): primeira pagina com imagem. Ajuda nome em portugues
 // que nao aparece nas outras fontes. Titulo da pagina vira o nome bonito,
 // sem a desambiguacao entre parenteses.
-async function searchWikipedia(term: string, lang: 'pt' | 'en'): Promise<WebArt> {
+async function searchWikipedia(term: string, lang: 'pt' | 'en', kind: PosterKind): Promise<WebArt> {
+  // Busca sempre com a palavra do tipo, para a imagem ser a capa do
+  // filme/serie e nao uma foto aleatoria com o mesmo nome.
+  const keyword = lang === 'pt'
+    ? (kind === 'series' ? 'série de televisão' : 'filme')
+    : (kind === 'series' ? 'television series' : 'film');
   const params = new URLSearchParams({
     action: 'query',
     generator: 'search',
-    gsrsearch: term,
+    gsrsearch: `${term} ${keyword}`,
     gsrlimit: '5',
     prop: 'pageimages',
     piprop: 'thumbnail',
@@ -184,12 +199,12 @@ async function searchWikipedia(term: string, lang: 'pt' | 'en'): Promise<WebArt>
   };
 }
 
-export function fetchWebArt(cleanTitle: string, year?: string): Promise<WebArt> {
-  const cacheKey = cacheKeyFor(cleanTitle, year);
+export function fetchWebArt(cleanTitle: string, year?: string, kind: PosterKind = 'movie'): Promise<WebArt> {
+  const cacheKey = cacheKeyFor(cleanTitle, year, kind);
   const existing = webArtCache.get(cacheKey);
   if (existing) return existing;
   const promise = (async (): Promise<WebArt> => {
-    const cached = readCachedArt(cleanTitle, year);
+    const cached = readCachedArt(cleanTitle, year, kind);
     if (cached) return cached;
     // Nome com ano ajuda a achar; sem ano, so o nome. Tudo ao mesmo tempo,
     // primeira capa que chegar e colada, e o nome/ano vem junto dela.
@@ -199,11 +214,12 @@ export function fetchWebArt(cleanTitle: string, year?: string): Promise<WebArt> 
     const delayed = (ms: number, run: () => Promise<WebArt>) =>
       new Promise<WebArt>((resolve) => setTimeout(() => { void run().then(resolve, () => resolve(EMPTY_ART)); }, ms));
     const attempts = [
-      searchItunes(term),
-      searchTvMaze(cleanTitle),
-      delayed(500, () => searchWikipedia(term, 'pt')),
-      delayed(800, () => searchWikipedia(cleanTitle, 'en')),
-      ...(year ? [searchItunes(cleanTitle)] : []),
+      searchItunes(term, kind),
+      // TVmaze e so serie: filme nao pesquisa la.
+      ...(kind === 'series' ? [searchTvMaze(cleanTitle)] : []),
+      delayed(500, () => searchWikipedia(term, 'pt', kind)),
+      delayed(800, () => searchWikipedia(cleanTitle, 'en', kind)),
+      ...(year ? [searchItunes(cleanTitle, kind)] : []),
     ];
     const art = await Promise.any(
       attempts.map((attempt) => attempt.then((a) => (a.poster ? a : Promise.reject(new Error('sem capa')))))
@@ -223,15 +239,15 @@ export function fetchWebArt(cleanTitle: string, year?: string): Promise<WebArt> 
   return promise;
 }
 
-export function fetchWebPoster(cleanTitle: string, year?: string, _series = false): Promise<string> {
-  return fetchWebArt(cleanTitle, year).then((art) => art.poster);
+export function fetchWebPoster(cleanTitle: string, year?: string, series = false): Promise<string> {
+  return fetchWebArt(cleanTitle, year, series ? 'series' : 'movie').then((art) => art.poster);
 }
 
 // Link da capa ja achado antes (sincrono, para o card nascer com ela).
-export function getCachedWebPoster(title: string, year?: string, _series = false): string {
+export function getCachedWebPoster(title: string, year?: string, series = false): string {
   const clean = cleanPosterSearchTitle(title || '');
   if (clean.length < 2) return '';
-  const art = readCachedArt(clean, year);
+  const art = readCachedArt(clean, year, series ? 'series' : 'movie');
   if (art?.poster) return art.poster;
   try {
     // Capa achada nas versoes anteriores continua valendo.
@@ -245,10 +261,10 @@ export function getCachedWebPoster(title: string, year?: string, _series = false
 }
 
 // Nome certinho e ano ja achados na pesquisa da capa (sincrono).
-export function getCachedWebName(title: string, year?: string): { name: string; year: string } {
+export function getCachedWebName(title: string, year?: string, series = false): { name: string; year: string } {
   const clean = cleanPosterSearchTitle(title || '');
   if (clean.length < 2) return { name: '', year: '' };
-  const art = readCachedArt(clean, year);
+  const art = readCachedArt(clean, year, series ? 'series' : 'movie');
   return { name: art?.name || '', year: art?.year || '' };
 }
 
@@ -257,10 +273,10 @@ export function getCachedSeriesPoster(title: string, year?: string): string {
 }
 
 // Pesquisa a capa e o nome pelo nome e guarda os dois. Nao achou: silencio.
-export function prefetchWebPoster(title: string, year?: string, _series = false): void {
+export function prefetchWebPoster(title: string, year?: string, series = false): void {
   const clean = cleanPosterSearchTitle(title || '');
   if (clean.length < 2) return;
-  void fetchWebArt(clean, year).catch(() => EMPTY_ART);
+  void fetchWebArt(clean, year, series ? 'series' : 'movie').catch(() => EMPTY_ART);
 }
 
 export function prefetchSeriesPoster(title: string, year?: string): void {

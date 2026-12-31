@@ -141,6 +141,7 @@ const VALID_SOURCES = new Set<VideoSource>([
   'nasa',
   'pexels',
   'pixabay',
+  'catalog',
 ]);
 
 function normalizeVideoSource(raw: unknown): VideoSource {
@@ -327,14 +328,16 @@ export function normalizeSeriesOverrides(raw: unknown, max = 300): SeriesOverrid
     const channelId = typeof e.channelId === 'string' ? e.channelId.trim().slice(0, 80) : '';
     const title = typeof e.title === 'string' ? e.title.trim().slice(0, 90) : '';
     const posterUrl = safeUrl(typeof e.posterUrl === 'string' ? e.posterUrl : '');
+    const kind = e.kind === 'movie' || e.kind === 'series' ? e.kind : undefined;
     const updatedAt = clamp(Math.round(Number(e.updatedAt || e.updatedAtMs || 0)), 0, 4102444800000);
     // Entrada vazia com data e remocao valida (nome/capa apagados).
-    if (!title && !posterUrl && !updatedAt) continue;
+    if (!title && !posterUrl && !kind && !updatedAt) continue;
     const normalized: SeriesOverride = {
       id,
       ...(channelId ? { channelId } : {}),
       ...(title ? { title } : {}),
       ...(posterUrl ? { posterUrl } : {}),
+      ...(kind ? { kind } : {}),
       ...(updatedAt ? { updatedAt } : {}),
     };
     const identity = `${channelId}\u0000${id}`;
@@ -381,6 +384,7 @@ export async function saveGlobalSeriesOverride(user: User, entry: SeriesOverride
       channelId: normalized.channelId,
       title: normalized.title || '',
       posterUrl: normalized.posterUrl || '',
+      kind: normalized.kind || '',
       updatedAtMs: normalized.updatedAt || Date.now(),
       updatedAt: serverTimestamp(),
     });
@@ -698,6 +702,12 @@ function serializeSavedEpisode(item: VideoItem, parentPoster = ''): Record<strin
     folderName: (item.folderName || '').slice(0, 200),
     posterIsCustom: Boolean(item.posterIsCustom),
     posterSearchTitle: (item.posterSearchTitle || '').slice(0, 200),
+    catalogKind: item.catalogKind || '',
+    catalogOnly: Boolean(item.catalogOnly),
+    trailerUrl: safeUrl(item.trailerUrl),
+    overview: (item.overview || '').slice(0, 600),
+    genre: (item.genre || '').slice(0, 80),
+    kindOverride: item.kindOverride || '',
   };
 }
 function serializeSavedItem(item: VideoItem): Record<string, unknown> {
@@ -743,6 +753,12 @@ function deserializeSavedEpisode(raw: unknown, parent?: Record<string, unknown>)
     folderName: cleanText(data.folderName, 200) || undefined,
     posterIsCustom: data.posterIsCustom === true || (!posterUrl && parent?.posterIsCustom === true),
     posterSearchTitle: cleanText(data.posterSearchTitle, 200) || undefined,
+    catalogKind: data.catalogKind === 'movie' || data.catalogKind === 'series' ? data.catalogKind : undefined,
+    catalogOnly: data.catalogOnly === true || undefined,
+    trailerUrl: safeUrl(cleanText(data.trailerUrl, 1000)) || undefined,
+    overview: cleanText(data.overview, 600) || undefined,
+    genre: cleanText(data.genre, 80) || undefined,
+    kindOverride: data.kindOverride === 'movie' || data.kindOverride === 'series' ? data.kindOverride : undefined,
   };
 }
 function deserializeSavedItem(raw: unknown): VideoItem | null {

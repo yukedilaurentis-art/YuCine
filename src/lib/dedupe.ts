@@ -126,6 +126,30 @@ export function enrichEpisodeItem(item: VideoItem): VideoItem {
       episodeTitle: manual.episodeTitle || item.episodeTitle,
     };
   }
+  if (manualOverride?.kind === 'movie') {
+    // Botaozinho mudou para filme: sai da serie, vira filme solto (e pode
+    // fundir com filme de mesmo nome). Nome editado continua mandando.
+    return {
+      ...item, ...manualPoster, kindOverride: 'movie' as const,
+      ...(manualTitle ? { title: manualTitle, titleIsCustom: true } : {}),
+      seriesTitle: undefined, seriesKey: undefined, seasonNumber: undefined,
+      episodeNumber: undefined, episodeTitle: undefined, folderName: undefined,
+      isNovelinha: false,
+    };
+  }
+  if (manualOverride?.kind === 'series') {
+    // Botaozinho mudou para serie: entra como episodio 1 da serie do nome
+    // (renomear para o nome de outra serie funde com ela).
+    const name = manualTitle ? seriesBaseTitle(manualTitle) : (item.seriesTitle || item.title);
+    const parsedName = manualTitle ? parseManualEpisodeTitle(manualTitle) : null;
+    return {
+      ...item, ...manualPoster, kindOverride: 'series' as const, titleIsCustom: Boolean(manualTitle),
+      title: name, seriesTitle: name,
+      seriesKey: parsedName?.seriesKey || normalizeSeriesKey(name),
+      seasonNumber: parsedName?.seasonNumber || item.seasonNumber || 1,
+      episodeNumber: parsedName?.episodeNumber || item.episodeNumber || 1,
+    };
+  }
   if (manualTitle || manualOverride?.posterUrl) {
     // Filme editado na mao: nome e capa novos valem em todo lugar.
     return { ...item, ...manualPoster, ...(manualTitle ? { title: manualTitle, titleIsCustom: true } : {}) };
@@ -555,8 +579,18 @@ export function groupSeriesVideos(items: VideoItem[], preserveTooShort = false):
     // Nenhum episodio reconhecido fica solto como filme, mesmo se so um
     // carregou nesta lista (ingles S01E02/Season 1 Episode 2 inclusive).
     const explicitSeries = episodes.some((e) => Boolean(e.episodeNumber));
-    if (episodes.length < 2 && !explicitSeries) {
-      episodes.forEach((item) => placed.push({ index: group.index, item }));
+    // Um episodio so com mais de 1h30 nao e serie: e filme (salva como
+    // filme), a nao ser que a pessoa tenha mudado para serie na mao.
+    const singleLongMovie = episodes.length === 1 && episodes[0].duration > 90 * 60
+      && episodes[0].kindOverride !== 'series'
+      && groupOverride(group)?.kind !== 'series';
+    if (singleLongMovie || (episodes.length < 2 && !explicitSeries)) {
+      episodes.forEach((item) => placed.push({
+        index: group.index,
+        item: singleLongMovie
+          ? { ...item, seriesTitle: undefined, seriesKey: undefined, seasonNumber: undefined, episodeNumber: undefined, episodeTitle: undefined, folderName: undefined, isNovelinha: false }
+          : item,
+      }));
       continue;
     }
     const first = episodes[0];
@@ -578,7 +612,7 @@ export function groupSeriesVideos(items: VideoItem[], preserveTooShort = false):
       : '';
     // Pesquisa mesmo com capa manual: o nome bonito vem da mesma pesquisa
     // (a capa manual continua mandando e nao e trocada).
-    if (searchableTitle && !manualTitle && (!webPoster || !getCachedWebName(searchableTitle, group.year || first.year).name)) {
+    if (searchableTitle && !manualTitle && (!webPoster || !getCachedWebName(searchableTitle, group.year || first.year, true).name)) {
       prefetchSeriesPoster(searchableTitle, group.year || first.year);
     }
     placed.push({
@@ -623,10 +657,14 @@ export function groupSeriesVideos(items: VideoItem[], preserveTooShort = false):
 // capa (so o nome, ano separado embaixo); sem nome achado ainda, o nome
 // ja nasce limpo, sem arroba, hashtag, qualidade nem excesso.
 export function applyAutoArt(item: VideoItem): VideoItem {
-  const isSeries = Boolean(item.episodes?.length || item.episodeNumber || item.seriesKey);
+  // Item do catalogo ja nasce com capa e nome certos.
+  if (item.source === 'catalog') return item;
+  const isSeries = item.kindOverride
+    ? item.kindOverride === 'series'
+    : Boolean(item.episodes?.length || item.episodeNumber || item.seriesKey);
   const searchTitle = item.posterSearchTitle || item.seriesTitle || item.title;
   const cached = item.posterIsCustom ? '' : getCachedWebPoster(searchTitle, item.year, isSeries);
-  const webName = item.titleIsCustom ? { name: '', year: '' } : getCachedWebName(searchTitle, item.year);
+  const webName = item.titleIsCustom ? { name: '', year: '' } : getCachedWebName(searchTitle, item.year, isSeries);
   if (!item.titleIsCustom && (!cached && !item.posterIsCustom || !webName.name)) {
     prefetchWebPoster(searchTitle, item.year, isSeries);
   }
