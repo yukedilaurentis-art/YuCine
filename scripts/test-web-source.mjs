@@ -2,7 +2,9 @@
 // Rodar: npx tsx scripts/test-web-source.mjs
 import assert from 'node:assert/strict';
 import {
+  extractDeepResources,
   extractInternalLinks,
+  extractPlayerLinks,
   extractVideoCandidates,
   isPrivateIp,
   parsePublicUrl,
@@ -129,5 +131,15 @@ for (const bad of [
 assert.equal(parsePublicUrl('exemplo.com/videos').toString(), 'https://exemplo.com/videos');
 assert.equal(parsePublicUrl('https://exemplo.com:8443/x').port, '8443');
 ok('parsePublicUrl/validatePublicUrl: localhost/IP privado/credencial/porta bloqueados');
+
+const deepHtml = `<iframe src="https://streamtape.com/e/abc"></iframe>
+<script src="/assets/player.js"></script>
+<link rel="alternate" type="application/rss+xml" href="/feed">
+<script>var a=atob("${Buffer.from('https://cdn.exemplo.com/escondido.mp4').toString('base64')}");</script>`;
+assert.ok(extractPlayerLinks(deepHtml, 'https://exemplo.com/filme/x').some((url) => url.includes('streamtape.com')), 'player externo para busca funda');
+assert.ok(extractDeepResources(deepHtml, 'https://exemplo.com/').scripts.some((url) => url.endsWith('/assets/player.js')), 'script para busca funda');
+assert.ok(extractDeepResources(deepHtml, 'https://exemplo.com/').feeds.some((url) => url.endsWith('/feed')), 'feed para busca funda');
+assert.ok(extractVideoCandidates(deepHtml, 'https://exemplo.com/').some((item) => item.url.endsWith('/escondido.mp4')), 'video escondido em base64');
+ok('busca funda: player externo, script, feed e base64');
 
 console.log(`\n${passed} grupos de teste passaram.`);
