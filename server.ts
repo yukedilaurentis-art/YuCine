@@ -32,6 +32,7 @@ import {
   streamTelegramVideo,
   transcodeTelegramVideo,
 } from './server/telegram.js';
+import { isDriveId, proxyDrivePoster, streamDriveVideo } from './server/drive.js';
 
 const PORT = Number(process.env.PORT || 3000);
 const isProd = process.env.NODE_ENV === 'production';
@@ -229,6 +230,20 @@ async function bootstrap() {
       return;
     }
     await transcodeTelegramVideo(req, res, uid, channelId, messageId, PORT);
+  });
+
+  app.get('/api/drive/poster/:fileId', async (req, res) => {
+    const uid = verifyMediaToken(String(req.query.mt || ''));
+    const fileId = String(req.params.fileId || '');
+    if (!uid || !isDriveId(fileId)) { res.status(401).end(); return; }
+    await proxyDrivePoster(req, res, fileId);
+  });
+
+  app.get('/api/drive/stream/:fileId', async (req, res) => {
+    const uid = verifyMediaToken(String(req.query.mt || ''));
+    const fileId = String(req.params.fileId || '');
+    if (!uid || !isDriveId(fileId)) { res.status(401).json({ error: 'Sessão necessária.' }); return; }
+    await streamDriveVideo(req, res, fileId);
   });
 
   app.get('/api/public/sources', (_req, res) => {

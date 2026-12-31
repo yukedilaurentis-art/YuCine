@@ -88,7 +88,7 @@ export default defineConfig(() => {
               },
             },
             {
-              urlPattern: /\/api\/(public\/poster|telegram\/poster|telegram\/channel-photo)\//i,
+              urlPattern: /\/api\/(public\/poster|telegram\/poster|telegram\/channel-photo|drive\/poster)\//i,
               handler: 'CacheFirst',
               options: {
                 cacheName: 'yucine-posters-cache-v2',
