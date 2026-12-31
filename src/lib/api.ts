@@ -30,6 +30,11 @@ async function fetchWithRetry(input: string, init: RequestInit, attempts = 3): P
 
 let cachedMediaToken: string | null = null;
 let cachedMediaTokenAt = 0;
+try {
+  const saved = JSON.parse(localStorage.getItem('yucine-media-token') || 'null');
+  if (saved?.token && Date.now() - saved.at < 4 * 60 * 60 * 1000) { cachedMediaToken = saved.token; cachedMediaTokenAt = saved.at; }
+} catch { /* ignore */ }
+function persistMediaToken() { try { localStorage.setItem('yucine-media-token', JSON.stringify({ token: cachedMediaToken, at: cachedMediaTokenAt })); } catch { /* ignore */ } }
 const MEDIA_TOKEN_CACHE_MS = 4 * 60 * 60 * 1000; // 4 hours (server validity is 6h)
 
 export function getCachedMediaToken(): string | null {
@@ -48,7 +53,7 @@ function captureTokenFromUrl(url?: string) {
     const decoded = decodeURIComponent(raw);
     if (decoded) {
       cachedMediaToken = decoded;
-      cachedMediaTokenAt = Date.now();
+      cachedMediaTokenAt = Date.now(); persistMediaToken();
     }
   } catch {
     // ignore malformed token
@@ -82,7 +87,7 @@ export async function refreshMediaToken(force = false): Promise<string | null> {
     const data = (await res.json()) as { token?: string };
     if (data.token) {
       cachedMediaToken = data.token;
-      cachedMediaTokenAt = Date.now();
+      cachedMediaTokenAt = Date.now(); persistMediaToken();
     }
     return data.token || null;
   } catch {
@@ -267,4 +272,25 @@ export function prefetchVideoStart(streamUrl?: string) {
     })
     .catch(() => undefined)
     .finally(() => { prefetchInFlight -= 1; });
+}
+
+const prefetchedPosters = new Set<string>();
+export function prefetchPosters(urls: Array<string | undefined>, limit = 28) {
+  const token = getCachedMediaToken();
+  const queue = [...new Set(urls.filter(Boolean).map((u) => withFreshMediaToken(u as string, token)))].slice(0, limit)
+    .filter((u) => !prefetchedPosters.has(u.split('?')[0]));
+  let i = 0;
+  const worker = () => {
+    while (i < queue.length) {
+      const url = queue[i++];
+      prefetchedPosters.add(url.split('?')[0]);
+      const img = new Image();
+      img.decoding = 'async';
+      (img as HTMLImageElement & { fetchPriority?: string }).fetchPriority = 'high';
+      img.src = url;
+      // 6 em paralelo: aquece SW/cache sem disputar com a tela.
+      if (i % 6 === 0) { window.setTimeout(worker, 0); return; }
+    }
+  };
+  worker();
 }
