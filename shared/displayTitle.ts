@@ -4,11 +4,36 @@
 // "Luzia episódio 1". Sem nome aleatório, sem interrogação.
 
 import { officialPtTitle } from './ptTitles.js';
+import { cleanWorkTitle } from './titleParser.js';
+import { isWorkTitle } from './workFilter.js';
 
-export function workDisplayTitle(item: { title?: string; seriesTitle?: string; channelName?: string; titleIsCustom?: boolean }): string {
+export function workDisplayTitle(item: {
+  title?: string; seriesTitle?: string; channelName?: string; titleIsCustom?: boolean;
+  rawTitle?: string; folderName?: string; description?: string; episodeNumber?: number;
+  source?: string; videoKey?: string;
+}): string {
   const raw = (item.seriesTitle && item.seriesTitle !== item.channelName && item.title === item.seriesTitle
     ? item.seriesTitle : item.title || item.seriesTitle || '').trim();
-  return item.titleIsCustom ? raw : officialPtTitle(raw);
+  if (item.titleIsCustom) return raw;
+  // Card do catálogo já tem nome oficial (inclusive número, tipo 1917).
+  if (item.source === 'catalog' && !(item.videoKey || '').includes('_fonte_')) {
+    return officialPtTitle(cleanWorkTitle(raw) || raw);
+  }
+  // Nome igual ao do catálogo vincula; na tela só o nome real limpo.
+  // Código aleatório (YYJ e afins) nunca aparece: cai para o nome real
+  // guardado (arquivo/pasta/título antes do link) ou um nome genérico.
+  const candidates = [
+    raw,
+    item.seriesTitle && item.seriesTitle !== item.channelName ? item.seriesTitle : '',
+    item.folderName || '',
+    item.rawTitle || '',
+    (item.description || '').split('\n')[0] || '',
+  ];
+  for (const candidate of candidates) {
+    const clean = cleanWorkTitle(candidate || '');
+    if (clean && isWorkTitle(clean)) return officialPtTitle(clean);
+  }
+  return item.episodeNumber ? 'Série' : 'Filme';
 }
 
 export interface EpisodeTitleParts {
@@ -18,6 +43,11 @@ export interface EpisodeTitleParts {
   seasonNumber?: number;
   episodeNumber?: number;
   titleIsCustom?: boolean;
+  rawTitle?: string;
+  folderName?: string;
+  description?: string;
+  source?: string;
+  videoKey?: string;
 }
 
 export function cleanEpisodeLabel(seasonNumber?: number, episodeNumber?: number): string {
@@ -35,12 +65,13 @@ function cleanSeriesDisplayName(item: EpisodeTitleParts): string {
   if (!raw || /^[?\s._\-–—:|,[\](){}0-9xX]+$/.test(raw)) return '';
   if (/^(?:temporada|season|series|temp|epis[oó]dio|episode|cap[ií]tulo|parte)\b/i.test(raw)
     && /\d/.test(raw) && raw.replace(/[^a-zà-ÿ]/gi, '').length <= 12) return '';
-  const clean = raw.replace(/\s+/g, ' ').slice(0, 90);
-  return item.titleIsCustom ? clean : officialPtTitle(clean);
+  const clean = cleanWorkTitle(raw).slice(0, 90);
+  if (!item.titleIsCustom && clean && !isWorkTitle(clean)) return '';
+  return item.titleIsCustom ? raw.replace(/\s+/g, ' ').slice(0, 90) : officialPtTitle(clean);
 }
 
 export function episodeDisplayTitle(item: EpisodeTitleParts): string {
-  if (!item.episodeNumber) return item.titleIsCustom ? (item.title || '').trim() : officialPtTitle(item.title || '');
+  if (!item.episodeNumber) return workDisplayTitle(item);
   const series = cleanSeriesDisplayName(item);
   const season = item.seasonNumber && item.seasonNumber > 1
     ? ` T${item.seasonNumber}`
@@ -53,5 +84,5 @@ export function episodeDisplayTitle(item: EpisodeTitleParts): string {
 export function progressDisplayTitle(progress: EpisodeTitleParts): string {
   return progress.episodeNumber
     ? episodeDisplayTitle(progress)
-    : progress.titleIsCustom ? (progress.title || '').trim() : officialPtTitle(progress.title || '');
+    : workDisplayTitle(progress);
 }

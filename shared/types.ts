@@ -43,6 +43,7 @@ export interface VideoSourceOption {
   sizeBytes: number;
   telegramKind?: TelegramSourceKind;
   audioType?: AudioType;
+  mimeType?: string;
 }
 
 export interface VideoItem {

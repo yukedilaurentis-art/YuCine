@@ -55,6 +55,7 @@ const GENERIC_WORDS = new Set([
   'canal', 'grupo', 'telegram', 'whatsapp', 'instagram', 'youtube', 'tiktok',
   'link', 'links', 'acesse', 'acessar', 'entre', 'entrar', 'grupo', 'vip',
   'gratis', 'grátis', 'novo', 'nova', 'atualizado', 'atualizada', 'aviso',
+  'dominio', 'domínio', 'publico', 'público', 'public', 'domain', 'licenca', 'licença',
   'comunicado', 'promocao', 'promoção', 'sorteio', 'venda', 'vendas', 'loja',
 ]);
 
@@ -107,6 +108,18 @@ export function isWorkTitle(rawTitle?: string): boolean {
   // código curto ou sequência de códigos. Título real tem palavra legível.
   const readable = meaningful.filter((w) => /[aeiou]/.test(w) && !looksRandomToken(w));
   if (!readable.length) return false;
+  // Código aleatório com acento ("YYJÁÉ", "XQZWé") não é nome real:
+  // vogal só acentuada grudada em consoante incomum, ou bloco de 4+
+  // consoantes, não parece palavra de título em português/inglês.
+  const originalTokens = title.split(/[^A-Za-zÀ-ÿ0-9]+/).filter(Boolean);
+  const gibberish = originalTokens.filter((token) => {
+    const plain = token.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    if (/[^aeiouAEIOU]{4,}/.test(plain.replace(/[^A-Za-z]/g, ''))) return true;
+    const accentedVowels = (token.match(/[áéíóúâêôãõà]/gi) || []).length;
+    const plainVowels = (token.match(/[aeiou]/gi) || []).length;
+    return accentedVowels >= 2 && plainVowels === 0 && token.length <= 8;
+  });
+  if (gibberish.length && gibberish.length >= originalTokens.length) return false;
   if (meaningful.length >= 3 && readable.length / meaningful.length < 0.5) return false;
   return true;
 }

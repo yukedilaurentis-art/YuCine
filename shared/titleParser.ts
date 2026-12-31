@@ -30,6 +30,128 @@ export function detectAudioType(text: string): AudioType | undefined {
   return undefined;
 }
 
+// Ruído de nome de arquivo/pasta/link que nunca é nome da obra:
+// "sereia dominio publico dublado.mkv" é só "Sereia". Vale para Drive,
+// site, PDF e Telegram, na identificação e na exibição. O nome cru
+// continua guardado à parte (rawTitle) só como alias interno.
+const NOISE_PHRASES = [
+  'dominio publico', 'public domain', 'licenca livre', 'creative commons',
+  'filme completo', 'serie completa', 'episodio completo', 'video completo',
+  'versao dublada', 'versao legendada', 'versao original', 'audio portugues',
+  'audio original', 'dual audio', 'assistir online', 'assistir gratis',
+  'ver online', 'alta definicao', 'full hd', 'google drive', 'tela cheia',
+  'sem anuncios', 'link direto', 'download direto', 'copia de seguranca',
+];
+const NOISE_TOKENS = new Set([
+  'dublado', 'dublada', 'dublados', 'dubladas', 'legendado', 'legendada',
+  'legendados', 'legendadas', 'dual', 'dub', 'leg', 'nacional', 'subbed',
+  'subtitled', 'sub', 'subs', 'ptbr', 'portugues', 'ingles', 'english',
+  'espanhol', 'spanish', 'completo', 'completa', 'completos', 'completas',
+  'assistir', 'assista', 'baixar', 'download', 'online', 'gratis', 'free',
+  'hd', 'fhd', 'uhd', 'sd', '4k', '8k', 'hdr', 'hdr10', 'dv', '2160p',
+  '1440p', '1080p', '720p', '576p', '480p', '360p', '240p', 'webdl',
+  'webrip', 'bluray', 'bdrip', 'brrip', 'hdrip', 'dvdrip', 'dvdscr', 'camrip',
+  'hdcam', 'hdtv', 'tvrip', 'x264', 'x265', 'h264', 'h265', 'hevc', 'avc',
+  'aac', 'ac3', 'eac3', 'dts', 'remux', '10bit', '8bit', 'proper', 'repack',
+  'extended', 'uncut', 'drive', 'arquivo', 'file', 'video', 'filme',
+  'movie', 'media', 'stream', 'streaming', 'player', 'link', 'links',
+  'backup', 'copia', 'final', 'oficial', 'official', 'qualidade', 'quality',
+  'tamanho', 'size', 'parteunica',
+]);
+const VIDEO_EXT_NOISE_RE = /\.(mp4|mkv|avi|mov|webm|m4v|ts|m2ts|mts|m2v|mpg|mpeg|mp4v|ogv|3gp|3gpp|3g2|flv|wmv|asf|divx|vob|rm|rmvb|f4v|qt|m3u8|mpd|srt|ass|vtt)$/i;
+
+function plainKey(text: string): string {
+  return text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+function titleCasePretty(text: string): string {
+  const letters = text.replace(/[^a-zA-ZÀ-ÿ]/g, '');
+  if (!letters || (letters !== letters.toUpperCase() && letters !== letters.toLowerCase())) return text;
+  const small = new Set(['a', 'o', 'e', 'de', 'da', 'do', 'das', 'dos', 'em', 'no', 'na', 'nos', 'nas', 'um', 'uma', 'the', 'of', 'and', 'in', 'on', 'to']);
+  return text.toLowerCase().split(' ').map((word, i) =>
+    i > 0 && small.has(word) ? word : word.charAt(0).toUpperCase() + word.slice(1)
+  ).join(' ');
+}
+
+/**
+ * Nome limpo e bonito da obra a partir de nome cru de arquivo/pasta/link:
+ * sem extensão, ano, dublado/legendado, qualidade, domínio público,
+ * grupo de release nem separadores de arquivo. Ano é extraído à parte
+ * por parseCleanMediaTitle/cleanSeriesName; aqui ele só sai do nome.
+ */
+export function cleanWorkTitle(rawTitle: string): string {
+  let text = String(rawTitle || '').normalize('NFKC')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/t\.me\/\S+/gi, ' ')
+    .replace(/@[a-zA-Z0-9_]+/g, ' ')
+    .replace(/#\S+/g, ' ')
+    .replace(VIDEO_EXT_NOISE_RE, ' ')
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, ' ');
+  // Colchete/parêntese só com ruído, ano ou qualidade sai inteiro;
+  // parêntese com palavra de verdade (subtítulo) fica.
+  text = text.replace(/[[({]([^\])}]{1,60})[\])}]/g, (whole, inner: string) => {
+    const key = plainKey(inner);
+    const words = key.split(' ').filter(Boolean);
+    const noiseOnly = words.length > 0 && words.every((w) =>
+      NOISE_TOKENS.has(w) || /^(19|20)\d{2}$/.test(w) || /^\d{3,4}p$/.test(w)
+      || NOISE_PHRASES.some((phrase) => key === phrase));
+    return noiseOnly ? ' ' : whole;
+  });
+  text = text.replace(/[._+]+/g, ' ').replace(/[\[\](){}]+/g, ' ').replace(/\s+/g, ' ').trim();
+  // Frases de ruído em qualquer posição.
+  const accentClass: Record<string, string> = {
+    a: '[aáàâã]', e: '[eéê]', i: '[ií]', o: '[oóôõ]', u: '[uú]', c: '[cç]',
+  };
+  for (const phrase of NOISE_PHRASES) {
+    if (!(` ${plainKey(text)} `).includes(` ${phrase} `)) continue;
+    const pattern = phrase.split('').map((ch) =>
+      ch === ' ' ? '[\\s\\-–—:|,]+' : accentClass[ch] || ch).join('');
+    text = text.replace(new RegExp(`(^|\\s)${pattern}(?=\\s|$|[-–—:|,])`, 'gi'), ' ');
+  }
+  // Token a token: ruído no começo/meio sai; do primeiro ruído forte
+  // depois do título em diante é cauda de release ("... 1080p WEB-DL
+  // DUAL-GRUPO") e corta tudo, inclusive o grupo aleatório no fim.
+  const rawTokens = text.split(/[\s|•★☆►▸]+/).filter(Boolean);
+  const kept: string[] = [];
+  for (const token of rawTokens) {
+    const bare = token.replace(/^[-–—:;,]+|[-–—:;,]+$/g, '');
+    if (!bare) continue;
+    const key = plainKey(bare).replace(/ /g, '');
+    const isYear = /^(19|20)\d{2}$/.test(bare);
+    const isNoise = NOISE_TOKENS.has(key) || /^\d{3,4}p$/i.test(bare)
+      || /^\d+(?:[.,]\d+)?(?:gb|mb|kb)$/i.test(bare)
+      || /^(?:5|7)[.,]1$/.test(bare);
+    if (isNoise) {
+      if (kept.length) break;
+      continue;
+    }
+    if (isYear) {
+      // Ano no fim/meio sai do nome; ano sozinho ou abrindo o título
+      // ("1917", "2001: Uma Odisseia") é o próprio nome e fica.
+      if (kept.length) break;
+      kept.push(bare);
+      continue;
+    }
+    kept.push(bare);
+  }
+  // Ano que abriu mas era só ano de arquivo ("2023 Sereia dublado"):
+  // com título de verdade depois e ruído cortado, o ano sai também.
+  const yearCount = rawTokens.filter((t) => /^(19|20)\d{2}$/.test(t.replace(/[^0-9]/g, ''))).length;
+  if (kept.length > 1 && /^(19|20)\d{2}$/.test(kept[0]) && yearCount <= 1
+    && kept.slice(1).some((w) => /[a-zA-ZÀ-ÿ]{3,}/.test(w))
+    && Number(kept[0]) >= 1990) {
+    // "2001 Uma Odisseia" continua: ano antigo abrindo é título.
+    kept.shift();
+  }
+  text = kept.join(' ')
+    .replace(/\s+[-–—:]\s*$/g, '')
+    .replace(/^\s*[-–—:]\s*/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return titleCasePretty(text).slice(0, 120).trim();
+}
+
 const ORDINAL_WORDS: Record<string, number> = {
   primeira: 1, primeiro: 1, segunda: 2, segundo: 2, terceira: 3, terceiro: 3,
   quarta: 4, quarto: 4, quinta: 5, quinto: 5, sexta: 6, sexto: 6,
@@ -135,26 +257,19 @@ export function cleanSeriesName(rawName: string): CleanSeriesName {
   }
 
   let year = '';
-  const yearMatch = text.match(/\(?\b((?:19|20)\d{2})\)?/);
-  if (yearMatch) {
-    const y = Number.parseInt(yearMatch[1], 10);
+  const parenYears = [...text.matchAll(/\(\s*((?:19|20)\d{2})\s*\)/g)].map((m) => m[1]);
+  const allYears = [...text.matchAll(/\b((?:19|20)\d{2})\b/g)].map((m) => m[1]);
+  const yearCandidate = parenYears[parenYears.length - 1]
+    || (allYears.length > 1 ? allYears[allYears.length - 1] : allYears[0] || '');
+  if (yearCandidate) {
+    const y = Number.parseInt(yearCandidate, 10);
     if (y >= 1900 && y <= 2029) year = String(y);
   }
 
-  text = text
-    .replace(/\[[^\]]*\]/g, ' ')
-    .replace(/\(\s*(?:19|20)\d{2}\s*\)/g, ' ')
-    .replace(/\((?:dub|leg|dublado|legendado|dual|hd|full\s*hd|4k|1080p|720p|480p|web-?dl|bluray|bdrip|mp4|mkv)[^)]*\)/gi, ' ')
-    .replace(/\b(2160p|1080p|720p|480p|360p|4k|uhd|fhd|hd|sd|hdr10?|dv)\b/gi, ' ')
-    .replace(/\b(web-?dl|webrip|bluray|blu-ray|bdrip|hdrip|dvdrip|camrip|hdcam|hdtv|x264|x265|h\.?264|h\.?265|hevc|avc|aac|ac3|eac3|dts|5\.1|7\.1|10bit|8bit|remux)\b/gi, ' ')
-    .replace(/\b(dublado|legendado|dual[\s-]*audio|dual|dub|leg|nacional|pt-?br|portugues|português|ingles|inglês|english|subbed|completo|completa|assistir|baixar|download)\b/gi, ' ')
-    .replace(/\b(?:temporada|season|temp)\.?\s*:?\s*0*\d{1,3}\b/gi, ' ')
-    .replace(/\b\d+(?:[.,]\d+)?\s*(?:gb|mb|kb)\b/gi, ' ')
-    .replace(/\b(?:19|20)\d{2}\b/g, (m) => (m === year ? ' ' : m))
-    .replace(/[|•★☆🎬🎥🍿📺🔥✨📥📲►▸]+/g, ' ')
-    .replace(/[-–—:#]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  text = cleanWorkTitle(
+    text.replace(/\b(?:temporada|season|temp)\.?\s*:?\s*0*\d{1,3}\b/gi, ' ').replace(/\b[st]0*\d{1,3}[ex]0*\d{1,5}\b/gi, ' ')
+      .replace(/\b(?:19|20)\d{2}\b/g, (m) => (m === year ? ' ' : m))
+  );
 
   return { title: text.slice(0, 90).trim(), seasonNumber, year, audioType };
 }
@@ -287,29 +402,17 @@ export function parseEpisodeMetadata(rawText: string): {
   if (matchedToken) {
     const at = source.toLowerCase().indexOf(matchedToken.trim().toLowerCase());
     const tail = at >= 0 ? source.slice(at + matchedToken.trim().length) : '';
-    const cleanedTail = tail
-      .replace(/^[\s._\-–—:|#]+/, ' ')
-      .replace(/\[[^\]]*\]/g, ' ')
-      .replace(/\b(2160p|1080p|720p|480p|360p|4k|uhd|fhd|hd|dublado|legendado|dual[\s-]*audio|dual|dub|leg|nacional|pt-?br|completo|completa|web-?dl|webrip|bluray|x264|x265|hevc|aac)\b/gi, ' ')
-      .replace(/[-–—:|#•]+/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
+    const cleanedTail = cleanWorkTitle(tail.replace(/^[\s._\-–—:|#]+/, ' '));
     if (cleanedTail.length >= 2 && !/^\d+$/.test(cleanedTail)) episodeTitle = cleanedTail.slice(0, 90);
   }
 
   // Strip the matched episode marker and trailing separators/year/quality noise to extract clean series name
   let seriesPart = matchedToken ? source.replace(matchedToken, ' ') : source;
   if (episodeTitle) seriesPart = seriesPart.replace(episodeTitle, ' ');
-  seriesPart = seriesPart
+  seriesPart = cleanWorkTitle(seriesPart
     .replace(/\b(?:temp(?:orada)?|season|series)\.?\s*:?\s*0*\d{1,3}\b/gi, ' ')
     .replace(/(?:^|[\s[\]():|\-–—#])[st]\s*:?\s*0*\d{1,3}(?=$|[\s[\]():|\-–—#])/gi, ' ')
-    .replace(/[\[\](){}]/g, ' ')
-    .replace(/\[[^\]]*\]/g, ' ')
-    .replace(/\((?:19|20)\d{2}\)/g, ' ')
-    .replace(/\b(2160p|1080p|720p|480p|360p|dublado|legendado|dual[\s-]*audio|dual|dub|leg|nacional|pt-?br|hd|full\s*hd|completo|novelinha|dorama|mini\s*serie)\b/gi, ' ')
-    .replace(/[-–—:|#•]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+    .replace(/\b(novelinha|dorama|mini\s*serie)\b/gi, ' '));
 
   // Legenda so com o marcador ("13x1", "Temporada 13 Ep 1"): temporada e
   // episodio valem mesmo sem nome da serie na legenda. Quem chama vincula
@@ -342,50 +445,31 @@ export function parseCleanMediaTitle(rawTitle: string, rawContext = ''): ParsedT
       ? { ...fromContext, seasonNumber: fromTitle.seasonNumber || fromContext.seasonNumber, episodeNumber: fromTitle.episodeNumber || fromContext.episodeNumber }
       : (fromTitle.episodeNumber ? fromTitle : fromContext);
 
-  let text = normalizeSeasonText(rawTitle || '')
-    .replace(/https?:\/\/\S+/gi, ' ')
-    .replace(/t\.me\/\S+/gi, ' ')
-    .replace(/@[a-zA-Z0-9_]+/g, ' ')
-    .replace(/\.(mp4|mkv|avi|mov|webm|m4v|srt|ass)$/i, ' ')
-    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, ' ')
-    .replace(/_/g, ' ');
-
-  if (!text.includes(' ') && text.includes('.')) {
-    text = text.replace(/\./g, ' ');
-  }
-
+  const rawText = normalizeSeasonText(rawTitle || '');
   let year = '';
-  const yearParenMatch = text.match(/\(?\b((?:19|20)\d{2})\b\)?/);
-  if (yearParenMatch) {
-    const y = Number.parseInt(yearParenMatch[1], 10);
-    if (y >= 1900 && y <= 2029) {
-      year = String(y);
-    }
-  }
-
-  text = text
-    .replace(/\[[^\]]*\]/g, ' ')
-    .replace(/\(\s*(?:19|20)\d{2}\s*\)/g, ' ')
-    .replace(/\((?:dub|leg|dublado|legendado|dual|hd|full\s*hd|4k|1080p|720p|480p|web-?dl|bluray|bdrip|mp4|mkv)[^)]*\)/gi, ' ');
-
-  text = text
-    .replace(/\b(2160p|1080p|720p|480p|360p|4k|uhd|fhd|hd|sd|hdr10?|dv)\b/gi, ' ')
-    .replace(/\b(web-?dl|webrip|bluray|blu-ray|bdrip|hdrip|dvdrip|camrip|hdcam|hdtv|x264|x265|h\.?264|h\.?265|hevc|avc|aac|ac3|eac3|dts|5\.1|7\.1|10bit|8bit)\b/gi, ' ')
-    .replace(/\b(dublado|legendado|dual[\s-]*audio|dual|dub|leg|nacional|pt-?br|portugues|ingles|english|subbed|completo|assistir|baixar|download|canal|sinopse|filme|series?)\b/gi, ' ')
-    .replace(/\b\d+(?:[.,]\d+)?\s*(?:gb|mb|kb)\b/gi, ' ')
-    .replace(/\b(?:19|20)\d{2}\b/g, (m) => (m === year ? ' ' : m))
-    .replace(/[|•★☆🎬🎥🍿📺🔥✨📥📲►▸—–]+/g, ' ')
-    .replace(/[-–—:]+\s*$/g, ' ')
-    .replace(/^\s*[-–—:]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-
+  const pickYear = (value: string) => {
+    const paren = [...value.matchAll(/\(\s*((?:19|20)\d{2})\s*\)/g)].map((m) => m[1]);
+    const all = [...value.matchAll(/\b((?:19|20)\d{2})\b/g)].map((m) => m[1]);
+    const candidate = paren[paren.length - 1]
+      || (all.length > 1 ? all[all.length - 1] : all[0] || '');
+    const y = Number.parseInt(candidate, 10);
+    return y >= 1900 && y <= 2029 ? String(y) : '';
+  };
+  year = pickYear(rawText) || pickYear(String(rawContext || ''));
+  // Episódio: nome da obra é o da série limpo, nunca o marcador nem a
+  // cauda do arquivo. Filme: nome limpo sem ano/ruído (ano fica à parte
+  // para vincular, não aparece grudado no card).
+  const seasonOnly = cleanSeriesName(rawText);
+  let text = episodeInfo.seriesTitle
+    ? cleanWorkTitle(episodeInfo.seriesTitle)
+    : seasonOnly.seasonNumber && seasonOnly.title
+      ? seasonOnly.title
+      : cleanWorkTitle(rawText.replace(/\b(?:canal|sinopse)\b/gi, ' '));
   if (text.length < 2) {
-    text = (rawTitle || 'Vídeo').replace(/[@#]\S+/g, '').replace(/\s+/g, ' ').trim().slice(0, 120) || 'Vídeo';
+    text = cleanWorkTitle(rawContext || '') || 'Vídeo';
   }
-
   const cleanTitle = text.slice(0, 120).trim();
-  const displayTitle = year ? `${cleanTitle} (${year})` : cleanTitle;
+  const displayTitle = cleanTitle;
 
   // Primeira linha e o nome da serie e a temporada/episodio esta na
   // descricao (ou o contrario ja veio com nome): vincula pelo nome, para
