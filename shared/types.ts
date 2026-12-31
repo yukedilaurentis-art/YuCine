@@ -99,6 +99,9 @@ export interface VideoItem {
   linkedSource?: VideoItem;
   // Nome que a pessoa editou na mao: nome automatico nunca troca.
   titleIsCustom?: boolean;
+  // Link que a pessoa importou de PDF/arquivo/site: vídeo real provado
+  // aparece mesmo sem título no documento; título vem do arquivo/catálogo.
+  documentLink?: boolean;
   // Título de exibição já é o oficial brasileiro (metadado PT-BR),
   // ou ainda é o original interno aguardando metadado PT-BR.
   titleLanguage?: 'pt' | 'original';

@@ -121,6 +121,7 @@ export interface SourceWorkLike {
   streamUrl?: string;
   source?: string;
   titleIsCustom?: boolean;
+  documentLink?: boolean;
   channelName?: string;
   description?: string;
   duration?: number;
@@ -176,6 +177,7 @@ export function isRealSourceWork(item: SourceWorkLike): boolean {
       || mime.includes('dash+xml')));
   if (!playableProof) return false;
   if (item.titleIsCustom && isWorkTitle(item.title)) return true;
+  if (item.documentLink) return true;
   const channel = String(item.channelName || '').trim().toLowerCase();
   const series = String(item.seriesTitle || '').trim();
   const folder = String(item.folderName || '').trim();
