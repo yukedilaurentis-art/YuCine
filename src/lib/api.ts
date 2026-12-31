@@ -236,3 +236,27 @@ export async function fetchPublicCatalog(
   const data = (await res.json()) as { items?: VideoItem[] };
   return (data.items || []).filter((i) => !['wikimedia','archive','nasa','pexels','pixabay'].includes(i.source) && !['wikimedia','archive','nasa','pexels','pixabay'].includes(i.channelId));
 }
+
+
+// Adianta o comeco do video: busca o primeiro trecho (aquece o cache do
+// servidor e a conexao) para tocar quase na hora ao abrir o card.
+const prefetchedStarts = new Set<string>();
+let prefetchInFlight = 0;
+export function prefetchVideoStart(streamUrl?: string) {
+  if (!streamUrl || !streamUrl.includes('/api/telegram/stream/')) return;
+  const token = getCachedMediaToken();
+  const url = withFreshMediaToken(streamUrl, token);
+  if (prefetchedStarts.has(url) || prefetchInFlight >= 2) return;
+  prefetchedStarts.add(url);
+  if (prefetchedStarts.size > 60) {
+    const oldest = prefetchedStarts.values().next().value;
+    if (oldest) prefetchedStarts.delete(oldest);
+  }
+  prefetchInFlight += 1;
+  fetch(url, { headers: { Range: 'bytes=0-1048575' } })
+    .then(async (res) => {
+      try { await res.arrayBuffer(); } catch { /* so aquecimento */ }
+    })
+    .catch(() => undefined)
+    .finally(() => { prefetchInFlight -= 1; });
+}
