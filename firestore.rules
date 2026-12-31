@@ -31,7 +31,7 @@ service cloud.firestore {
     }
 
     function isValidSource(source) {
-      return source is string && source in ['telegram', 'drive', 'archive', 'wikimedia', 'mec', 'nasa', 'pexels', 'pixabay'];
+      return source is string && source in ['telegram', 'drive', 'archive', 'wikimedia', 'mec', 'nasa', 'pexels', 'pixabay', 'catalog'];
     }
 
     function isValidSafeUrl(url) {
@@ -68,6 +68,12 @@ service cloud.firestore {
         (!('posterIsCustom' in data) || data.posterIsCustom is bool) &&
         (!('posterSearchTitle' in data) || (data.posterSearchTitle is string && data.posterSearchTitle.size() <= 200)) &&
         (!('sizeBytes' in data) || (data.sizeBytes is number && data.sizeBytes >= 0 && data.sizeBytes <= 100000000000)) &&
+        (!('catalogKind' in data) || data.catalogKind in ['', 'movie', 'series']) &&
+        (!('catalogOnly' in data) || data.catalogOnly is bool) &&
+        (!('trailerUrl' in data) || isValidSafeUrl(data.trailerUrl)) &&
+        (!('overview' in data) || (data.overview is string && data.overview.size() <= 600)) &&
+        (!('genre' in data) || (data.genre is string && data.genre.size() <= 80)) &&
+        (!('kindOverride' in data) || data.kindOverride in ['', 'movie', 'series']) &&
         (!('episodes' in data) || (data.episodes is list && data.episodes.size() <= 1000));
     }
 
@@ -85,6 +91,7 @@ service cloud.firestore {
         data.title is string &&
         data.title.size() <= 90 &&
         isValidPosterUrl(data.posterUrl) &&
+        (!('kind' in data) || data.kind in ['', 'movie', 'series']) &&
         data.updatedAtMs is number &&
         data.updatedAtMs >= 0 &&
         data.updatedAtMs <= 4102444800000 &&
@@ -474,7 +481,7 @@ service cloud.firestore {
         isValidId(overrideId) &&
         isValidGlobalSeriesOverride(incoming()) &&
         incoming().keys().hasAll(['ownerId', 'id', 'channelId', 'title', 'posterUrl', 'updatedAtMs', 'updatedAt']) &&
-        incoming().keys().hasOnly(['ownerId', 'id', 'channelId', 'title', 'posterUrl', 'updatedAtMs', 'updatedAt']) &&
+        incoming().keys().hasOnly(['ownerId', 'id', 'channelId', 'title', 'posterUrl', 'kind', 'updatedAtMs', 'updatedAt']) &&
         incoming().updatedAt == request.time;
       allow update: if isSignedIn() &&
         isNonAnonymous() &&
@@ -483,7 +490,7 @@ service cloud.firestore {
         incoming().id == existing().id &&
         incoming().channelId == existing().channelId &&
         incoming().keys().hasAll(['ownerId', 'id', 'channelId', 'title', 'posterUrl', 'updatedAtMs', 'updatedAt']) &&
-        incoming().keys().hasOnly(['ownerId', 'id', 'channelId', 'title', 'posterUrl', 'updatedAtMs', 'updatedAt']) &&
+        incoming().keys().hasOnly(['ownerId', 'id', 'channelId', 'title', 'posterUrl', 'kind', 'updatedAtMs', 'updatedAt']) &&
         incoming().updatedAt == request.time &&
         incoming().updatedAtMs >= existing().updatedAtMs;
       allow delete: if false;
