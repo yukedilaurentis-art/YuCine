@@ -14,6 +14,7 @@ import { downloadDriveFileBuffer, driveItemsFromLinks, extractDriveLinks, getDri
 import { hasNonVideoExtension, hasVideoExtension, isCodeJunkTitle, isNonVideoMime, isRealSourceWork, isWorkTitle, VIDEO_EXT_PATTERN } from '../shared/workFilter.js';
 import { waitForPlaybackIdleServer } from './playbackPriority.js';
 import { isPdfBuffer, parsePdf } from './pdfSource.js';
+import { findInYouTubeSource, isYouTubeHost, isYouTubeSourceUrl, parseYouTubeSourceUrl, scanYouTubeSource } from './youtubeSource.js';
 
 // Fonte generica por URL: a pessoa cola o endereco de um site e o servidor
 // procura videos publicos nas paginas dele (mp4/webm/mov/m4v/m3u8), sem
@@ -34,7 +35,7 @@ export interface WebSource {
   title: string;
   url: string;
   host: string;
-  sourceKind?: 'website' | 'pdf' | 'pdf-file';
+  sourceKind?: 'website' | 'pdf' | 'pdf-file' | 'youtube';
   pdfLinkCount?: number;
   items: VideoItem[];
   driveIndex?: DriveIndexEntry[];
@@ -689,6 +690,9 @@ export function extractVideoCandidates(
     if (out.length >= WEB_SOURCE_LIMITS.maxCandidatesPerPage) return;
     const url = resolveUrl(rawUrl, base);
     if (!url) return;
+    // YouTube só pelo embed oficial na fonte YouTube; nunca vira
+    // candidato de stream/proxy de site.
+    if (isYouTubeHost(url.hostname)) return;
     if (hasNonVideoExtension(url.pathname)) return;
     const provenVideo = force || kind === 'video';
     if (!provenVideo && !isVideoUrl(url)) return;
@@ -1059,7 +1063,7 @@ export function extractPlayerContexts(html: string, pageUrl: string): PlayerCont
   const out = new Map<string, { context: PlayerContext; score: number }>();
   const consider = (raw: string, bonus: number, at = -1, rawTitle = '', rawPoster = '') => {
     const url = resolveUrl(String(raw || '').startsWith('//') ? `https:${raw}` : raw, base);
-    if (!url || isVideoUrl(url) || PLAYER_SKIP_RE.test(url.hostname) || AUTH_PATH_RE.test(url.pathname)) return;
+    if (!url || isYouTubeHost(url.hostname) || isVideoUrl(url) || PLAYER_SKIP_RE.test(url.hostname) || AUTH_PATH_RE.test(url.pathname)) return;
     try { parsePublicUrl(url.toString()); } catch { return; }
     const title = usableTitle(rawTitle)
       || (at >= 0 ? titleBeforeAt(text, at) : '')
@@ -2077,7 +2081,7 @@ function driveIndexState(rawUrl: string): DriveIndexState {
 
 const sourceRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 function scheduleSourceRetry(rawUrl: string, mediaToken = '', delayMs = 30_000): void {
-  if (isPdfImportUrl(rawUrl)) return; // arquivo já foi lido; links dele retry abaixo
+  if (isPdfImportUrl(rawUrl) || isYouTubeSourceUrl(rawUrl)) return; // arquivo já foi lido; YouTube atualiza no refresh
   const key = driveIndexKey(rawUrl);
   if (sourceRetryTimers.has(key)) return;
   const timer = setTimeout(() => {
@@ -2511,6 +2515,9 @@ async function waitMaterialized(rawUrl: string, waitMs: number): Promise<void> {
 }
 
 export async function scanWebSource(rawUrl: string, quick = false, mediaToken = ''): Promise<WebSource> {
+  // YouTube é fonte própria: vídeo/canal/playlist/busca, só completo,
+  // reprodução pelo embed oficial. Não entra no crawl de site.
+  if (isYouTubeSourceUrl(rawUrl)) return scanYouTubeSource(rawUrl);
   const startedAt = Date.now();
   const deadline = startedAt + (quick ? 12000 : WEB_SOURCE_LIMITS.scanTimeoutMs);
   const rootParsed = parsePublicUrl(rawUrl); // 400 claro antes de qualquer rede
@@ -3044,6 +3051,7 @@ function normalizedWords(text: string): string[] {
 }
 
 export async function findInWebSource(rawUrl: string, terms: string[], mediaToken = '', suppliedIndex: DriveIndexEntry[] = []): Promise<VideoItem[]> {
+  if (isYouTubeSourceUrl(rawUrl)) return findInYouTubeSource(rawUrl, terms);
   const deadline = Date.now() + 60000;
   const rootParsed = parsePublicUrl(rawUrl);
   const rootUrl = rootParsed.toString();
@@ -3428,6 +3436,25 @@ export async function streamTrailerSegment(req: Request, res: Response, rawUrl: 
 
 
 function placeholderWebSource(raw: string, title = '', kind: WebSource['sourceKind'] = 'website'): WebSource {
+  const youtubeRef = parseYouTubeSourceUrl(raw);
+  if (youtubeRef) {
+    const now = Date.now();
+    return {
+      id: `youtube_${crypto.createHash('sha256').update(youtubeRef.url).digest('hex').slice(0, 16)}`,
+      title: title || (youtubeRef.kind === 'search' ? youtubeRef.query || 'YouTube' : 'YouTube'),
+      url: youtubeRef.url,
+      host: 'youtube.com',
+      sourceKind: 'youtube',
+      items: [],
+      driveIndex: [],
+      driveLinkCount: 0,
+      linkCount: 0,
+      driveIndexUpdatedAt: now,
+      driveIndexComplete: true,
+      addedAt: now,
+      updatedAt: now,
+    };
+  }
   const now = Date.now();
   let url = '';
   let host = kind === 'pdf-file' ? 'PDF' : '';
@@ -3578,6 +3605,7 @@ export async function handleWebSourceIndex(req: Request, res: Response, mediaTok
   const deadline = Date.now() + waitMs;
   await Promise.all(sources.map(async (source) => {
     try { parsePublicUrl(source.url); } catch { return; }
+    if (isYouTubeSourceUrl(source.url)) return; // já lido no scan, sem Drive
     if (source.driveIndex.length) mergeDriveIndexEntries(source.url, source.driveIndex);
     if (isPdfImportUrl(source.url)) driveIndexState(source.url).complete = true;
     else void startDriveIndex(source.url, null, body.force === true);
@@ -3600,11 +3628,17 @@ export async function handleWebSourceIndex(req: Request, res: Response, mediaTok
   }));
   res.json({
     ok: true,
-    driveIndexes: sources.map((source) => ({
-      url: source.url,
-      ...driveIndexSnapshot(source.url),
-      ...driveMaterializedSnapshot(source.url),
-      driveLinkCount: driveIndexSnapshot(source.url).entries.length,
-    })),
+    driveIndexes: sources.map((source) => isYouTubeSourceUrl(source.url)
+      ? {
+          url: source.url, entries: [], complete: true, updatedAt: Date.now(),
+          items: [], hasVideos: true, linkCount: 0,
+          materializedComplete: true, indexing: false, driveLinkCount: 0,
+        }
+      : {
+          url: source.url,
+          ...driveIndexSnapshot(source.url),
+          ...driveMaterializedSnapshot(source.url),
+          driveLinkCount: driveIndexSnapshot(source.url).entries.length,
+        }),
   });
 }
