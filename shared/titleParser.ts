@@ -10,6 +10,7 @@ export interface ParsedTitleResult {
   seriesKey?: string;
   seasonNumber?: number;
   episodeNumber?: number;
+  episodeTitle?: string;
 }
 
 export function detectAudioType(text: string): AudioType | undefined {
@@ -52,7 +53,7 @@ export function cleanSeriesName(rawName: string): CleanSeriesName {
   let seasonNumber: number | undefined;
   const seasonPatterns = [
     /\b(?:temporada|season|temp)\.?\s*0*(\d{1,2})\b/i,
-    /\b0*(\d{1,2})\s*[ªa]?\s*(?:temporada|season)\b/i,
+    /\b0*(\d{1,2})\s*[ªº°a]?\s*(?:temporada|season)\b/i,
     /(?:^|[\s[\]():|\-–—#])(?:s|t)\s*0*(\d{1,2})(?=\s*(?:$|[\s[\]():|\-–—#]))/i,
   ];
   for (const re of seasonPatterns) {
@@ -106,6 +107,7 @@ export function parseEpisodeMetadata(rawText: string): {
   seriesKey?: string;
   seasonNumber?: number;
   episodeNumber?: number;
+  episodeTitle?: string;
 } {
   if (!rawText) return {};
   const source = rawText
@@ -154,7 +156,7 @@ export function parseEpisodeMetadata(rawText: string): {
   // 13a temporada, episodio 1
   if (!episodeNumber) {
     const ordinalMatch = source.match(
-      /\b0*(\d{1,2})\s*[ªa]?\s*(?:temporada|season)\b[\s._\-–—:|]*(?:ep(?:is[oó]dio)?|cap(?:[ií]tulo)?|e)\.?\s*[-:#]?\s*0*(\d{1,4})\b/i
+      /\b0*(\d{1,2})\s*[ªº°a]?\s*(?:temporada|season)\b[\s._\-–—:|]*(?:ep(?:is[oó]dio)?|cap(?:[ií]tulo)?|e)\.?\s*[-:#]?\s*0*(\d{1,4})\b/i
     );
     if (ordinalMatch) {
       seasonNumber = Number.parseInt(ordinalMatch[1], 10);
@@ -199,8 +201,24 @@ export function parseEpisodeMetadata(rawText: string): {
     return {};
   }
 
+  // Nome do episodio depois do marcador: "Serie S01E02 - O comeco dublado"
+  let episodeTitle: string | undefined;
+  if (matchedToken) {
+    const at = source.toLowerCase().indexOf(matchedToken.trim().toLowerCase());
+    const tail = at >= 0 ? source.slice(at + matchedToken.trim().length) : '';
+    const cleanedTail = tail
+      .replace(/^[\s._\-–—:|#]+/, ' ')
+      .replace(/\[[^\]]*\]/g, ' ')
+      .replace(/\b(2160p|1080p|720p|480p|360p|4k|uhd|fhd|hd|dublado|legendado|dual[\s-]*audio|dual|dub|leg|nacional|pt-?br|completo|completa|web-?dl|webrip|bluray|x264|x265|hevc|aac)\b/gi, ' ')
+      .replace(/[-–—:|#•]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (cleanedTail.length >= 2 && !/^\d+$/.test(cleanedTail)) episodeTitle = cleanedTail.slice(0, 90);
+  }
+
   // Strip the matched episode marker and trailing separators/year/quality noise to extract clean series name
   let seriesPart = matchedToken ? source.replace(matchedToken, ' ') : source;
+  if (episodeTitle) seriesPart = seriesPart.replace(episodeTitle, ' ');
   seriesPart = seriesPart
     .replace(/\b(?:temp(?:orada)?|season)\s*0*\d{1,2}\b/gi, ' ')
     .replace(/\[[^\]]*\]/g, ' ')
@@ -214,16 +232,17 @@ export function parseEpisodeMetadata(rawText: string): {
   // episodio valem mesmo sem nome da serie na legenda. Quem chama vincula
   // ao canal (e a pessoa pode renomear a serie depois).
   if (seriesPart.length < 2) {
-    return { seasonNumber: seasonNumber || 1, episodeNumber };
+    return { seasonNumber: seasonNumber || 1, episodeNumber, episodeTitle };
   }
   const seriesKey = normalizeSeriesKey(seriesPart);
-  if (!seriesKey) return { seasonNumber: seasonNumber || 1, episodeNumber };
+  if (!seriesKey) return { seasonNumber: seasonNumber || 1, episodeNumber, episodeTitle };
 
   return {
     seriesTitle: seriesPart.slice(0, 90),
     seriesKey,
     seasonNumber: seasonNumber || 1,
     episodeNumber,
+    episodeTitle,
   };
 }
 

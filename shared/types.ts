@@ -66,6 +66,7 @@ export interface VideoItem {
   seriesKey?: string;
   seasonNumber?: number;
   episodeNumber?: number;
+  episodeTitle?: string;
   isNovelinha?: boolean;
   folderName?: string;
   posterIsCustom?: boolean;
