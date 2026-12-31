@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { workDisplayTitle } from '../../shared/displayTitle';
 import { Bookmark, Check, ChevronLeft, Heart, Play, Star } from 'lucide-react';
 import type { UserWatchList, VideoItem, WatchProgress } from '../../shared/types';
@@ -6,7 +6,6 @@ import { enrichCatalogItem, fetchCatalogEpisodes, type CatalogEpisode } from '..
 import { sameWork } from '../lib/catalogLink';
 import { formatDuration } from '../lib/format';
 import { VideoPoster } from './VideoPoster';
-import { PlayerControls } from './PlayerControls';
 import { EpisodeEditButton } from './EpisodeEdit';
 
 // Tela do catálogo, tipo Stremio/Letterboxd: capa, nome, ano, gênero,
@@ -27,6 +26,7 @@ interface CatalogScreenProps {
   history?: WatchProgress[];
   onBack: () => void;
   onWatch: (video: VideoItem, queue?: VideoItem[], startAt?: number) => void;
+  onPlayTrailer?: (video: VideoItem) => void;
   onSearchSource?: () => void;
   onOpenWork?: (video: VideoItem, queue?: VideoItem[]) => void;
   onEditEpisode?: (item: VideoItem) => void;
@@ -48,6 +48,7 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
   history = [],
   onBack,
   onWatch,
+  onPlayTrailer,
   onSearchSource,
   onOpenWork,
   onEditEpisode,
@@ -60,7 +61,6 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
   const [episodes, setEpisodes] = useState<CatalogEpisode[]>([]);
   const [episodesLoading, setEpisodesLoading] = useState(false);
   const [seasonFilter, setSeasonFilter] = useState<number | null>(null);
-  const [trailerOpen, setTrailerOpen] = useState(false);
   const [enriching, setEnriching] = useState(true);
   const [listOpen, setListOpen] = useState(false);
   const [rateOpen, setRateOpen] = useState(false);
@@ -68,16 +68,8 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
   const [draftComment, setDraftComment] = useState('');
   const [newListName, setNewListName] = useState('');
   const [selectedEpisode, setSelectedEpisode] = useState<number | null>(null);
-  const [trailerPlaying, setTrailerPlaying] = useState(false);
-  const [trailerTime, setTrailerTime] = useState(0);
-  const [trailerDuration, setTrailerDuration] = useState(0);
-  const [controlsVisible, setControlsVisible] = useState(true);
-  const [locked, setLocked] = useState(false);
   const [pendingCenterPlay, setPendingCenterPlay] = useState(false);
   const [centerPlaySawSearch, setCenterPlaySawSearch] = useState(false);
-  const [lockVisible, setLockVisible] = useState(false);
-  const trailerRef = useRef<HTMLVideoElement>(null);
-  const trailerBoxRef = useRef<HTMLElement>(null);
 
   const isSeries = (item.catalogKind || item.kindOverride) === 'series';
 
@@ -204,49 +196,22 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
       || raw.match(/geo\.dailymotion\.com\/player\.html\?video=([a-z0-9]+)/i);
     return match ? `/api/trailer/dailymotion/${match[1]}` : raw;
   })();
+  // Trailer toca no MESMO player novo (VideoPlayerOverlay), nunca num
+  // segundo player dentro da tela de detalhe.
   const openTrailer = () => {
-    setTrailerOpen(true);
-    setControlsVisible(true);
-    window.setTimeout(() => { void trailerRef.current?.play().catch(() => undefined); }, 60);
-  };
-  useEffect(() => {
-    if (!trailerOpen || !trailerSrc.startsWith('/api/trailer/')) return;
-    const el = trailerRef.current;
-    if (!el || el.canPlayType('application/vnd.apple.mpegurl')) return;
-    let cancelled = false;
-    let hls: { destroy: () => void } | null = null;
-    void import('hls.js').then(({ default: Hls }) => {
-      if (cancelled || !Hls.isSupported()) return;
-      const instance = new Hls({ enableWorker: true });
-      hls = instance;
-      instance.loadSource(trailerSrc);
-      instance.attachMedia(el);
-      instance.on(Hls.Events.MANIFEST_PARSED, () => { if (!cancelled) void el.play().catch(() => undefined); });
-    }).catch(() => undefined);
-    return () => { cancelled = true; try { hls?.destroy(); } catch { /* ignore */ } };
-  }, [trailerOpen, trailerSrc]);
-  useEffect(() => {
-    if (!trailerPlaying || !controlsVisible || locked) return;
-    const timer = window.setTimeout(() => setControlsVisible(false), 3200);
-    return () => window.clearTimeout(timer);
-  }, [trailerPlaying, controlsVisible, locked]);
-  const castTrailer = () => {
-    const el = trailerRef.current as (HTMLVideoElement & {
-      webkitShowPlaybackTargetPicker?: () => void;
-      remote?: { prompt?: () => Promise<void> };
-    }) | null;
-    try {
-      if (el?.webkitShowPlaybackTargetPicker) el.webkitShowPlaybackTargetPicker();
-      else void el?.remote?.prompt?.().catch(() => undefined);
-    } catch { /* sistema decide */ }
-  };
-  // Tela cheia só na caixa do player novo. Nunca o player nativo/antigo
-  // do aparelho: sem requestFullscreen na caixa, fica expandido na tela.
-  const fullscreenTrailer = () => {
-    try {
-      if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
-      else void trailerBoxRef.current?.requestFullscreen().catch(() => undefined);
-    } catch { /* fica no player novo, expandido na tela */ }
+    if (!trailerSrc) return;
+    const trailerItem: VideoItem = {
+      ...item,
+      videoKey: `${item.videoKey}_trailer`,
+      streamUrl: trailerSrc,
+      duration: 0,
+      episodes: undefined,
+      linkedSource: undefined,
+      catalogOnly: false,
+      channelName: item.channelName || 'Trailer',
+    };
+    if (onPlayTrailer) onPlayTrailer(trailerItem);
+    else onWatch(trailerItem);
   };
 
   const recommendationItems = recommendations
@@ -259,66 +224,8 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
 
   return (
     <div className="fixed inset-0 z-[45] overflow-y-auto yc-bg-fixed pb-36">
-      <section
-        ref={trailerBoxRef}
-        className={`relative w-full overflow-hidden bg-black ${trailerOpen ? 'aspect-video' : 'aspect-[16/10] max-h-[460px] sm:aspect-[21/9]'}`}
-        style={trailerOpen ? { marginTop: 'calc(env(safe-area-inset-top, 0px) + 10px)' } : undefined}
-        onClick={() => {
-          if (!trailerOpen) return;
-          if (locked) setLockVisible((value) => !value);
-          else setControlsVisible((value) => !value);
-        }}
-      >
-        {trailerOpen && trailerSrc ? (
-          <>
-            <video
-              ref={trailerRef}
-              src={trailerSrc.startsWith('/api/trailer/') && !document.createElement('video').canPlayType('application/vnd.apple.mpegurl') ? undefined : trailerSrc}
-              playsInline
-              controls={false}
-              disablePictureInPicture
-              autoPlay
-              className="absolute inset-0 h-full w-full bg-black object-contain"
-              onLoadedMetadata={(e) => setTrailerDuration(e.currentTarget.duration || 0)}
-              onTimeUpdate={(e) => setTrailerTime(e.currentTarget.currentTime || 0)}
-              onPlay={() => setTrailerPlaying(true)}
-              onPause={() => setTrailerPlaying(false)}
-            />
-            <PlayerControls
-              playing={trailerPlaying}
-              currentTime={trailerTime}
-              duration={trailerDuration}
-              visible={controlsVisible}
-              locked={locked}
-              lockVisible={lockVisible}
-              hasNext={Boolean(recommendationItems[0])}
-              onTogglePlay={() => {
-                const el = trailerRef.current;
-                if (!el) return;
-                if (el.paused) void el.play().catch(() => undefined);
-                else el.pause();
-                setControlsVisible(true);
-              }}
-              onSeekBy={(seconds) => {
-                const el = trailerRef.current;
-                if (el) el.currentTime = Math.max(0, Math.min(trailerDuration || el.duration || 0, el.currentTime + seconds));
-                setControlsVisible(true);
-              }}
-              onScrub={(seconds) => {
-                const el = trailerRef.current;
-                if (el) el.currentTime = seconds;
-                setTrailerTime(seconds);
-              }}
-              onNext={() => recommendationItems[0] && (onOpenWork ? onOpenWork(recommendationItems[0], recommendationItems) : onWatch(recommendationItems[0], recommendationItems))}
-              onMinimize={() => { trailerRef.current?.pause(); setTrailerOpen(false); setLocked(false); }}
-              onCast={castTrailer}
-              onToggleLock={() => { setLocked((value) => !value); setLockVisible(true); setControlsVisible(true); }}
-              onFullscreen={fullscreenTrailer}
-              onToggleControls={() => locked ? setLockVisible((value) => !value) : setControlsVisible((value) => !value)}
-            />
-          </>
-        ) : (
-          <>
+      <section className="relative w-full overflow-hidden bg-black aspect-[16/10] max-h-[460px] sm:aspect-[21/9]">
+        <>
             {item.backdropUrl ? (
               <img src={item.backdropUrl} alt="" className="absolute inset-0 h-full w-full object-cover object-[center_68%]" />
             ) : (
@@ -346,8 +253,7 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
                 ? <span className="h-6 w-6 animate-spin rounded-full border-2 border-white/30 border-t-white" />
                 : <Play className="ml-1 h-7 w-7 fill-current" />}
             </button>
-          </>
-        )}
+        </>
       </section>
 
       <div className="mx-auto max-w-3xl px-5 sm:px-7 pt-4 space-y-4">

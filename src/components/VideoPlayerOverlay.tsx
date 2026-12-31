@@ -11,6 +11,8 @@ import {
   SlidersHorizontal,
   Star,
   Subtitles,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import type { UserWatchList, VideoItem, VideoSourceOption } from '../../shared/types';
@@ -111,6 +113,8 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   const [subtitlesOn, setSubtitlesOn] = useState(false);
   const [selectedQualityUrl, setSelectedQualityUrl] = useState<string>('');
   const [transcodeFallback, setTranscodeFallback] = useState(false);
+  const [forceDirect, setForceDirect] = useState(false);
+  const [mutedAutoplay, setMutedAutoplay] = useState(false);
   const [transcodeOffsetSec, setTranscodeOffsetSec] = useState(0);
   const [mediaError, setMediaError] = useState(false);
   const [loadingMedia, setLoadingMedia] = useState(true);
@@ -127,6 +131,8 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   const lastReportRef = useRef(0);
   const appliedStartRef = useRef(false);
   const scrubTimerRef = useRef<number | null>(null);
+  const userPausedRef = useRef(false);
+  const stallRef = useRef<{ at: number; pos: number }>({ at: Date.now(), pos: 0 });
   const [miniSide, setMiniSide] = useState<'left' | 'right'>(() => {
     try { return localStorage.getItem('yucine-mini-side') === 'left' ? 'left' : 'right'; } catch { return 'right'; }
   });
@@ -197,10 +203,10 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   const webNeedsTranscode = rawBaseSrc.includes('/api/web-source/stream')
     && (video.mimeType?.includes('dash+xml')
       || /\.(?:mpd|mkv|avi|ts|m2ts|flv|wmv|mpg|mpeg|3gp)(?:[?&#]|$)/.test(decodedSrc));
-  const useTranscodeMode = isNativeTranscode || transcodeFallback || webNeedsTranscode;
+  const useTranscodeMode = !forceDirect && (isNativeTranscode || transcodeFallback || webNeedsTranscode);
   const activeSrc = React.useMemo(() => {
     if (!rawBaseSrc) return '';
-    if (!useTranscodeMode) return rawBaseSrc;
+    if (!useTranscodeMode) return rawBaseSrc.replace('/api/telegram/transcode/', '/api/telegram/stream/');
     const upgraded = rawBaseSrc
       .replace('/api/telegram/stream/', '/api/telegram/transcode/')
       .replace('/api/web-source/stream', '/api/web-source/transcode');
@@ -210,7 +216,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   }, [rawBaseSrc, useTranscodeMode, transcodeOffsetSec]);
   const displayTitle = episodeDisplayTitle(video);
   const isHlsSrc = Boolean(
-    video.mimeType?.includes('mpegurl') ||
+    video.mimeType?.includes('mpegurl') || activeSrc.startsWith('/api/trailer/') ||
     (() => { try { return decodeURIComponent(activeSrc).toLowerCase().includes('.m3u8'); } catch { return activeSrc.toLowerCase().includes('.m3u8'); } })()
   );
   const nativeHls = typeof document !== 'undefined' &&
@@ -280,6 +286,10 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     recoverySwitchRef.current = false;
     const initialStartsTranscode = resolvedSrc.includes('/api/telegram/transcode/') || resolvedSrc.includes('/api/web-source/transcode') || webNeedsTranscode;
     setTranscodeFallback(false);
+    setForceDirect(false);
+    setMutedAutoplay(false);
+    userPausedRef.current = false;
+    stallRef.current = { at: Date.now(), pos: startAt || 0 };
     setTranscodeOffsetSec(initialStartsTranscode && startAt > 2 ? Math.floor(startAt) : 0);
     setCurrentTime(startAt || 0);
     setDuration(video.duration || 0);
@@ -291,6 +301,20 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
       ? (useTranscodeMode ? transcodeOffsetSec + (el.currentTime || 0) : el.currentTime || 0)
       : 0;
     return Math.max(live, currentTime || 0, recoveryPositionRef.current || 0);
+  };
+
+  // Autoplay iPhone: gesto pode se perder na busca/token; se o play com
+  // som for recusado, toca mudo na hora (nunca fica so no timestamp) e
+  // o toque no play/volume devolve o som.
+  const attemptPlay = (el: HTMLVideoElement | null = videoRef.current) => {
+    if (!el || userPausedRef.current) return;
+    el.playsInline = true;
+    el.controls = false;
+    void el.play().catch(() => {
+      el.muted = true;
+      setMutedAutoplay(true);
+      void el.play().catch(() => undefined);
+    });
   };
 
   // Recuperacao automatica: redeploy do servidor, token vencido/invalido ou
@@ -338,6 +362,17 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
           // Primeira recuperação em stream Telegram/site: formato pode
           // ser incompatível, então entra o transcode com token novo.
           if (attempt === 0 && (base.includes('/api/telegram/stream/') || base.includes('/api/web-source/stream')) && !useTranscodeMode) {
+            setForceDirect(false);
+            setTranscodeOffsetSec(Math.floor(pos));
+            setTranscodeFallback(true);
+          } else if (attempt === 2 && base.includes('/api/telegram/')) {
+            // Transcode tambem travou: volta ao stream direto com token novo.
+            setTranscodeFallback(false);
+            setForceDirect(true);
+            setTranscodeOffsetSec(0);
+            pendingSeekRef.current = pos;
+          } else if (attempt >= 3 && base.includes('/api/telegram/')) {
+            setForceDirect(false);
             setTranscodeOffsetSec(Math.floor(pos));
             setTranscodeFallback(true);
           } else if (useTranscodeMode) {
@@ -353,14 +388,31 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     }, immediate ? 0 : delays[attempt]);
   };
 
-  // Watchdog: stream travado entra na mesma recuperacao automatica do erro,
-  // sem esperar minutos e sem mostrar a tela de erro de primeira.
+  // Watchdog: nao comecou ou travou no mesmo segundo = recuperacao
+  // automatica (token novo -> transcode -> direto), sem esperar e sem
+  // mostrar erro de primeira. Pausa do usuario nao entra.
   useEffect(() => {
-    if (mediaError || !activeSrc || playing || currentTime > 1) return;
-    const timer = window.setTimeout(() => scheduleRecovery(true), loadingMedia ? 5000 : 4000);
-    return () => window.clearTimeout(timer);
+    if (mediaError || !activeSrc) return;
+    stallRef.current = { at: Date.now(), pos: currentTime };
+    const timer = window.setInterval(() => {
+      const el = videoRef.current;
+      if (!el || userPausedRef.current || mediaError) return;
+      const pos = useTranscodeMode ? transcodeOffsetSec + (el.currentTime || 0) : el.currentTime || 0;
+      if (pos > stallRef.current.pos + 0.25) {
+        stallRef.current = { at: Date.now(), pos };
+        return;
+      }
+      const stuckMs = Date.now() - stallRef.current.at;
+      const notStarted = pos < 0.25 && el.readyState < 3;
+      if ((notStarted && stuckMs > 3500) || (!el.paused && stuckMs > 7000)) {
+        stallRef.current = { at: Date.now(), pos };
+        if (el.paused && el.readyState >= 2) attemptPlay(el);
+        else scheduleRecovery(true);
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loadingMedia, mediaError, activeSrc, playing, currentTime]);
+  }, [activeSrc, mediaError, useTranscodeMode, transcodeOffsetSec]);
 
   // Apply playback speed
   useEffect(() => {
@@ -406,12 +458,13 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
       return;
     }
     if (!el) return;
-    if (el.paused) {
-      void el.play().catch(() => {
-        setPlaying(false);
-        setLoadingMedia(false);
-      });
+    if (el.paused || mutedAutoplay) {
+      userPausedRef.current = false;
+      el.muted = false;
+      setMutedAutoplay(false);
+      void el.play().catch(() => attemptPlay(el));
     } else {
+      userPausedRef.current = true;
       el.pause();
     }
     setControlsVisible(true);
@@ -454,7 +507,8 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   // minimiza para o mini player do próprio YuCine, mesmo elemento.
   const handlePiP = () => {
     const el = videoRef.current;
-    if (el?.paused) void el.play().catch(() => undefined);
+    userPausedRef.current = false;
+    attemptPlay(el);
     onMinimize();
   };
 
@@ -474,7 +528,8 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     const el = videoRef.current;
     const box = playerBoxRef.current;
     try {
-      if (el?.paused) void el.play().catch(() => undefined);
+      userPausedRef.current = false;
+      attemptPlay(el);
       if (document.fullscreenElement) {
         void document.exitFullscreen().catch(() => undefined);
       } else if (box?.requestFullscreen) {
@@ -534,7 +589,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     <div
       className={
         isExpanded
-          ? 'fixed inset-0 z-50 yc-bg-fixed flex flex-col overflow-hidden'
+          ? 'fixed inset-0 z-[90] flex flex-col overflow-hidden bg-black'
           : 'fixed inset-0 z-[100] pointer-events-none'
       }
     >
@@ -544,7 +599,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
         ref={playerBoxRef}
         className={
           isExpanded
-            ? 'relative z-20 w-full shrink-0 bg-black pt-safe'
+            ? 'relative z-20 h-full w-full flex-1 bg-black'
             : 'pointer-events-auto absolute select-none'
         }
         style={
@@ -568,7 +623,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
         <div
           className={
             isExpanded
-              ? 'relative mx-auto aspect-video w-full max-w-5xl bg-black overflow-hidden'
+              ? 'relative h-full w-full bg-black overflow-hidden'
               : 'relative h-full w-full overflow-hidden rounded-2xl border border-white/20 bg-black shadow-2xl shadow-black/60'
           }
         >
@@ -578,9 +633,12 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
               ref={videoRef}
               src={needsHlsJs ? undefined : activeSrc}
               playsInline
+              webkit-playsinline="true"
               controls={false}
               disablePictureInPicture
+              disableRemotePlayback={false}
               autoPlay
+              muted={mutedAutoplay}
               preload="auto"
               className={`h-full w-full bg-black ${isExpanded ? 'object-contain' : 'object-cover'}`}
               onLoadedMetadata={(e) => {
@@ -596,12 +654,10 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
                 if (seekTarget > 0) appliedStartRef.current = true;
                 pendingSeekRef.current = null;
                 el.playbackRate = speed;
-                if (el.paused) {
-                  void el.play().catch(() => undefined);
-                }
+                attemptPlay(el);
               }}
-              onLoadedData={() => setLoadingMedia(false)}
-              onCanPlay={() => setLoadingMedia(false)}
+              onLoadedData={(e) => { setLoadingMedia(false); attemptPlay(e.currentTarget); }}
+              onCanPlay={(e) => { setLoadingMedia(false); attemptPlay(e.currentTarget); }}
               onCanPlayThrough={() => setLoadingMedia(false)}
               onWaiting={() => setLoadingMedia(true)}
               onPlaying={() => {
@@ -688,9 +744,10 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
           )}
 
           {/* Subtle buffering spinner when active playback stalls */}
-          {loadingMedia && playing && !mediaError && (
-            <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
+          {loadingMedia && !mediaError && (
+            <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-black/35">
               <span className="h-10 w-10 animate-spin rounded-full border-[3px] border-white/25 border-t-white" />
+              <span className="text-[13px] font-semibold text-white">Carregando…</span>
             </div>
           )}
 
@@ -755,11 +812,29 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
               onToggleLock={() => { setLocked((value) => !value); setLockVisible(true); setControlsVisible(true); }}
               onFullscreen={handleFullscreen}
               onToggleControls={() => locked ? setLockVisible((value) => !value) : setControlsVisible((value) => !value)}
+              title={displayTitle}
+              subtitle={video.channelName}
               extraRight={(
                 <>
                   {video.subtitleUrl && (
                     <button type="button" aria-label="Legendas" onClick={() => setSubtitlesOn((v) => !v)} className={`flex h-10 w-10 items-center justify-center drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)] ${subtitlesOn ? 'text-violet-300' : 'text-white'}`}>
                       <Subtitles className="h-4.5 w-4.5" />
+                    </button>
+                  )}
+                  {mutedAutoplay && (
+                    <button type="button" aria-label="Ativar som" onClick={() => { const el = videoRef.current; if (el) { el.muted = false; setMutedAutoplay(false); void el.play().catch(() => undefined); } }} className="flex h-10 w-10 items-center justify-center text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)]">
+                      <VolumeX className="h-4.5 w-4.5" />
+                    </button>
+                  )}
+                  <button type="button" aria-label="Favoritar" onClick={onToggleFavorite} className="flex h-10 w-10 items-center justify-center text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)]">
+                    <Heart className={`h-4.5 w-4.5 ${isFavorite ? 'fill-current text-red-400' : ''}`} />
+                  </button>
+                  <button type="button" aria-label="Adicionar à lista" onClick={() => setShowListsModal(true)} className="flex h-10 w-10 items-center justify-center text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)]">
+                    <ListPlus className="h-4.5 w-4.5" />
+                  </button>
+                  {alternatives.length > 1 && (
+                    <button type="button" aria-label="Trocar canal" onClick={() => setShowChannelModal(true)} className="flex h-10 w-10 items-center justify-center text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)]">
+                      <ArrowLeftRight className="h-4.5 w-4.5" />
                     </button>
                   )}
                   <button type="button" aria-label="Picture-in-Picture" onClick={handlePiP} className="flex h-10 w-10 items-center justify-center text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)]">
@@ -776,141 +851,6 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
       </div>
 
       {isExpanded && (<>
-      {/* Details & Related Episodes */}
-      <div className="mx-auto w-full max-w-4xl flex-1 overflow-y-auto px-5 sm:px-7 py-5 pb-24 space-y-5">
-        <div>
-          <div className="flex items-start gap-2">
-            <h1 className="min-w-0 font-display text-[24px] sm:text-[28px] font-bold leading-tight text-[var(--yc-text)] text-balance">
-              {displayTitle}
-            </h1>
-          </div>
-          <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] yc-muted">
-            {video.audioType && (
-              <span className="font-semibold text-[var(--yc-text)]/80">{video.audioType}</span>
-            )}
-            {video.audioType && (video.duration > 0 || userRating > 0) && <span>·</span>}
-            {video.duration > 0 && <span className="font-mono-num">{formatDuration(video.duration)}</span>}
-            {userRating > 0 && (
-              <>
-                {video.duration > 0 && <span>·</span>}
-                <span className="inline-flex items-center gap-1 text-amber-400 font-medium font-mono-num">
-                  <Star className="h-3.5 w-3.5 fill-current" />
-                  {userRating}/5
-                </span>
-              </>
-            )}
-          </div>
-        </div>
-
-        {/* Channel Row + Switch Channel Action (when same movie is available in multiple channels) */}
-        <div className="flex items-center gap-3 py-3 border-y yc-divider">
-          <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-full yc-icon-ring">
-            {video.channelPhotoUrl ? (
-              <img
-                src={video.channelPhotoUrl}
-                alt={video.channelName}
-                referrerPolicy="no-referrer"
-                className="h-full w-full object-cover"
-              />
-            ) : (
-              <span className="font-display text-sm font-bold text-violet-400">
-                {(video.channelName || 'YC').slice(0, 2).toUpperCase()}
-              </span>
-            )}
-          </div>
-          <div className="min-w-0 flex-1">
-            <p className="truncate font-display text-[16px] font-semibold text-[var(--yc-text)]">
-              {video.channelName}
-            </p>
-            {video.audioType && <p className="text-[12px] yc-muted">{video.audioType}</p>}
-          </div>
-
-          {alternatives.length > 1 && (
-            <button
-              type="button"
-              onClick={() => setShowChannelModal(true)}
-              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full yc-surface px-3.5 text-[12.5px] font-medium text-[var(--yc-text)] hover:border-white/25 transition whitespace-nowrap"
-            >
-              <ArrowLeftRight className="h-3.5 w-3.5 text-violet-400" />
-              <span>Trocar canal</span>
-            </button>
-          )}
-        </div>
-
-        {/* Action Buttons: Favoritar · Adicionar à lista · Avaliar */}
-        <div className="grid grid-cols-3 gap-2.5">
-          <button
-            type="button"
-            onClick={onToggleFavorite}
-            className={`flex h-11 items-center justify-center gap-2 rounded-full text-[13px] font-medium transition whitespace-nowrap ${
-              isFavorite
-                ? 'bg-gradient-to-r from-blue-600 to-violet-600 text-white'
-                : 'yc-surface text-[var(--yc-text)] hover:border-white/20'
-            }`}
-          >
-            <Heart className={`h-4 w-4 ${isFavorite ? 'fill-current' : ''}`} />
-            <span>Favoritar</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowListsModal(true)}
-            className={`flex h-11 items-center justify-center gap-1.5 rounded-full text-[13px] font-medium transition whitespace-nowrap ${
-              inAnyList
-                ? 'bg-gradient-to-r from-blue-600 to-violet-600 text-white'
-                : 'yc-surface text-[var(--yc-text)] hover:border-white/20'
-            }`}
-          >
-            <ListPlus className="h-4 w-4 shrink-0" />
-            <span>Lista</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => { setDraftStars(userRating); setDraftComment(userRatingComment); setShowRatingModal(true); }}
-            className={`flex h-11 items-center justify-center gap-1.5 rounded-full text-[13px] font-medium transition whitespace-nowrap ${
-              userRating > 0
-                ? 'bg-amber-500/20 border border-amber-400/40 text-amber-300'
-                : 'yc-surface text-[var(--yc-text)] hover:border-white/20'
-            }`}
-          >
-            <Star className={`h-4 w-4 ${userRating > 0 ? 'fill-current' : ''}`} />
-            <span>{userRating > 0 ? `Nota ${userRating}` : 'Avaliar'}</span>
-          </button>
-        </div>
-
-        {/* Related / Episodes */}
-        {related.length > 0 && (
-          <div className="space-y-3 pt-2">
-            <h2 className="font-display text-[18px] font-semibold text-[var(--yc-text)]">{isSeriesQueue ? 'Próximos episódios' : 'Episódios e relacionados'}</h2>
-            <div className="yc-divide-y">
-              {related.map((item) => (
-                <div key={item.videoKey} className="relative flex w-full items-center">
-                <button
-                  type="button"
-                  onClick={() => onSelectVideo(item)}
-                  className="flex min-w-0 flex-1 items-center gap-3 py-3 pr-8 text-left hover:opacity-85 transition"
-                >
-                  <div className="h-[72px] w-[54px] shrink-0 overflow-hidden rounded-xl border border-[var(--yc-border)]">
-                    <VideoPoster src={item.posterUrl} title={item.seriesTitle || item.title} year={item.year} customPoster={item.posterIsCustom} officialPosterOnly directPosterIsOfficial={item.source === 'catalog'} webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title} aspect="video" className="h-full w-full" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-[14px] font-semibold text-[var(--yc-text)]">{isSeriesQueue ? episodeLabel(item) : workDisplayTitle(item)}</p>
-                    <p className="truncate text-[12px] yc-muted font-mono-num">
-                      {[item.audioType, item.channelName, item.duration > 0 ? formatDuration(item.duration) : '']
-                        .filter(Boolean)
-                        .join(' · ')}
-                    </p>
-                  </div>
-                </button>
-                <EpisodeEditButton item={item} onEditEpisode={onEditEpisode} className="!right-0 !top-1/2 -translate-y-1/2 !text-[var(--yc-text-muted)] drop-shadow-none" />
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
-
       {/* Centered Frosted-Glass Speed / Quality Options Panel */}
       {showOptions && (
         <div

@@ -20,6 +20,8 @@ interface PlayerControlsProps {
   onFullscreen: () => void;
   onToggleControls?: () => void;
   extraRight?: React.ReactNode;
+  title?: string;
+  subtitle?: string;
 }
 
 const glass = 'flex items-center justify-center text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)] transition active:scale-95';
@@ -42,6 +44,8 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
   onFullscreen,
   onToggleControls,
   extraRight,
+  title,
+  subtitle,
 }) => {
   if (locked) {
     return lockVisible ? (
@@ -76,6 +80,10 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
         >
           <Unlock className="h-4.5 w-4.5" />
         </button>
+        <div className="pointer-events-none absolute left-16 right-16 top-4 min-w-0 text-center">
+          {title && <p className="truncate text-[15px] font-bold text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)]">{title}</p>}
+          {subtitle && <p className="truncate text-[11.5px] font-medium text-white/75 drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)]">{subtitle}</p>}
+        </div>
         <button type="button" aria-label="Transmitir para TV" onClick={onCast} className={`${glass} h-11 w-11`}>
           <Cast className="h-5 w-5" />
         </button>
