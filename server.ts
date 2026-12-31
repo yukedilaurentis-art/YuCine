@@ -36,6 +36,7 @@ import {
 import { isDriveId, proxyDrivePoster, streamDriveVideo, transcodeDriveVideo } from './server/drive.js';
 import { markPlaybackActive } from './server/playbackPriority.js';
 import { handlePdfImport, handleWebSourceFind, handleWebSourceIndex, handleWebSourceScan, streamDailymotionTrailer, streamTrailerSegment, streamWebSource, transcodeWebSource } from './server/webSource.js';
+import { fetchYouTubeHomeMovies, findNativeYouTubeItems } from './server/youtubeSource.js';
 
 // Erro de fundo (varredura/materialização/Telegram) nunca derruba o
 // servidor inteiro: registra e continua atendendo. Sem isto, uma
@@ -321,6 +322,27 @@ async function bootstrap() {
 
   app.post('/api/web-source/find', requireFirebaseAuth, async (req: AuthedRequest, res) => {
     await handleWebSourceFind(req, res, issueMediaToken(req.user!.uid));
+  });
+
+  // YouTube nativo/interno: sem colar link e sem adicionar fonte. Abrir
+  // a obra procura filme/série completo; a Home pede a fileira pronta.
+  app.post('/api/youtube/find', requireFirebaseAuth, async (req: AuthedRequest, res) => {
+    const body = (req.body || {}) as { terms?: unknown; year?: unknown; kind?: unknown };
+    const terms = Array.isArray(body.terms)
+      ? body.terms.filter((value): value is string => typeof value === 'string').map((value) => value.trim()).filter(Boolean).slice(0, 8)
+      : [];
+    const kind = body.kind === 'series' ? 'series' : body.kind === 'movie' ? 'movie' : undefined;
+    const items = await findNativeYouTubeItems({
+      terms,
+      year: typeof body.year === 'string' ? body.year.slice(0, 12) : '',
+      kind,
+    }).catch(() => []);
+    res.json({ ok: true, items });
+  });
+
+  app.get('/api/youtube/home', requireFirebaseAuth, async (_req: AuthedRequest, res) => {
+    const items = await fetchYouTubeHomeMovies().catch(() => []);
+    res.json({ ok: true, items });
   });
 
   app.get('/api/trailer/dailymotion/:id', async (req, res) => {
