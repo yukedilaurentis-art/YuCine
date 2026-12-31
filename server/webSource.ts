@@ -1465,6 +1465,7 @@ export async function findInWebSource(rawUrl: string, terms: string[]): Promise<
       enqueue(result.feeds, job.depth + 1, 12);
       enqueue(result.scripts, job.depth + 1, 10);
     }
+    if (found.size >= 1 && pages >= 24) break;
   }
   return sourceFromFound(finalRootUrl, rootPage, found).items;
 }
