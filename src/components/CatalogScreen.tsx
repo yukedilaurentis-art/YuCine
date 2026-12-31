@@ -173,7 +173,7 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
         return sourceQueue.some((episode) => episode.videoKey === entry.videoKey
           || ((episode.seasonNumber || 1) === (entry.seasonNumber || 1)
             && episode.episodeNumber === entry.episodeNumber
-            && (entry.seriesTitle || entry.title).toLowerCase().includes(item.title.toLowerCase())));
+            && (entry.seriesTitle || entry.title || '').toLowerCase().includes((item.title || '').toLowerCase())));
       }
       return Boolean(movieSource && entry.videoKey === movieSource.videoKey);
     });

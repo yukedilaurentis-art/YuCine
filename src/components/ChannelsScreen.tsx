@@ -258,9 +258,9 @@ export const ChannelsScreen: React.FC<ChannelsScreenProps> = ({
                         title={item.title}
                         year={item.year}
                         customPoster={item.posterIsCustom}
-                        preferWebPoster={Boolean(!item.posterIsCustom && item.source === 'catalog' && !item.videoKey.includes('_fonte_'))}
-                        officialPosterOnly={item.source === 'catalog' && !item.videoKey.includes('_fonte_')}
-                        directPosterIsOfficial={item.source === 'catalog' && !item.videoKey.includes('_fonte_')}
+                        preferWebPoster={Boolean(!item.posterIsCustom && item.source === 'catalog' && !(item.videoKey || '').includes('_fonte_'))}
+                        officialPosterOnly={item.source === 'catalog' && !(item.videoKey || '').includes('_fonte_')}
+                        directPosterIsOfficial={item.source === 'catalog' && !(item.videoKey || '').includes('_fonte_')}
                         webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title}
                         aspect="poster"
                         className="w-full transition-transform duration-300 group-hover:scale-[1.03]"

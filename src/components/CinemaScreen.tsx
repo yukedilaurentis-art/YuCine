@@ -36,7 +36,7 @@ function isSeries(item: VideoItem): boolean {
 function dedupe(items: VideoItem[]): VideoItem[] {
   const seen = new Set<string>();
   return items.filter((item) => {
-    const key = `${item.catalogKind || ''}:${item.title.toLowerCase()}:${item.year}`;
+    const key = `${item.catalogKind || ''}:${(item.title || '').toLowerCase()}:${item.year}`;
     if (seen.has(item.videoKey) || seen.has(key)) return false;
     seen.add(item.videoKey);
     seen.add(key);
