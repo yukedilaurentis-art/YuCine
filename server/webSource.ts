@@ -976,6 +976,9 @@ export async function scanWebSource(rawUrl: string, quick = false): Promise<WebS
   try {
     rootPage = await fetchPage(rootUrl, rootUrl, deadline);
   } catch (err) {
+    // Adicionar e so guardar a fonte: mesmo se a pagina inicial nao
+    // responder agora, a fonte entra e a procura acontece ao abrir a obra.
+    if (quick) return sourceFromFound(rootUrl, null, found);
     if (err instanceof WebSourceError) {
       if (err.status === 400) throw err;
       throw new WebSourceError(400, 'Não consegui abrir esse site. Confira se o link está certo e se o site está no ar.');
@@ -1095,12 +1098,12 @@ export async function scanWebSource(rawUrl: string, quick = false): Promise<WebS
   return sourceFromFound(finalRootUrl, rootPage, found);
 }
 
-function sourceFromFound(finalRootUrl: string, rootPage: PageResult, found: Map<string, FoundVideo>): WebSource {
+function sourceFromFound(finalRootUrl: string, rootPage: PageResult | null, found: Map<string, FoundVideo>): WebSource {
 
   const host = new URL(finalRootUrl).hostname.toLowerCase().replace(/^www\./, '');
   const siteTitle =
-    rootPage.meta.siteName ||
-    usableTitle(rootPage.meta.title.split(/\s+[|\-–—:]\s+/)[0] || '') ||
+    rootPage?.meta.siteName ||
+    usableTitle((rootPage?.meta.title || '').split(/\s+[|\-–—:]\s+/)[0] || '') ||
     host;
   const sourceId = `web_${hash16(`${host}\n${canonicalUrlKey(new URL(finalRootUrl))}`)}`;
   const now = Date.now();
