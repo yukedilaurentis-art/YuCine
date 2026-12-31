@@ -1,9 +1,8 @@
 import bigInt from 'big-integer';
-import { execFile, spawn } from 'child_process';
+import { spawn } from 'child_process';
 import type { Request, Response } from 'express';
 import { Api, TelegramClient } from 'telegram';
 import { StringSession } from 'telegram/sessions/index.js';
-import { promisify } from 'util';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
@@ -15,7 +14,6 @@ import { decryptSession, encryptSession, isEncryptionConfigured, maskPhoneNumber
 import { deleteStoredTelegram, getStoredTelegram, saveStoredTelegram } from './sessionStore.js';
 import { driveItemsFromLinks, extractDriveLinks, type DriveLink } from './drive.js';
 
-const execFileAsync = promisify(execFile);
 
 interface PendingAuth {
   client: TelegramClient;
@@ -1287,7 +1285,6 @@ const CHUNK_TIMEOUT_MS = 30000;
 // Janela grande por requisicao: antes 1 MB forcava dezenas de idas e
 // voltas (cada uma reabria o download no Telegram) e o video travava
 // carregando mesmo sendo curto.
-const DEFAULT_STREAM_WINDOW_BYTES = 32 * 1024 * 1024;
 const PART_BYTES = 512 * 1024; // maximo do upload.getFile
 const PARALLEL_PARTS = 8; // partes baixadas ao mesmo tempo, escritas em ordem
 const HEAD_CACHE_PARTS = 4; // inicio do video (2 MB) guardado em memoria
@@ -1344,7 +1341,7 @@ export async function streamTelegramVideo(
 
     const totalSize = locInfo.totalSize;
     let start = 0;
-    let end = Math.min(totalSize - 1, DEFAULT_STREAM_WINDOW_BYTES - 1);
+    let end = totalSize - 1;
     const range = req.headers.range;
 
     if (range) {
@@ -1356,9 +1353,11 @@ export async function streamTelegramVideo(
           end = totalSize - 1;
         } else {
           start = match[1] ? Number.parseInt(match[1], 10) : 0;
+          // Range exato do player (Safari pede os trechos dele); sem
+          // teto de janela truncando o arquivo no meio.
           end = match[2]
-            ? Math.min(Number.parseInt(match[2], 10), start + DEFAULT_STREAM_WINDOW_BYTES - 1, totalSize - 1)
-            : Math.min(totalSize - 1, start + DEFAULT_STREAM_WINDOW_BYTES - 1);
+            ? Math.min(Number.parseInt(match[2], 10), totalSize - 1)
+            : totalSize - 1;
         }
         if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= totalSize) {
           res.status(416).setHeader('Content-Range', `bytes */${totalSize}`).end();
@@ -1374,20 +1373,26 @@ export async function streamTelegramVideo(
     });
     req.socket?.setNoDelay?.(true);
 
-    // Cabecalhos na hora: o player ja sabe tamanho/tipo e comeca a
-    // preparar enquanto o primeiro trecho ainda vem do Telegram.
-    res.status(206);
-    res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
-    res.setHeader('Content-Type', locInfo.mimeType);
-    res.setHeader('Accept-Ranges', 'bytes');
-    res.setHeader('Content-Length', String(contentLength));
-    res.setHeader('Cache-Control', 'private, max-age=1800');
-    res.setHeader('X-Accel-Buffering', 'no');
+    const rawMime = (locInfo.mimeType || '').toLowerCase();
+    const contentType = rawMime.includes('webm') ? 'video/webm'
+      : rawMime.includes('quicktime') ? 'video/quicktime'
+      : 'video/mp4';
+    const sendHeaders = () => {
+      if (res.headersSent) return;
+      res.status(range ? 206 : 200);
+      if (range) res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Content-Length', String(contentLength));
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders?.();
+    };
     if (req.method === 'HEAD') {
+      sendHeaders();
       res.end();
       return;
     }
-    res.flushHeaders?.();
 
     const cacheKey = `${uid}:${channelId}:${messageId}`;
     let refreshedRef = false;
@@ -1419,6 +1424,7 @@ export async function streamTelegramVideo(
             throw new Error('CDN_REDIRECT');
           }
           const buf = Buffer.isBuffer(result.bytes) ? result.bytes : Buffer.from(result.bytes);
+          if (!buf.length && partIndex * PART_BYTES < totalSize) throw new Error('EMPTY_PART');
           cacheHeadPart(cacheKey, partIndex, buf);
           return buf;
         } catch (err: unknown) {
@@ -1460,6 +1466,12 @@ export async function streamTelegramVideo(
       inFlight.set(idx, p);
     };
     for (let i = 0; i < PARALLEL_PARTS; i++) launch(firstPart + i);
+    // Primeiro trecho na mao antes dos cabecalhos: se o Telegram
+    // falhar, responde erro limpo e o player entra na recuperacao,
+    // em vez de cabecalho 206 com corpo truncado travando no timestamp.
+    await inFlight.get(firstPart)!;
+    if (aborted) return;
+    sendHeaders();
 
     let sentBytes = 0;
     for (let idx = firstPart; idx <= lastPart && !aborted && sentBytes < contentLength; idx++) {
@@ -1499,47 +1511,6 @@ export async function streamTelegramVideo(
   }
 }
 
-interface ProbeSummary {
-  vcodec: string;
-  pixFmt: string;
-  acodec: string;
-  hasAudio: boolean;
-  fetchedAt: number;
-}
-
-const probeCache = new Map<string, ProbeSummary>();
-
-async function probeInternalMedia(key: string, internalUrl: string): Promise<ProbeSummary> {
-  const cached = probeCache.get(key);
-  if (cached && Date.now() - cached.fetchedAt < VIDEO_LOC_TTL_MS) {
-    return cached;
-  }
-  try {
-    const { stdout } = await execFileAsync(
-      'ffprobe',
-      ['-v', 'quiet', '-analyzeduration', '2000000', '-probesize', '2000000', '-print_format', 'json', '-show_streams', internalUrl],
-      { timeout: 30000, maxBuffer: 2 * 1024 * 1024 }
-    );
-    const parsed = JSON.parse(stdout) as {
-      streams?: Array<{ codec_type?: string; codec_name?: string; pix_fmt?: string }>;
-    };
-    const streams = parsed.streams || [];
-    const videoStream = streams.find((s) => s.codec_type === 'video');
-    const audioStream = streams.find((s) => s.codec_type === 'audio');
-    const summary: ProbeSummary = {
-      vcodec: (videoStream?.codec_name || '').toLowerCase(),
-      pixFmt: (videoStream?.pix_fmt || '').toLowerCase(),
-      acodec: (audioStream?.codec_name || '').toLowerCase(),
-      hasAudio: Boolean(audioStream),
-      fetchedAt: Date.now(),
-    };
-    probeCache.set(key, summary);
-    return summary;
-  } catch {
-    return { vcodec: '', pixFmt: '', acodec: '', hasAudio: true, fetchedAt: Date.now() };
-  }
-}
-
 export async function transcodeTelegramVideo(
   req: Request,
   res: Response,
@@ -1557,19 +1528,18 @@ export async function transcodeTelegramVideo(
   const startSec = Math.max(0, Number.parseFloat(String(req.query.start || '0')) || 0);
   const internalToken = issueInternalStreamToken(uid, channelId, messageId);
   const internalUrl = `http://127.0.0.1:${port}/internal/tg-raw/${encodeURIComponent(channelId)}/${messageId}?it=${encodeURIComponent(internalToken)}`;
-  const probe = await probeInternalMedia(`${uid}:${channelId}:${messageId}`, internalUrl);
 
-  const canCopyVideo = probe.vcodec === 'h264' && (!probe.pixFmt || probe.pixFmt === 'yuv420p');
-  const canCopyAudio = probe.acodec === 'aac';
-
+  // Sem ffprobe antes (ele segurava o inicio por ate 30s e o player
+  // ficava so no timestamp): converte direto para H.264/AAC compativel
+  // com o iPhone e o primeiro fragmento sai assim que o ffmpeg le.
   const args: string[] = [
     '-hide_banner',
     '-loglevel',
     'error',
     '-analyzeduration',
-    '2000000',
+    '1000000',
     '-probesize',
-    '2000000',
+    '1000000',
     '-seekable',
     '1',
     ...(startSec > 0 ? ['-ss', startSec.toFixed(2)] : []),
@@ -1578,34 +1548,34 @@ export async function transcodeTelegramVideo(
     '-sn',
     '-map',
     '0:v:0',
-    ...(probe.hasAudio ? ['-map', '0:a:0?'] : []),
-    ...(canCopyVideo
-      ? ['-c:v', 'copy']
-      : [
-          '-c:v',
-          'libx264',
-          '-preset',
-          'veryfast',
-          '-tune',
-          'zerolatency',
-          '-crf',
-          '18',
-          '-pix_fmt',
-          'yuv420p',
-          '-profile:v',
-          'main',
-          '-level',
-          '4.1',
-        ]),
-    ...(!probe.hasAudio
-      ? ['-an']
-      : canCopyAudio
-        ? ['-c:a', 'copy']
-        : ['-c:a', 'aac', '-ac', '2', '-b:a', '192k']),
+    '-map',
+    '0:a:0?',
+    '-c:v',
+    'libx264',
+    '-preset',
+    'veryfast',
+    '-tune',
+    'zerolatency',
+    '-crf',
+    '20',
+    '-pix_fmt',
+    'yuv420p',
+    '-profile:v',
+    'main',
+    '-level',
+    '4.1',
+    '-c:a',
+    'aac',
+    '-ac',
+    '2',
+    '-b:a',
+    '160k',
     '-avoid_negative_ts',
     'make_zero',
     '-movflags',
-    'frag_keyframe+empty_moov+default_base_moof',
+    'frag_keyframe+empty_moov+default_base_moof+faststart',
+    '-frag_duration',
+    '1000000',
     '-f',
     'mp4',
     'pipe:1',
