@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import type {
   ChannelItem,
+  HiddenChannel,
   TelegramStatus,
   ThemeMode,
   AccentColor,
@@ -55,6 +56,7 @@ import {
   listProgressFromCloud,
   loadListsFromCloud,
   loadOrCreateProfile,
+  loadUserProfileInfo,
   loadRatingsFromCloud,
   logoutUser,
   removeFavoriteFromCloud,
@@ -76,6 +78,19 @@ const THEME_COLORS: Record<ThemeMode, string> = {
   light: '#f4f5f9',
 };
 const ACCENT_IDS: AccentColor[] = ['purple', 'pink', 'blue', 'orange', 'green', 'red'];
+const HIDDEN_STORAGE_KEY = 'yucine-hidden-channels';
+
+function getInitialHidden(): HiddenChannel[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(HIDDEN_STORAGE_KEY) || '[]');
+    if (!Array.isArray(raw)) return [];
+    return raw.filter((c) => c && typeof c.id === 'string' && c.id).map((c) => ({ id: String(c.id), title: String(c.title || 'Canal'), photoUrl: typeof c.photoUrl === 'string' ? c.photoUrl : undefined, source: c.source || 'telegram' }));
+  } catch { return []; }
+}
+
+function saveHiddenLocal(list: HiddenChannel[]) {
+  try { localStorage.setItem(HIDDEN_STORAGE_KEY, JSON.stringify(list)); } catch { /* ignore */ }
+}
 
 function applyTheme(theme: ThemeMode, accentColor: AccentColor) {
   const html = document.documentElement;
@@ -130,7 +145,8 @@ function YuCineApp() {
     }
   });
 
-  const [prefs, setPrefs] = useState<UserPreferences>({ ...DEFAULT_PREFERENCES, theme: getInitialTheme(), accentColor: getInitialAccent() });
+  const [prefs, setPrefs] = useState<UserPreferences>({ ...DEFAULT_PREFERENCES, hiddenChannels: getInitialHidden(), theme: getInitialTheme(), accentColor: getInitialAccent() });
+  const hiddenIdsRef = useRef<Set<string>>(new Set(getInitialHidden().map((c) => c.id)));
   const [activeTab, setActiveTab] = useState<AppTab>('home');
   const [libraryTab, setLibraryTab] = useState<LibraryTab>('favorites');
   const [settingsOpen, setSettingsOpen] = useState<SettingsPage | null>(null);
@@ -170,6 +186,11 @@ function YuCineApp() {
   const [miniPlaying, setMiniPlaying] = useState(false);
   const [miniProgress, setMiniProgress] = useState(0);
   const [toggleSignal, setToggleSignal] = useState(0);
+
+  useEffect(() => {
+    hiddenIdsRef.current = new Set((prefs.hiddenChannels || []).map((c) => c.id));
+    saveHiddenLocal(prefs.hiddenChannels || []);
+  }, [prefs.hiddenChannels]);
 
   // Apply theme immediately
   useEffect(() => {
@@ -216,7 +237,7 @@ function YuCineApp() {
       setTgChannels(channels);
       if (searchItems.length > 0) setHomeTgVideos(searchItems);
 
-      const targets = channels.filter((c) => c.source === 'telegram' || !c.source).slice(0, 14);
+      const targets = channels.filter((c) => (c.source === 'telegram' || !c.source) && !hiddenIdsRef.current.has(c.id)).slice(0, 14);
       const settled = await Promise.allSettled(
         targets.map((channel) => fetchTelegramChannelVideos(channel.id, 0, 14))
       );
@@ -308,15 +329,49 @@ function YuCineApp() {
 
     let cancelled = false;
     const hydrate = async () => {
-      const [profilePrefs, favs, userLists, userRatings, prog] = await Promise.all([
-        loadOrCreateProfile(user).catch(() => DEFAULT_PREFERENCES),
-        listFavoritesFromCloud(user.uid).catch(() => []),
-        loadListsFromCloud(user.uid).catch(() => []),
-        loadRatingsFromCloud(user.uid).catch(() => ({})),
-        listProgressFromCloud(user.uid).catch(() => []),
+      const [profilePrefs, favs, userLists, userRatings, prog, profileInfo] = await Promise.all([
+        loadOrCreateProfile(user).catch(() => ({ ...DEFAULT_PREFERENCES, theme: getInitialTheme(), accentColor: getInitialAccent(), hiddenChannels: getInitialHidden() })),
+        listFavoritesFromCloud(user.uid).catch((): VideoItem[] => []),
+        loadListsFromCloud(user.uid).catch((): UserWatchList[] => []),
+        loadRatingsFromCloud(user.uid).catch((): Record<string, UserRatingRecord> => ({})),
+        listProgressFromCloud(user.uid).catch((): WatchProgress[] => []),
+        loadUserProfileInfo(user.uid).catch(() => ({ displayName: '', photoUrl: '' })),
       ]);
       if (cancelled) return;
-      setPrefs(profilePrefs);
+      if (profileInfo.displayName) setProfileDisplayName(profileInfo.displayName);
+      if (profileInfo.photoUrl) setProfilePhotoUrl(profileInfo.photoUrl);
+      // Escolha deste aparelho (tema/cor) manda e sincroniza na conta:
+      // nunca volta branco sem escolha.
+      const localTheme = getInitialTheme();
+      const localAccent = getInitialAccent();
+      profilePrefs.theme = localTheme;
+      profilePrefs.accentColor = localAccent;
+      void saveUserPreferences(user.uid, { theme: localTheme, accentColor: localAccent }).catch(() => undefined);
+      // Mescla dados de convidado deste aparelho na conta.
+      try {
+        const rawGuest = localStorage.getItem('yucine-guest-state');
+        if (rawGuest) {
+          const g = JSON.parse(rawGuest) as { favorites?: VideoItem[]; lists?: UserWatchList[]; ratings?: Record<string, UserRatingRecord>; history?: WatchProgress[] };
+          for (const f of g.favorites || []) if (!favs.some((x) => x.videoKey === f.videoKey)) { favs.unshift(f); void addFavoriteToCloud(user.uid, f).catch(() => undefined); }
+          for (const [k, r] of Object.entries(g.ratings || {})) if (!userRatings[k]) { userRatings[k] = r; void saveRatingToCloud(user.uid, k, r.title, r.stars).catch(() => undefined); }
+          for (const h of g.history || []) if (!prog.some((x) => x.videoKey === h.videoKey)) {
+            prog.push(h);
+            void saveProgressToCloud(user.uid, { videoKey: h.videoKey, source: h.source, title: h.title, channelId: h.channelId, channelName: h.channelName, posterUrl: h.posterUrl, streamUrl: h.streamUrl, duration: h.durationSec, sizeBytes: 0, year: h.year }, h.positionSec, h.durationSec).catch(() => undefined);
+          }
+          for (const gl of g.lists || []) {
+            let target = userLists.find((l) => l.name.toLowerCase() === gl.name.toLowerCase());
+            if (!target) { target = await createListInCloud(user.uid, gl.name).catch(() => ({ listId: gl.listId, name: gl.name, items: [] })); userLists.push(target); }
+            for (const item of gl.items || []) if (!target.items.some((x) => x.videoKey === item.videoKey)) { target.items.unshift(item); void addVideoToListInCloud(user.uid, target.listId, item).catch(() => undefined); }
+          }
+          localStorage.removeItem('yucine-guest-state');
+        }
+      } catch { /* ignore guest merge errors */ }
+      const mergedHidden = [...(profilePrefs.hiddenChannels || [])];
+      for (const c of getInitialHidden()) if (!mergedHidden.some((h) => h.id === c.id)) mergedHidden.push(c);
+      setPrefs({ ...profilePrefs, hiddenChannels: mergedHidden });
+      if (mergedHidden.length !== (profilePrefs.hiddenChannels || []).length) {
+        void saveUserPreferences(user.uid, { hiddenChannels: mergedHidden }).catch(() => undefined);
+      }
       setFavorites(favs);
       setLists(userLists);
       setRatings(userRatings);
@@ -343,16 +398,24 @@ function YuCineApp() {
   }, [user, localGuest, favorites, lists, ratings, history]);
 
   // Combined and deduplicated home feed (identical movies across channels merged into 1 card)
+  const hiddenIds = useMemo(() => new Set((prefs.hiddenChannels || []).map((c) => c.id)), [prefs.hiddenChannels]);
+  const visibleChannels = useMemo(() => tgChannels.filter((c) => !hiddenIds.has(c.id)), [tgChannels, hiddenIds]);
+  const visiblePublicSources = useMemo(() => publicSources.filter((c) => !hiddenIds.has(c.id)), [publicSources, hiddenIds]);
+  const stripHidden = useCallback((items: VideoItem[]) => items
+    .filter((v) => !hiddenIds.has(v.channelId))
+    .map((v) => v.alternatives ? { ...v, alternatives: v.alternatives.filter((a) => !hiddenIds.has(a.channelId)) } : v),
+  [hiddenIds]);
+
   const homeCombined = useMemo(() => {
     // Telegram primeiro (com capa na frente), outras fontes depois.
     // Nenhum video do Telegram e excluido, so muda a ordem da home.
     const withPosterFirst = (items: VideoItem[]) =>
       [...items].sort((a, b) => Number(Boolean(b.posterUrl)) - Number(Boolean(a.posterUrl)));
-    return groupDuplicateVideos([
+    return groupDuplicateVideos(stripHidden([
       ...withPosterFirst(homeTgVideos),
       ...withPosterFirst(homePublicVideos),
-    ]);
-  }, [homeTgVideos, homePublicVideos]);
+    ]));
+  }, [homeTgVideos, homePublicVideos, stripHidden]);
 
   const completedKeys = useMemo(() => new Set(history.filter((h) => h.completed).map((h) => h.videoKey)), [history]);
 
@@ -362,7 +425,7 @@ function YuCineApp() {
 
   const continueItems = useMemo(() => {
     return history
-      .filter((h) => !h.completed && h.positionSec > 5)
+      .filter((h) => !hiddenIds.has(h.channelId) && !h.completed && h.positionSec > 5)
       .slice(0, 12)
       .map((h) => ({
         ...h,
@@ -388,6 +451,7 @@ function YuCineApp() {
   const novelinhaGroups = useMemo<NovelinhaGroup[]>(() => {
     const bySeries = new Map<string, VideoItem[]>();
     for (const item of homeTgVideos) {
+      if (hiddenIds.has(item.channelId)) continue;
       if (!item.seriesKey || !item.episodeNumber) continue;
       const list = bySeries.get(item.seriesKey) || [];
       list.push(item);
@@ -411,7 +475,25 @@ function YuCineApp() {
       groups.push({ seriesKey, title, posterUrl, audioType, episodes: sorted });
     }
     return groups.sort((a, b) => Number(Boolean(b.posterUrl)) - Number(Boolean(a.posterUrl)) || b.episodes.length - a.episodes.length);
-  }, [homeTgVideos]);
+  }, [homeTgVideos, hiddenIds]);
+
+  // Sugestoes da tela de pesquisa vazia: Filmes e Series aleatorios dos
+  // canais nao ocultos (homeCombined ja vem sem canal oculto).
+  const [suggestionSeed] = useState(() => Math.random());
+  const searchSuggestions = useMemo(() => {
+    const shuffled = [...homeCombined].sort((a, b) => {
+      const ha = Math.sin(suggestionSeed * 10000 + a.videoKey.length * 131 + a.videoKey.charCodeAt(0));
+      const hb = Math.sin(suggestionSeed * 10000 + b.videoKey.length * 131 + b.videoKey.charCodeAt(0));
+      return ha - hb;
+    });
+    const isSeries = (v: VideoItem) => Boolean(v.seriesKey || v.episodeNumber || v.isNovelinha) || (v.duration > 0 && v.duration < 70 * 60);
+    let series = shuffled.filter(isSeries).slice(0, 14);
+    let movies = shuffled.filter((v) => !isSeries(v)).slice(0, 14);
+    // Garante as duas linhas quando ha itens suficientes.
+    if (movies.length === 0 && series.length > 4) { movies = series.slice(0, Math.ceil(series.length / 2)); series = series.slice(movies.length); }
+    if (series.length === 0 && movies.length > 4) { series = movies.slice(0, Math.ceil(movies.length / 2)); movies = movies.slice(series.length); }
+    return { movies, series };
+  }, [homeCombined, suggestionSeed]);
 
   // Search across Telegram channels & public domain sources, deduplicating duplicates
   const runSearch = useCallback(
@@ -423,6 +505,10 @@ function YuCineApp() {
         const isTgChannel = !isPublicSource && sourceId !== 'all';
 
         const tasks: Array<Promise<VideoItem[]>> = [];
+        if (sourceId !== 'all' && hiddenIdsRef.current.has(sourceId)) {
+          setSearchResults([]);
+          return;
+        }
         if (sourceId === 'all') {
           if (telegramStatus.connected && user && !user.isAnonymous) {
             tasks.push(searchTelegramApi(q));
@@ -444,7 +530,7 @@ function YuCineApp() {
             if (list[i]) merged.push(list[i]);
           }
         }
-        setSearchResults(groupDuplicateVideos(merged));
+        setSearchResults(groupDuplicateVideos(merged.filter((v) => !hiddenIdsRef.current.has(v.channelId)).map((v) => v.alternatives ? { ...v, alternatives: v.alternatives.filter((a) => !hiddenIdsRef.current.has(a.channelId)) } : v)));
       } finally {
         setSearchLoading(false);
       }
@@ -641,8 +727,30 @@ function YuCineApp() {
     if (user) await saveProgressToCloud(user.uid, activeVideo, posSec, durSec).catch(() => undefined);
   };
 
+  const handleHideChannel = (channel: ChannelItem) => {
+    const entry: HiddenChannel = { id: channel.id, title: channel.title, photoUrl: channel.photoUrl, source: channel.source || 'telegram' };
+    const next = [...(prefs.hiddenChannels || []).filter((c) => c.id !== channel.id), entry];
+    hiddenIdsRef.current = new Set(next.map((c) => c.id));
+    void handleUpdatePrefs({ hiddenChannels: next });
+    if (selectedChannel?.id === channel.id) setSelectedChannel(null);
+    if (searchSource === channel.id) setSearchSource('all');
+    setSearchResults((prev) => prev.filter((v) => v.channelId !== channel.id));
+    if (activeVideo?.channelId === channel.id) { /* nao interrompe o que ja esta tocando */ }
+  };
+
+  const handleShowChannel = (channelId: string) => {
+    const next = (prefs.hiddenChannels || []).filter((c) => c.id !== channelId);
+    hiddenIdsRef.current = new Set(next.map((c) => c.id));
+    void handleUpdatePrefs({ hiddenChannels: next });
+  };
+
   const handleUpdatePrefs = async (patch: Partial<UserPreferences>) => {
     setPrefs((prev) => ({ ...prev, ...patch }));
+    try {
+      if (patch.theme) localStorage.setItem(THEME_STORAGE_KEY, patch.theme);
+      if (patch.accentColor) localStorage.setItem(ACCENT_STORAGE_KEY, patch.accentColor);
+      if (patch.hiddenChannels) saveHiddenLocal(patch.hiddenChannels);
+    } catch { /* ignore */ }
     if (user) {
       await saveUserPreferences(user.uid, patch).catch(() => undefined);
     }
@@ -733,7 +841,7 @@ function YuCineApp() {
           novelinhaGroups={novelinhaGroups}
           favorites={favorites}
           ratings={ratings}
-          channels={tgChannels}
+          channels={visibleChannels}
           recentItems={homeCombined.slice(0, 14)}
           forYouItems={forYouItems}
           catalogItems={catalogItems}
@@ -755,8 +863,9 @@ function YuCineApp() {
 
       {activeTab === 'search' && (
         <SearchScreen
-          channels={tgChannels}
-          publicSources={publicSources}
+          channels={visibleChannels}
+          publicSources={visiblePublicSources}
+          suggestions={searchSuggestions}
           results={searchResults}
           loading={searchLoading}
           hasSearched={hasSearched}
@@ -775,8 +884,9 @@ function YuCineApp() {
 
       {activeTab === 'channels' && (
         <ChannelsScreen
-          channels={tgChannels}
-          publicSources={publicSources}
+          channels={visibleChannels}
+          publicSources={visiblePublicSources}
+          onHideChannel={handleHideChannel}
           telegramConnected={telegramStatus.connected}
           isGuest={isGuestUser}
           selectedChannel={selectedChannel}
@@ -893,6 +1003,8 @@ function YuCineApp() {
           userPhoto={userPhoto}
           isGuest={isGuestUser}
           prefs={prefs}
+          hiddenChannels={prefs.hiddenChannels || []}
+          onShowChannel={handleShowChannel}
           telegramStatus={telegramStatus}
           lists={lists}
           ratings={ratings}
@@ -930,6 +1042,16 @@ function YuCineApp() {
           onUpdatePassword={async (newPassword, currentPassword) => {
             if (!user || user.isAnonymous) return { ok: false, error: 'Entre com sua conta para definir uma senha.' };
             return setOrUpdateAccountPassword(user, newPassword, currentPassword);
+          }}
+          onUpdateName={async (name) => {
+            if (!user || user.isAnonymous) return { ok: false, error: 'Entre com sua conta para alterar o nome.' };
+            try {
+              const res = await updateUserProfileInfo(user, name, userPhoto || '');
+              setProfileDisplayName(res.displayName);
+              return { ok: true };
+            } catch {
+              return { ok: false, error: 'Não foi possível salvar o nome.' };
+            }
           }}
         />
       )}
