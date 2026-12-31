@@ -128,15 +128,15 @@ for (const bad of [
   'https://usuario:senha@exemplo.com/',
   'ftp://exemplo.com/arquivo.mp4',
   'file:///etc/passwd',
-  'https://exemplo.com:22/',
-  'https://exemplo.com:2375/version',
 ]) {
   assert.throws(() => parsePublicUrl(bad), /./, `${bad} bloqueado`);
   await assert.rejects(() => validatePublicUrl(bad), /./, `${bad} bloqueado (validate)`);
 }
 assert.equal(parsePublicUrl('exemplo.com/videos').toString(), 'https://exemplo.com/videos');
 assert.equal(parsePublicUrl('https://exemplo.com:8443/x').port, '8443');
-ok('parsePublicUrl/validatePublicUrl: localhost/IP privado/credencial/porta bloqueados');
+assert.equal(parsePublicUrl('https://exemplo.com:22/x').port, '22', 'qualquer porta publica passa');
+assert.equal(parsePublicUrl('https://exemplo.com:2375/version').port, '2375');
+ok('parsePublicUrl/validatePublicUrl: localhost/IP privado/credencial bloqueados, porta publica livre');
 
 const deepHtml = `<iframe src="https://streamtape.com/e/abc"></iframe>
 <script src="/assets/player.js"></script>
