@@ -24,6 +24,7 @@ import { cleanPtOverview, franchiseSearchTerms, officialPtTitle, titleAliases } 
 import { parsePdf } from '../server/pdfSource.ts';
 import { extractDriveLinks } from '../server/drive.ts';
 import { isRealSourceWork, isWorkTitle } from '../shared/workFilter.ts';
+import { linkCatalogItems, linkSourceItems } from '../src/lib/catalogLink.ts';
 
 let passed = 0;
 const ok = (name) => { passed += 1; console.log(`ok - ${name}`); };
@@ -384,6 +385,82 @@ assert.ok(imported.source.items.every((item) => item.channelId === imported.sour
 const reimported = await importPdfSource({ buffer: makeManyLinksPdf(), fileName: 'Catalogo Completo.pdf', mediaToken: '' });
 assert.equal(reimported.source.id, imported.source.id, 'reimportar o mesmo PDF atualiza a mesma fonte');
 ok('importar PDF: vários links, contagem real, uma fonte só');
+
+
+// --- PDF/site Drive: acessar cada link, título antes dele, vincular ---
+function makeIndirectPdf() {
+  // /URI e /Contents indiretos + título em código de glifo com ToUnicode,
+  // como PDF gerado por Canva/Google Docs costuma sair.
+  const cmap = [
+    '/CIDInit /ProcSet findresource begin',
+    '12 dict begin begincmap',
+    '1 begincodespacerange <0000> <FFFF> endcodespacerange',
+    '7 beginbfchar',
+    '<0001> <004C> <0002> <0075> <0003> <0063> <0004> <0069>',
+    '<0005> <006E> <0006> <0064> <0007> <0061>',
+    'endbfchar endcmap end end',
+  ].join('\n');
+  const content = 'BT /F1 14 Tf 1 0 0 1 72 680 Tm <0001000200030004000500060007> Tj ET';
+  const parts = [
+    Buffer.from('%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n', 'latin1'),
+    Buffer.from(`3 0 obj\n<< /Length ${content.length} >>\nstream\n${content}\nendstream\nendobj\n`, 'latin1'),
+    Buffer.from(`4 0 obj\n<< /Length ${cmap.length} >>\nstream\n${cmap}\nendstream\nendobj\n`, 'latin1'),
+    Buffer.from('5 0 obj\n<< /Type /Annot /Subtype /Link /Rect [72 655 160 672] /Contents 7 0 R /A << /S /URI /URI 6 0 R >> >>\nendobj\n', 'latin1'),
+    Buffer.from('6 0 obj\n(https://drive.google.com/file/d/LUCINDAFILE1234567/view)\nendobj\n', 'latin1'),
+    Buffer.from('7 0 obj\n(Lucinda \\(2023\\))\nendobj\n', 'latin1'),
+    Buffer.from('8 0 obj\n<< /Type /Annot /Subtype /Link /Rect [72 595 160 612] /A << /S /URI /URI (https://drive.google.com/drive/folders/LUCINDAFOLDER12345) >> >>\nendobj\n', 'latin1'),
+    Buffer.from('trailer\n<< /Root 1 0 R >>\n%%EOF\n', 'latin1'),
+  ];
+  return Buffer.concat(parts);
+}
+const indirectPdf = parsePdf(makeIndirectPdf());
+assert.ok(indirectPdf.links.some((l) => l.url.includes('LUCINDAFILE1234567')),
+  'PDF: /URI indireto não some');
+assert.equal(
+  indirectPdf.links.find((l) => l.url.includes('LUCINDAFILE1234567'))?.title,
+  'Lucinda (2023)', 'PDF: /Contents indireto é o título antes do link');
+assert.ok(indirectPdf.textLines.some((line) => line.includes('Lucinda')),
+  'PDF: título em código de glifo lê pelo ToUnicode');
+const indirectPage = pdfPageResult(makeIndirectPdf(), 'https://exemplo.com/catalogo.pdf', 'Catalogo');
+assert.equal(indirectPage.drive.length, 2, 'PDF: arquivo e pasta Drive entram para acessar');
+assert.equal(indirectPage.drive[0].title, 'Lucinda (2023)');
+// Site com links Drive: título antes da âncora identifica cada link.
+const siteDrive = extractDriveContexts(
+  '<h2>Lucinda (2023)</h2><a href="https://drive.google.com/file/d/LUCINDAFILE1234567/view">Assistir</a>',
+  'MeuSite', 'https://exemplo.com/filmes');
+assert.equal(siteDrive[0]?.title, 'Lucinda (2023)', 'site: título antes do link Drive');
+// Arquivo genérico com título antes do link é a obra, não some no filtro.
+const lucindaSource = {
+  videoKey: 'drive_LUCINDAFILE1234567', source: 'drive', title: 'Lucinda',
+  rawTitle: 'VID_20240101.mp4', description: 'Lucinda (2023)',
+  channelId: 'web_pdf', channelName: 'Catalogo',
+  posterUrl: '/api/drive/poster/LUCINDAFILE1234567?mt=x',
+  streamUrl: '/api/drive/stream/LUCINDAFILE1234567?mt=x',
+  duration: 0, sizeBytes: 0, year: '2023', date: Date.now(), mimeType: 'video/mp4',
+};
+assert.equal(isRealSourceWork(lucindaSource), true,
+  'arquivo genérico titulado pelo PDF/site aparece como filme');
+const lucindaCatalog = {
+  videoKey: 'catalogo_lucinda', source: 'catalog', title: 'Lucinda',
+  rawTitle: 'Lucinda', posterSearchTitle: 'Lucinda', channelId: 'catalogo',
+  channelName: 'Catálogo', posterUrl: 'https://exemplo.com/lucinda.jpg',
+  streamUrl: '', duration: 0, sizeBytes: 0, year: '2023', date: Date.now(),
+  catalogKind: 'movie', catalogOnly: true,
+};
+const linkedFromSource = linkSourceItems([lucindaSource], [lucindaCatalog], []);
+assert.equal(linkedFromSource.length, 1, 'fonte vincula num card só, sem filme novo');
+assert.equal(linkedFromSource[0].videoKey, 'catalogo_lucinda', 'card é o do catálogo');
+assert.equal(linkedFromSource[0].hasSource, true, 'tocar reconhece a fonte');
+assert.equal(linkedFromSource[0].linkedSource?.streamUrl, lucindaSource.streamUrl);
+assert.equal(linkedFromSource[0].posterUrl, 'https://exemplo.com/lucinda.jpg', 'capa normal do catálogo');
+const linkedFromCatalog = linkCatalogItems([lucindaCatalog], [lucindaSource], []);
+assert.equal(linkedFromCatalog[0].hasSource, true, 'catálogo reconhece fonte do PDF/site');
+// Sem catálogo: aparece normal com título/capa da fonte e toca.
+const sourceOnly = linkSourceItems([lucindaSource], [], []);
+assert.equal(sourceOnly.length, 1);
+assert.equal(sourceOnly[0].title, 'Lucinda');
+assert.equal(sourceOnly[0].hasSource, true);
+ok('PDF/site Drive: acessar link, título antes dele, vincular nome/ano sem duplicar');
 
 
 console.log(`\n${passed} grupos de teste passaram.`);
