@@ -567,11 +567,10 @@ export function groupSeriesVideos(items: VideoItem[], preserveTooShort = false):
     const mergedOverride = key !== group.key ? overrideForSeriesKey(key, [...channelsOf(group)]) : undefined;
     if (mergedOverride?.title) title = seriesBaseTitle(mergedOverride.title) || title;
     const customPoster = override?.posterUrl || mergedOverride?.posterUrl || group.mergedPoster || '';
-    // Capa: manual da pessoa manda; senao, ao agrupar ja pesquisa o nome na
-    // internet e usa o link da capa real. Nao achou: silencio, fica a
-    // miniatura do episodio. Canal sem nome de serie nao pesquisa pelo nome
-    // do canal (pode trazer capa de outra coisa).
-    const searchableTitle = override?.title || mergedOverride?.title || group.mergedTitle || !group.key.startsWith('canal_') ? title : '';
+    // Capa: manual da pessoa manda; senao pesquisa o nome na internet e
+    // cola o link da capa em tudo, sem distinguir nem analisar. Vale ate
+    // para serie com nome do canal. Nao achou: silencio, fica a miniatura.
+    const searchableTitle = title;
     const webPoster = searchableTitle && !customPoster
       ? getCachedSeriesPoster(searchableTitle, group.year || first.year)
       : '';
@@ -596,7 +595,17 @@ export function groupSeriesVideos(items: VideoItem[], preserveTooShort = false):
         duration: 0,
         episodeNumber: undefined,
         seasonNumber: undefined,
-        episodes: episodes.map((e) => ({ ...e, seriesKey: key, seriesTitle: title, ...(customPoster ? { posterUrl: customPoster, posterIsCustom: true } : {}) })),
+        episodes: episodes.map((e) => ({
+          ...e,
+          seriesKey: key,
+          seriesTitle: title,
+          posterSearchTitle: title,
+          ...(customPoster
+            ? { posterUrl: customPoster, posterIsCustom: true }
+            : webPoster && !e.posterIsCustom
+              ? { posterUrl: webPoster }
+              : {}),
+        })),
       },
     });
   }
@@ -612,6 +621,10 @@ export function groupSeriesVideos(items: VideoItem[], preserveTooShort = false):
       ...item,
       posterSearchTitle: searchTitle,
       posterUrl: cached || item.posterUrl,
+      // Mesmo link de capa colado em todos os episodios da serie.
+      episodes: cached && item.episodes?.length
+        ? item.episodes.map((e) => (e.posterIsCustom ? e : { ...e, posterUrl: cached, posterSearchTitle: searchTitle }))
+        : item.episodes,
     };
   });
 }
