@@ -150,12 +150,28 @@ export interface SeriesOverride {
 // Fonte adicionada pela pessoa colando a URL de um site. Os itens já
 // vêm lidos pelo servidor e só servem para liberar o Assistir dentro do
 // card do catálogo; não viram resultado de busca nem fileira da Home.
+export interface DriveIndexEntry {
+  url: string;
+  id: string;
+  kind: 'file' | 'folder';
+  title: string;
+  context: string;
+  pageUrl: string;
+  foundAt: number;
+}
+
 export interface WebSource {
   id: string;
   title: string;
   url: string;
   host: string;
   items: VideoItem[];
+  // Índice leve de todos os links Drive encontrados no site. Só URL,
+  // título/contexto e tipo; o conteúdo resolve sob demanda ao assistir.
+  driveIndex?: DriveIndexEntry[];
+  driveLinkCount?: number;
+  driveIndexUpdatedAt?: number;
+  driveIndexComplete?: boolean;
   addedAt: number;
   updatedAt: number;
 }
