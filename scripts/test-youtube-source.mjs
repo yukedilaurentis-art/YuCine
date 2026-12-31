@@ -197,7 +197,11 @@ console.log('youtube-source: ok');
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
   assert.equal(settings.includes('Adicionar YouTube'), false);
   assert.equal(settings.includes('youtubeInput'), false);
-  assert.ok(home.includes("renderRow('Filmes do YouTube'"));
+  assert.ok(home.includes('renderYouTubeRow()'));
+  assert.ok(home.includes('Procurando filmes completos no YouTube'));
+  const youtubeServer = readFileSync(new URL('../server/youtubeSource.ts', import.meta.url), 'utf8');
+  assert.equal(youtubeServer.includes('iPhone; CPU iPhone OS'), false);
+  assert.ok(app.includes('yucine-youtube-home-v2'));
   assert.ok(app.includes('findNativeYouTubeItems('));
   assert.ok(app.includes('fetchYouTubeHomeMovies('));
 }
