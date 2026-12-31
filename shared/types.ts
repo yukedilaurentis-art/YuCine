@@ -175,17 +175,18 @@ export interface SeriesOverride {
 // - internal (Fonte interna): o servidor lê os vídeos reais, o catálogo
 //   carrega no YuCine e o play é no player do YuCine. Se não carregar,
 //   continua interna procurando de novo; NUNCA vira navegador sozinha.
-// - external (Fonte de fora): sempre navegador (navegador interno do
-//   YuCine quando o site permite frame; fora quando ele bloqueia).
-//   O servidor não varre nem extrai nada dela.
+// - external (Fonte de fora): sempre navegador interno do YuCine
+//   (iframe direto quando o site permite; proxy do servidor quando
+//   ele bloqueia frame). O servidor não varre nem extrai nada dela.
 // O navegador interno só existe para Fonte de fora escolhida e para os
 // sites oficiais gratuitos (que também são Fonte de fora).
 export type SourceOpenMode = 'internal' | 'external';
 
 // Site oficial gratuito sem API/embed público de catálogo: abre como
 // Fonte de fora, sem fingir catálogo/busca internos. mode 'iframe' =
-// navegador interno (sem bloqueio de frame na checagem); 'external' =
-// frame bloqueado (X-Frame-Options/CSP), abre no navegador de fora.
+// abre direto no navegador interno; 'external' = frame bloqueado
+// (X-Frame-Options/CSP), abre pelo proxy do servidor no mesmo
+// navegador interno, sem tela de bloqueio.
 export interface OfficialFreeSiteSource {
   id: string;
   title: string;
