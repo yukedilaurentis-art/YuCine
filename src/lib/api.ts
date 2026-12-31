@@ -173,7 +173,7 @@ export async function fetchPublicSources(): Promise<ChannelItem[]> {
   const res = await fetch('/api/public/sources');
   if (!res.ok) return [];
   const data = (await res.json()) as { sources?: ChannelItem[] };
-  return data.sources || [];
+  return (data.sources || []).filter((s) => s.id !== 'wikimedia' && s.id !== 'archive');
 }
 
 export async function fetchPublicCatalog(
@@ -189,5 +189,5 @@ export async function fetchPublicCatalog(
   const res = await fetch(`/api/public/catalog?${params.toString()}`);
   if (!res.ok) return [];
   const data = (await res.json()) as { items?: VideoItem[] };
-  return data.items || [];
+  return (data.items || []).filter((i) => i.source !== 'wikimedia' && i.source !== 'archive' && i.channelId !== 'wikimedia' && i.channelId !== 'archive');
 }
