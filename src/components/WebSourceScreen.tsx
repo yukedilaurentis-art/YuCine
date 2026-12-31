@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { workDisplayTitle } from '../../shared/displayTitle';
 import { isRealSourceWork } from '../../shared/workFilter';
-import { ChevronLeft, FileText, Globe, Loader2, Play, Search } from 'lucide-react';
+import { ChevronLeft, ExternalLink, FileText, Globe, Loader2, Play, Search } from 'lucide-react';
 import type { SeriesOverride, VideoItem, WebSource } from '../../shared/types';
 import { groupDuplicateVideos, withoutTooShortVideos } from '../lib/dedupe';
 import { linkSourceItems } from '../lib/catalogLink';
@@ -16,6 +16,8 @@ interface WebSourceScreenProps {
   seriesOverrides?: SeriesOverride[];
   onBack: () => void;
   onPlay: (video: VideoItem, queue?: VideoItem[]) => void;
+  // Assistir no site: tela interna com o site/player oficial da fonte.
+  onOpenSite?: (target: { title: string; url: string; subtitle: string }) => void;
 }
 
 function normalized(text: string): string {
@@ -33,6 +35,7 @@ export const WebSourceScreen: React.FC<WebSourceScreenProps> = ({
   seriesOverrides,
   onBack,
   onPlay,
+  onOpenSite,
 }) => {
   const [query, setQuery] = useState('');
   const displayItems = useMemo(() => {
@@ -108,6 +111,20 @@ export const WebSourceScreen: React.FC<WebSourceScreenProps> = ({
             </p>
           </div>
           {indexing && <Loader2 className="h-5 w-5 shrink-0 animate-spin yc-muted" />}
+          {onOpenSite && source.url && (
+            <button
+              type="button"
+              onClick={() => onOpenSite({
+                title: source.title,
+                url: source.url,
+                subtitle: 'Site oficial da fonte · login só na página dele',
+              })}
+              className="flex h-10 shrink-0 items-center gap-1.5 rounded-full yc-surface px-3.5 text-[13px] font-semibold text-[var(--yc-text)] active:scale-95 transition"
+            >
+              <ExternalLink className="h-4 w-4" />
+              Assistir no site
+            </button>
+          )}
         </div>
       </header>
 
@@ -127,17 +144,19 @@ export const WebSourceScreen: React.FC<WebSourceScreenProps> = ({
           <div className="mt-6 grid grid-cols-3 gap-x-3 gap-y-6 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6">
             {incremental.visible.map((item) => {
               const episodeCount = item.episodes?.length || 0;
+              const officialPageUrl = (item as VideoItem & { officialPageUrl?: string }).officialPageUrl
+                || (item.linkedSource as (VideoItem & { officialPageUrl?: string }) | undefined)?.officialPageUrl;
               const detail = episodeCount
                 ? `${episodeCount} ${episodeCount === 1 ? 'episódio' : 'episódios'}`
                 : [item.year, item.duration ? formatDuration(item.duration) : '']
                   .filter(Boolean)
                   .join(' · ');
               return (
+                <div key={item.videoKey} className="relative min-w-0 yc-virtual-card">
                 <button
-                  key={item.videoKey}
                   type="button"
                   onClick={() => openItem(item)}
-                  className="group min-w-0 text-left yc-virtual-card"
+                  className="group block w-full min-w-0 text-left"
                 >
                   <span className="relative block overflow-hidden rounded-[18px] yc-surface">
                     <VideoPoster
@@ -161,6 +180,22 @@ export const WebSourceScreen: React.FC<WebSourceScreenProps> = ({
                     <span className="mt-0.5 block truncate text-[12px] yc-muted">{detail}</span>
                   )}
                 </button>
+                {officialPageUrl && onOpenSite && (
+                  <button
+                    type="button"
+                    aria-label={`Assistir no site oficial: ${workDisplayTitle(item)}`}
+                    title="Assistir no site oficial"
+                    onClick={() => onOpenSite({
+                      title: workDisplayTitle(item),
+                      url: officialPageUrl,
+                      subtitle: 'Página oficial da obra · login só na página oficial',
+                    })}
+                    className="absolute right-2 top-2 flex h-8 w-8 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-md active:scale-90 transition"
+                  >
+                    <ExternalLink className="h-4 w-4" />
+                  </button>
+                )}
+                </div>
               );
             })}
           </div>

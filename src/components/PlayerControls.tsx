@@ -1,5 +1,5 @@
 import React from 'react';
-import { Cast, ChevronDown, Maximize, Pause, Play, RotateCcw, RotateCw, SkipForward } from 'lucide-react';
+import { Cast, ChevronDown, Maximize, Minimize, Pause, Play, RotateCcw, RotateCw, SkipForward } from 'lucide-react';
 import { YuCineLogo } from './YuCineLogo';
 import { formatDuration } from '../lib/format';
 
@@ -9,6 +9,11 @@ interface PlayerControlsProps {
   duration: number;
   visible: boolean;
   hasNext?: boolean;
+  isFullscreen?: boolean;
+  // Embed oficial sem protocolo de controle (Dailymotion/PeerTube):
+  // só logo YuCine, minimizar e tela cheia por cima; o clique no
+  // vídeo e a reprodução são do player oficial dentro da área.
+  officialEmbed?: boolean;
   onTogglePlay: () => void;
   onSeekBy: (seconds: number) => void;
   onScrub: (seconds: number) => void;
@@ -28,6 +33,8 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
   duration,
   visible,
   hasNext,
+  isFullscreen = false,
+  officialEmbed = false,
   onTogglePlay,
   onSeekBy,
   onScrub,
@@ -38,17 +45,46 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
   onToggleControls,
   extraRight,
 }) => {
+  const fullscreenButton = (
+    <button
+      type="button"
+      aria-label={isFullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
+      aria-pressed={isFullscreen}
+      onClick={onFullscreen}
+      className={`${glass} pointer-events-auto h-10 w-10`}
+    >
+      {isFullscreen ? <Minimize className="h-4.5 w-4.5" /> : <Maximize className="h-4.5 w-4.5" />}
+    </button>
+  );
+  const topPadding = isFullscreen ? 'calc(env(safe-area-inset-top, 0px) + 12px)' : 12;
+
+  if (officialEmbed) {
+    return (
+      <div className="pointer-events-none absolute inset-0 z-30">
+        <div className="relative flex items-start justify-between px-3" style={{ paddingTop: topPadding }}>
+          <button type="button" aria-label="Minimizar" onClick={onMinimize} className={`${glass} pointer-events-auto h-11 w-11`}>
+            <ChevronDown className="h-5 w-5" />
+          </button>
+          <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)]" style={{ top: topPadding }}>
+            <YuCineLogo size="sm" wordmarkTone="light" />
+          </div>
+          <span className="flex items-center gap-1">{extraRight}{fullscreenButton}</span>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       className={`absolute inset-0 z-30 flex flex-col justify-between transition-opacity duration-200 ${visible || !playing ? 'opacity-100' : 'pointer-events-none opacity-0'}`}
       style={{ background: 'linear-gradient(180deg, rgba(0,0,0,0.55) 0%, rgba(0,0,0,0.08) 45%, rgba(0,0,0,0.72) 100%)' }}
       onClick={(e) => { e.stopPropagation(); if (!(e.target as HTMLElement).closest('button,input')) onToggleControls?.(); }}
     >
-      <div className="relative flex items-start justify-between px-3 pt-3">
+      <div className="relative flex items-start justify-between px-3" style={{ paddingTop: topPadding }}>
         <button type="button" aria-label="Minimizar" onClick={onMinimize} className={`${glass} h-11 w-11`}>
           <ChevronDown className="h-5 w-5" />
         </button>
-        <div className="pointer-events-none absolute left-1/2 top-3 -translate-x-1/2 drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)]">
+        <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)]" style={{ top: topPadding }}>
           <YuCineLogo size="sm" wordmarkTone="light" />
         </div>
         <button type="button" aria-label="Transmitir para TV" onClick={onCast} className={`${glass} h-11 w-11`}>
@@ -70,7 +106,7 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
         </button>
       </div>
 
-      <div className="px-3 pb-2.5">
+      <div className="px-3" style={{ paddingBottom: isFullscreen ? 'calc(env(safe-area-inset-bottom, 0px) + 10px)' : 10 }}>
         <div className="mb-1.5 flex items-end justify-between">
           <div className="flex flex-col items-start gap-1.5">
             {hasNext && onNext && (
@@ -84,9 +120,7 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
           </div>
           <div className="mb-1 flex translate-y-1 items-center gap-2">
             {extraRight}
-            <button type="button" aria-label="Tela cheia" onClick={onFullscreen} className={`${glass} h-10 w-10`}>
-              <Maximize className="h-4.5 w-4.5" />
-            </button>
+            {fullscreenButton}
           </div>
         </div>
         <input

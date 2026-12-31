@@ -1,7 +1,7 @@
 import React from 'react';
-import { Clapperboard, Home, Search, Tv, User } from 'lucide-react';
+import { Home, Layers, Search, Tv, User } from 'lucide-react';
 
-export type AppTab = 'home' | 'search' | 'cinema' | 'channels' | 'library' | 'profile';
+export type AppTab = 'home' | 'search' | 'sources' | 'channels' | 'library' | 'profile';
 
 interface BottomNavProps {
   activeTab: AppTab;
@@ -11,7 +11,7 @@ interface BottomNavProps {
 const NAV_ITEMS: Array<{ id: AppTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'home', label: 'Início', icon: Home },
   { id: 'search', label: 'Buscar', icon: Search },
-  { id: 'cinema', label: 'Cinema', icon: Clapperboard },
+  { id: 'sources', label: 'Fontes', icon: Layers },
   { id: 'channels', label: 'Canais', icon: Tv },
   { id: 'profile', label: 'Perfil', icon: User },
 ];

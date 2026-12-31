@@ -4,11 +4,10 @@ import type { ChannelItem, UserRatingRecord, VideoItem, WatchProgress } from '..
 import { canonicalSeriesKey, normalizeMediaKey } from '../lib/dedupe';
 import { formatDuration, formatRemaining } from '../lib/format';
 import { VideoPoster } from './VideoPoster';
-import { CATALOG_GENRE_DEFS, genreMatches, type CatalogGenreRow } from '../lib/catalog';
+import { genreMatches, type CatalogGenreRow } from '../lib/catalog';
 import { sameWork } from '../lib/catalogLink';
 import { progressDisplayTitle, workDisplayTitle } from '../../shared/displayTitle';
 import { EpisodeEditButton } from './EpisodeEdit';
-import { YuCineLogo } from './YuCineLogo';
 
 export interface NovelinhaGroup {
   seriesKey: string;
@@ -40,6 +39,15 @@ interface HomeScreenProps {
   catalogSeries?: VideoItem[];
   // Fileiras de genero do catalogo: terror, suspense, romance, LGBT...
   catalogGenres?: CatalogGenreRow[];
+  // Layout do Cinema dentro do Início: nos cinemas, em breve, em alta
+  // e o top ranqueado (top 1, top 2...) de Mais populares.
+  catalogNowPlaying?: VideoItem[];
+  catalogUpcoming?: VideoItem[];
+  catalogTrendingMovies?: VideoItem[];
+  catalogTrendingSeries?: VideoItem[];
+  catalogPopularMovies?: VideoItem[];
+  catalogPopularSeries?: VideoItem[];
+  catalogNewEpisodes?: VideoItem[];
   // Fonte interna nativa: só filmes completos do YouTube, mais abaixo.
   youtubeMovies?: VideoItem[];
   youtubeLoading?: boolean;
@@ -69,15 +77,17 @@ function isSeriesItem(item: VideoItem): boolean {
 
 type HomeFilter = string;
 
+// Início igual ao Cinema: Descobrir, Filmes, Séries e Em breve.
+// Gêneros continuam como fileiras rolando para baixo.
 const HOME_FILTERS: Array<{ id: HomeFilter; label: string }> = [
-  { id: 'all', label: 'Todos' },
+  { id: 'all', label: 'Descobrir' },
   { id: 'movies', label: 'Filmes' },
   { id: 'series', label: 'Séries' },
-  ...CATALOG_GENRE_DEFS.map((def) => ({ id: def.id, label: def.title })),
+  { id: 'soon', label: 'Em breve' },
 ];
 
 function matchesHomeFilter(item: VideoItem, filter: HomeFilter): boolean {
-  if (filter === 'all') return true;
+  if (filter === 'all' || filter === 'soon') return true;
   if (filter === 'movies') return !isSeriesItem(item);
   if (filter === 'series') return isSeriesItem(item);
   return genreMatches(item, filter);
@@ -246,6 +256,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   catalogMovies = [],
   catalogSeries = [],
   catalogGenres = [],
+  catalogNowPlaying = [],
+  catalogUpcoming = [],
+  catalogTrendingMovies = [],
+  catalogTrendingSeries = [],
+  catalogPopularMovies = [],
+  catalogPopularSeries = [],
+  catalogNewEpisodes = [],
   youtubeMovies = [],
   youtubeLoading = false,
   loading,
@@ -259,6 +276,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 }) => {
   const [activeFilter, setActiveFilter] = useState<HomeFilter>('all');
   const [heroIndex, setHeroIndex] = useState(0);
+  const [popularKind, setPopularKind] = useState<'movie' | 'series'>('movie');
+  const [releaseMonth, setReleaseMonth] = useState('');
   const firstName = userName.split(' ')[0] || 'você';
 
   useEffect(() => {
@@ -284,11 +303,17 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const heroItems = useMemo(() => {
     // Destaque só lançamento real/popular do catálogo. Sem catálogo
     // ainda, fica o esqueleto: item bruto da fonte não vira destaque.
-    const pool = [
-      ...filterList(catalogHighlights),
-      ...filterList(catalogReleases),
-      ...filterList(catalogNews),
-    ];
+    const pool = activeFilter === 'movies'
+      ? [...catalogNowPlaying, ...catalogTrendingMovies, ...catalogHighlights.filter((item) => !isSeriesItem(item))]
+      : activeFilter === 'series'
+        ? [...catalogTrendingSeries, ...catalogNewEpisodes, ...catalogHighlights.filter(isSeriesItem)]
+        : activeFilter === 'soon'
+          ? [...catalogUpcoming, ...catalogHighlights]
+          : [
+              ...filterList(catalogHighlights),
+              ...filterList(catalogReleases),
+              ...filterList(catalogNews),
+            ];
     const seen = new Set<string>();
     const items: VideoItem[] = [];
     for (const item of pool) {
@@ -296,10 +321,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       if (keys.some((key) => seen.has(key))) continue;
       keys.forEach((key) => seen.add(key));
       items.push(item);
-      if (items.length >= 5) break;
+      if (items.length >= 8) break;
     }
     return items;
-  }, [catalogHighlights, catalogNews, catalogReleases, filterList]);
+  }, [activeFilter, catalogHighlights, catalogNewEpisodes, catalogNews, catalogNowPlaying, catalogReleases, catalogTrendingMovies, catalogTrendingSeries, catalogUpcoming, filterList]);
   const heroItem = heroItems[Math.min(heroIndex, Math.max(0, heroItems.length - 1))] || null;
   const heroIsFavorite = heroItem
     ? favorites.some((favorite) => sameWork(favorite, heroItem))
@@ -355,8 +380,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     // ela fica mais pra baixo na tela, mas a deduplicação das outras
     // fileiras não pode consumir todos os filmes e fazê-la sumir.
     const filmesYoutube = (activeFilter === 'all' || activeFilter === 'movies')
-      ? take(youtubeMovies.filter((item) => !isSeriesItem(item)), 24)
-      : take(filterList(youtubeMovies), 24);
+      ? take(youtubeMovies.filter((item) => !isSeriesItem(item)), 60)
+      : [];
     const novidades = take(filterList(catalogNews.length ? catalogNews : catalogReleases), 18);
     const paraVoce = take(filterList([...catalogPool].sort((a, b) =>
       (b.popularity || 0) - (a.popularity || 0))));
@@ -365,7 +390,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     const filmes = take(filterList(catalogMovies));
     const genreRows = catalogGenres
       .filter((row) => activeFilter === 'all' || activeFilter === 'movies'
-        || activeFilter === 'series' || row.id === activeFilter)
+        || activeFilter === 'series')
       .map((row) => ({
         id: row.id,
         title: row.title,
@@ -394,8 +419,115 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     )
   );
 
+  // Fileiras do Cinema (mesmos cards, sem consumir a dedupe das
+  // fileiras atuais do Início).
+  const cinemaDedupe = (items: VideoItem[]) => {
+    const seen = new Set<string>();
+    return items.filter((item) => {
+      const key = `${item.catalogKind || ''}:${(item.title || '').toLowerCase()}:${item.year}`;
+      if (seen.has(item.videoKey) || seen.has(key)) return false;
+      seen.add(item.videoKey); seen.add(key);
+      return true;
+    });
+  };
+  const popularItems = cinemaDedupe(popularKind === 'movie'
+    ? [...catalogTrendingMovies, ...catalogPopularMovies, ...catalogMovies]
+    : [...catalogTrendingSeries, ...catalogPopularSeries, ...catalogSeries]).slice(0, 12);
+  const monthGroups = (() => {
+    const all = cinemaDedupe([...catalogUpcoming, ...catalogNowPlaying, ...catalogReleases])
+      .filter((item) => item.date)
+      .sort((a, b) => (a.date || 0) - (b.date || 0));
+    const groups = new Map<string, { label: string; items: VideoItem[] }>();
+    for (const item of all) {
+      const date = new Date((item.date || 0) * 1000);
+      const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+      const label = date.toLocaleDateString('pt-BR', { month: 'short', year: 'numeric' }).replace('.', '');
+      const group = groups.get(key) || { label, items: [] };
+      group.items.push(item);
+      groups.set(key, group);
+    }
+    return [...groups.entries()].filter(([, group]) => group.items.length >= 2).sort(([a], [b]) => a.localeCompare(b)).slice(-8);
+  })();
+  const selectedMonth = monthGroups.some(([key]) => key === releaseMonth)
+    ? releaseMonth : monthGroups[monthGroups.length - 1]?.[0] || '';
+  const monthItems = monthGroups.find(([key]) => key === selectedMonth)?.[1].items || [];
+
+  const renderRankedRow = () => popularItems.length > 0 && (
+    <section className="space-y-3 yc-virtual-row" aria-label="Mais populares">
+      <div className="flex items-center justify-between px-4 sm:px-7">
+        <h2 className="font-display text-[20px] font-semibold tracking-tight text-[var(--yc-text)]">Mais populares</h2>
+        <ChevronRight className="h-5 w-5 text-[var(--yc-text-muted)]" />
+      </div>
+      <div className="px-4 sm:px-7">
+        <div className="inline-flex rounded-full border border-[var(--yc-border)] bg-white/[0.04] p-1">
+          {([['movie', 'Filmes'], ['series', 'Séries']] as const).map(([id, label]) => (
+            <button key={id} type="button" onClick={() => setPopularKind(id)} aria-pressed={popularKind === id} className={`h-8 rounded-full px-4 text-[13px] font-semibold transition ${popularKind === id ? 'bg-violet-500/40 text-white' : 'text-[var(--yc-text-muted)]'}`}>
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="no-scrollbar flex items-start gap-3 overflow-x-auto px-4 sm:px-7 pb-1 snap-x snap-mandatory">
+        {popularItems.map((item, index) => (
+          <button
+            key={`${item.videoKey}-${index}`}
+            type="button"
+            onClick={() => onPlay(item, popularItems)}
+            className="w-[176px] sm:w-[204px] shrink-0 snap-start text-left yc-virtual-card"
+            aria-label={`Top ${index + 1}: ${workDisplayTitle(item)}`}
+          >
+            <div className="flex items-end gap-1">
+              <span className="font-display text-[74px] font-black leading-[0.78] tracking-[-0.08em] text-transparent" style={{ WebkitTextStroke: '2px rgb(167 139 250)' }}>
+                {index + 1}
+              </span>
+              <div className="relative aspect-[3/4] min-w-0 flex-1 overflow-hidden rounded-[18px] border border-[var(--yc-border)] bg-black/20">
+                <VideoPoster
+                  src={item.posterUrl}
+                  title={workDisplayTitle(item)}
+                  year={item.year}
+                  customPoster={item.posterIsCustom}
+                  preferWebPoster={!item.posterIsCustom}
+                  officialPosterOnly={item.source === 'catalog'}
+                  directPosterIsOfficial={item.source === 'catalog'}
+                  webPosterTitle={item.posterSearchTitle || item.seriesTitle || item.title}
+                  aspect="poster"
+                  className="h-full w-full"
+                />
+              </div>
+            </div>
+            <p className="yc-card-title text-[13.5px] font-semibold text-[var(--yc-text)]">{workDisplayTitle(item)}</p>
+            <p className="mt-1 h-5 truncate text-[11.5px] yc-muted">
+              {[item.year, item.rating ? `★ ${item.rating.toFixed(1).replace('.', ',')}` : '', item.genre].filter(Boolean).join(' · ')}
+            </p>
+          </button>
+        ))}
+      </div>
+    </section>
+  );
+
+  const renderMonthRow = () => monthGroups.length > 0 && (
+    <section className="space-y-3 yc-virtual-row" aria-label="Lançamentos">
+      <div className="flex items-center justify-between px-4 sm:px-7">
+        <h2 className="font-display text-[20px] font-semibold tracking-tight text-[var(--yc-text)]">Lançamentos</h2>
+        <ChevronRight className="h-5 w-5 text-[var(--yc-text-muted)]" />
+      </div>
+      <div className="no-scrollbar flex gap-2 overflow-x-auto px-4 sm:px-7">
+        {monthGroups.map(([key, group]) => (
+          <button key={key} type="button" onClick={() => setReleaseMonth(key)} aria-pressed={selectedMonth === key} className={`h-10 shrink-0 rounded-full px-4 text-[13px] font-semibold capitalize transition active:scale-95 ${selectedMonth === key ? 'bg-violet-500/35 border border-violet-400/70 text-white' : 'yc-surface text-[var(--yc-text)]'}`}>
+            {group.label}
+          </button>
+        ))}
+      </div>
+      <div className="no-scrollbar flex items-start gap-3 overflow-x-auto px-4 sm:px-7 pb-1 snap-x snap-mandatory">
+        {monthItems.slice(0, 24).map((item) => (
+          <VideoCard key={`mes_${item.videoKey}`} item={item} queue={monthItems} onPlay={onPlay} onEditEpisode={onEditEpisode} />
+        ))}
+      </div>
+    </section>
+  );
+
   const renderYouTubeRow = () => {
-    if (activeFilter === 'series') return null;
+    if (activeFilter === 'series' || activeFilter === 'soon') return null;
     if (homeRows.filmesYoutube.length > 0) {
       return renderRow('Filmes do YouTube', homeRows.filmesYoutube);
     }
@@ -421,7 +553,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   return (
     <div className="min-h-screen pb-36">
       {/* Destaques ocupando todo o topo, arte atrás do logo e filtros */}
-      <section className="relative min-h-[620px] overflow-hidden bg-black sm:min-h-[680px]" aria-label="Destaques">
+      <section className="relative min-h-[650px] overflow-hidden bg-black sm:min-h-[710px]" aria-label="Início">
         {heroItem ? (
           <div
             className="absolute inset-0 touch-pan-y"
@@ -466,9 +598,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           <div className="yc-skeleton absolute inset-0" />
         )}
 
-        <header className="relative z-10 flex items-center justify-between px-4 sm:px-7 pt-safe">
-          <div className="pt-4"><YuCineLogo size="md" /></div>
-          <div className="flex items-center gap-2.5 pt-4">
+        <header className="relative z-10 flex items-end justify-between px-4 sm:px-7 pt-safe">
+          <h1 className="pt-5 font-display text-[40px] font-bold leading-none tracking-tight text-white drop-shadow">Início</h1>
+          <div className="flex items-center gap-2.5 pt-5">
             <button type="button" onClick={onOpenSearch} aria-label="Pesquisar" className="flex h-10 w-10 items-center justify-center rounded-full border border-white/20 bg-black/35 text-white backdrop-blur-xl transition shrink-0">
               <Search className="h-[18px] w-[18px]" />
             </button>
@@ -491,8 +623,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
         {heroItem && (
           <div className="absolute inset-x-0 bottom-0 z-10 px-4 pb-7 pr-16 sm:px-7 sm:pr-20">
-            <p className="text-[11px] font-bold uppercase tracking-[0.24em] text-violet-300">Destaques</p>
-            <h2 className="mt-1.5 line-clamp-2 max-w-[92%] font-display text-[38px] font-bold leading-[0.98] tracking-tight text-white drop-shadow sm:text-[54px]">{workDisplayTitle(heroItem)}</h2>
+            <p className="text-[11px] font-bold uppercase tracking-[0.24em] text-violet-300">
+              {activeFilter === 'soon' ? 'Em breve' : isSeriesItem(heroItem) ? 'Séries em alta' : 'Lançamentos'}
+            </p>
+            <h2 className="mt-1.5 line-clamp-2 max-w-[94%] font-display text-[40px] font-bold leading-[0.98] tracking-tight text-white drop-shadow sm:text-[56px]">{workDisplayTitle(heroItem)}</h2>
             <p className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] font-medium text-white/90">
               {[heroItem.year, isSeriesItem(heroItem) ? 'Série' : 'Filme', heroItem.genre || heroItem.audioType].filter(Boolean).map((part, index) => (
                 <React.Fragment key={`${part}-${index}`}>
@@ -522,7 +656,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
       <div className="mx-auto max-w-6xl space-y-7 pt-6">
         {/* 1. Continuar assistindo */}
-        {filteredContinue.length > 0 && (
+        {activeFilter !== 'soon' && filteredContinue.length > 0 && (
           <HorizontalRow
             title="Continuar assistindo"
             actionLabel="Ver tudo"
@@ -580,11 +714,17 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           </p>
         )}
 
+        {/* Cinema dentro do Início, na mesma ordem */}
+        {(activeFilter === 'all' || activeFilter === 'movies') &&
+          renderRow('Nos cinemas', cinemaDedupe(catalogNowPlaying).slice(0, 18))}
+        {(activeFilter === 'all' || activeFilter === 'soon') && renderMonthRow()}
+        {renderRankedRow()}
+
         {/* 2. Para voce */}
-        {renderRow('Para você', homeRows.paraVoce, 4)}
+        {activeFilter !== 'soon' && renderRow('Para você', homeRows.paraVoce, 4)}
 
         {/* 3. Novidades */}
-        {loading && homeRows.novidades.length === 0 ? (
+        {activeFilter === 'soon' ? null : loading && homeRows.novidades.length === 0 ? (
           <HorizontalRow title="Novidades">
             {Array.from({ length: 5 }).map((_, i) => (
               <div key={i} className="w-[132px] sm:w-[156px] shrink-0 space-y-2">
@@ -608,6 +748,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
         {/* Fonte interna nativa, mais pra baixo na Home */}
         {renderYouTubeRow()}
+
+        {(activeFilter === 'all' || activeFilter === 'series') &&
+          renderRow('Novos episódios', cinemaDedupe(catalogNewEpisodes).slice(0, 18))}
+        {(activeFilter === 'all' || activeFilter === 'movies') &&
+          renderRow('Filmes em alta', cinemaDedupe(catalogTrendingMovies).slice(0, 18))}
+        {(activeFilter === 'all' || activeFilter === 'series') &&
+          renderRow('Séries em alta', cinemaDedupe(catalogTrendingSeries).slice(0, 18))}
+        {(activeFilter === 'all' || activeFilter === 'soon') &&
+          renderRow('Em breve', cinemaDedupe(catalogUpcoming).slice(0, 18))}
 
         {/* 7. Generos rolando para baixo: terror, suspense, romance,
             LGBT, acao, drama e bastante coisa */}

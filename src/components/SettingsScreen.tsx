@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   BadgeCheck,
   Check,
@@ -6,7 +6,6 @@ import {
   ChevronRight,
   Eye,
   EyeOff,
-  FileText,
   Globe,
   Info,
   ListVideo,
@@ -14,8 +13,6 @@ import {
   LogOut,
   Moon,
   Play,
-  Plus,
-  RefreshCw,
   Send,
   Smartphone,
   Sparkles,
@@ -40,10 +37,11 @@ import type {
 import { DEFAULT_TELEGRAM_SOURCES } from '../../shared/types';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { ACCENT_COLORS } from '../../shared/types';
-import { isRealSourceWork } from '../../shared/workFilter';
 import { workDisplayTitle } from '../../shared/displayTitle';
 import { isVerifiedAccount } from '../lib/verified';
-import { isKnownTooShortDuration } from '../lib/dedupe';
+import { OFFICIAL_FREE_SITE_SOURCES, SourcesScreen, type OfficialSiteTarget } from './SourcesScreen';
+import { OFFICIAL_SOURCES, type OfficialSourceId } from './OfficialSourceScreen';
+import type { VideoItem } from '../../shared/types';
 
 export type SettingsPage =
   | 'root'
@@ -107,6 +105,10 @@ interface SettingsScreenProps {
   onRefreshWebSource?: (source: WebSource) => Promise<{ ok: boolean; error?: string; count?: number }>;
   onOpenChannel?: (channel: ChannelItem) => void;
   onOpenWebSource?: (source: WebSource) => void;
+  onOpenOfficialSource?: (source: OfficialSourceId) => void;
+  onOpenOfficialSite?: (target: OfficialSiteTarget) => void;
+  onPlaySourceItem?: (video: VideoItem, queue?: VideoItem[]) => void;
+  catalogItems?: VideoItem[];
 }
 
 const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2];
@@ -150,6 +152,10 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onRefreshWebSource,
   onOpenChannel,
   onOpenWebSource,
+  onOpenOfficialSource,
+  onOpenOfficialSite,
+  onPlaySourceItem,
+  catalogItems = [],
 }) => {
   const [internalPage, setInternalPage] = useState<SettingsPage>(initialPage);
   const page = controlledPage ?? internalPage;
@@ -180,15 +186,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [usernameBusy, setUsernameBusy] = useState(false);
   const [usernameMsg, setUsernameMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [usernameAvailable, setUsernameAvailable] = useState<boolean | null>(null);
-  const [sourceUrl, setSourceUrl] = useState('');
-  const [sourceBusy, setSourceBusy] = useState(false);
-  const [refreshingSourceId, setRefreshingSourceId] = useState('');
-  const [sourceMsg, setSourceMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const [pdfUrl, setPdfUrl] = useState('');
-  const [pdfBusy, setPdfBusy] = useState(false);
-  const [pdfProgress, setPdfProgress] = useState('');
-  const [pdfMsg, setPdfMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const pdfFileRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => { if (!usernameOpen) setEditUsername(username); }, [username, usernameOpen]);
   useEffect(() => {
     if (!usernameOpen || !onCheckUsername) return;
@@ -228,62 +225,6 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     } else {
       setPwdMsg({ ok: false, text: res.error || 'Erro ao definir senha.' });
     }
-  };
-
-  const handleAddSource = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const url = sourceUrl.trim();
-    if (!url || !onAddWebSource || sourceBusy) return;
-    setSourceBusy(true);
-    setSourceMsg(null);
-    const res = await onAddWebSource(url);
-    setSourceBusy(false);
-    if (res.ok) {
-      setSourceUrl('');
-      setSourceMsg({ ok: true, text: 'Fonte adicionada' });
-    } else {
-      setSourceMsg({ ok: true, text: 'Fonte salva · procurando os vídeos sozinho' });
-    }
-  };
-
-  const runPdfImport = async (input: { file?: File; url?: string }) => {
-    if (!onImportPdf || pdfBusy) return;
-    setPdfBusy(true);
-    setPdfMsg(null);
-    setPdfProgress(input.file ? 'Enviando o PDF…' : 'Lendo os links do PDF…');
-    const res = await onImportPdf(input, setPdfProgress);
-    setPdfBusy(false);
-    setPdfProgress('');
-    if (res.ok) {
-      setPdfUrl('');
-      const stats = res.stats;
-      setPdfMsg({
-        ok: true,
-        text: stats
-          ? `${res.title || 'PDF'} entrou como uma fonte só · ${stats.mediaLinkCount} ${stats.mediaLinkCount === 1 ? 'link' : 'links'} de vídeo · ${stats.videoCount} ${stats.videoCount === 1 ? 'vídeo pronto' : 'vídeos prontos'}${stats.indexing ? ' · procurando o resto sozinho' : ''}`
-          : 'PDF importado como uma fonte só',
-      });
-    } else {
-      setPdfMsg({ ok: true, text: 'Fonte salva · procurando os vídeos sozinho' });
-    }
-  };
-
-  const handleImportPdfUrl = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const url = pdfUrl.trim();
-    if (!url) return;
-    await runPdfImport({ url });
-  };
-
-  const handleRefreshSource = async (source: WebSource) => {
-    if (!onRefreshWebSource || refreshingSourceId) return;
-    setRefreshingSourceId(source.id);
-    setSourceMsg(null);
-    const res = await onRefreshWebSource(source);
-    setRefreshingSourceId('');
-    setSourceMsg(res.ok
-      ? { ok: true, text: 'Fonte atualizada' }
-      : { ok: true, text: 'Procurando de novo sozinho' });
   };
 
   const handleBack = () => {
@@ -376,7 +317,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     {
       id: 'sources',
       label: 'Fontes',
-      subtitle: `${webSources.length + (telegramStatus.connected ? 1 : 0)} fontes · ${channels.length} canais`,
+      subtitle: `${webSources.length + OFFICIAL_SOURCES.length + OFFICIAL_FREE_SITE_SOURCES.length + (telegramStatus.connected ? 1 : 0)} fontes · ${channels.length} canais`,
       icon: Globe,
     },
     { id: 'appearance', label: 'Aparência', subtitle: 'Tema, cores e interface', icon: Moon },
@@ -466,237 +407,31 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         )}
 
         {page === 'sources' && (
-          <div className="space-y-5">
-            <form onSubmit={handleAddSource} className="rounded-[26px] yc-glass-panel p-4 space-y-3">
-              <p className="font-display text-[16px] font-semibold text-[var(--yc-text)]">Adicionar fonte</p>
-              <input
-                type="url"
-                inputMode="url"
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                value={sourceUrl}
-                onChange={(e) => setSourceUrl(e.target.value)}
-                placeholder="https://site.com"
-                className="h-12 w-full rounded-2xl yc-surface px-4 text-[15px] text-[var(--yc-text)] placeholder:text-[var(--yc-text-muted)] focus:outline-none focus:border-violet-500"
-              />
-              {sourceMsg && (
-                <p className={`text-[13.5px] ${sourceMsg.ok ? 'text-emerald-400' : 'text-rose-400'}`}>
-                  {sourceMsg.text}
-                </p>
-              )}
-              <button
-                type="submit"
-                disabled={sourceBusy || !sourceUrl.trim()}
-                className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-gradient-to-r from-blue-600 to-violet-600 text-[15px] font-semibold text-white disabled:opacity-60"
-              >
-                {sourceBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
-                <span>{sourceBusy ? 'Procurando vídeos' : 'Adicionar fonte'}</span>
-              </button>
-            </form>
-
-            <div className="rounded-[26px] yc-glass-panel p-4 space-y-3">
-              <div className="flex items-center gap-3">
-                <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl yc-icon-ring text-[var(--yc-text)]">
-                  <FileText className="h-5 w-5" />
-                </span>
-                <div className="min-w-0">
-                  <p className="font-display text-[16px] font-semibold text-[var(--yc-text)]">Importar PDF / arquivo</p>
-                  <p className="text-[12.5px] yc-muted">Um arquivo vira uma fonte só, com todos os vídeos dele dentro</p>
-                </div>
-              </div>
-              <input
-                ref={pdfFileRef}
-                type="file"
-                accept="*/*"
-                className="hidden"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  e.target.value = '';
-                  if (file) void runPdfImport({ file });
-                }}
-              />
-              <button
-                type="button"
-                disabled={pdfBusy || !onImportPdf}
-                onClick={() => pdfFileRef.current?.click()}
-                className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-gradient-to-r from-blue-600 to-violet-600 text-[15px] font-semibold text-white disabled:opacity-60"
-              >
-                {pdfBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
-                <span>{pdfBusy ? (pdfProgress || 'Lendo o PDF…') : 'Escolher arquivo do aparelho'}</span>
-              </button>
-              <form onSubmit={handleImportPdfUrl} className="space-y-3">
-                <input
-                  type="text"
-                  inputMode="url"
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  value={pdfUrl}
-                  onChange={(e) => setPdfUrl(e.target.value)}
-                  placeholder="Ou cole o link do PDF, arquivo ou site"
-                  className="h-12 w-full rounded-2xl yc-surface px-4 text-[15px] text-[var(--yc-text)] placeholder:text-[var(--yc-text-muted)] focus:outline-none focus:border-violet-500"
-                />
-                <button
-                  type="submit"
-                  disabled={pdfBusy || !pdfUrl.trim() || !onImportPdf}
-                  className="flex h-12 w-full items-center justify-center gap-2 rounded-full yc-surface text-[15px] font-semibold text-[var(--yc-text)] disabled:opacity-60"
-                >
-                  {pdfBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
-                  <span>{pdfBusy ? (pdfProgress || 'Lendo o PDF…') : 'Importar pelo link'}</span>
-                </button>
-              </form>
-              {pdfBusy && pdfProgress && (
-                <p className="text-[13.5px] yc-muted" role="status">{pdfProgress}</p>
-              )}
-              {pdfMsg && (
-                <p className={`text-[13.5px] ${pdfMsg.ok ? 'text-emerald-400' : 'text-rose-400'}`} role="status">
-                  {pdfMsg.text}
-                </p>
-              )}
-            </div>
-
-            <section className="space-y-3">
-              <div>
-                <h2 className="font-display text-[17px] font-semibold text-[var(--yc-text)]">Suas fontes</h2>
-                <p className="text-[12.5px] yc-muted" role="status">
-                  {sourcesRefreshing
-                    ? 'Procurando atualizações…'
-                    : sourcesRefreshError
-                      ? 'Procurando atualizações sozinho'
-                      : sourcesUpdatedAt
-                        ? `Atualizadas às ${new Date(sourcesUpdatedAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`
-                        : 'Atualizam sozinhas ao abrir o app'}
-                </p>
-              </div>
-              <div className="overflow-hidden rounded-[26px] yc-glass-panel yc-divide-y">
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!isGuest) {
-                      setOpenedTgFromAccount(false);
-                      setPage('telegram');
-                    }
-                  }}
-                  className="flex w-full items-center gap-3.5 px-4 py-4 text-left hover:bg-white/[0.04] transition"
-                >
-                  <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl yc-icon-ring text-[var(--yc-text)]">
-                    <Send className="h-5 w-5" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[15px] font-semibold text-[var(--yc-text)]">Telegram</span>
-                    <span className="block truncate text-[12.5px] yc-muted">
-                      {telegramStatus.connected
-                        ? [telegramStatus.phoneMasked, telegramStatus.username ? `@${telegramStatus.username}` : '']
-                            .filter(Boolean).join(' · ') || 'Conectado'
-                        : 'Não conectado'}
-                    </span>
-                  </span>
-                  {telegramStatus.connected
-                    ? <Check className="h-4 w-4 shrink-0 text-emerald-400" />
-                    : <ChevronRight className="h-4 w-4 shrink-0 yc-muted" />}
-                </button>
-
-                {webSources.map((source) => {
-                  const visibleItems = (source.items || []).filter(isRealSourceWork).filter((item) =>
-                    item.episodes?.length
-                      ? item.episodes.some((episode) => !isKnownTooShortDuration(episode.duration))
-                      : !isKnownTooShortDuration(item.duration));
-                  const hasVideos = visibleItems.length > 0;
-                  const indexing = driveIndexingIds.has(source.id) || sourcesRefreshing;
-                  const linkCount = Math.max(source.driveIndex?.length || 0, source.driveLinkCount || 0);
-                  return (
-                    <div key={source.id} className="flex items-center gap-2 px-2 py-2">
-                      <button
-                        type="button"
-                        onClick={() => onOpenWebSource?.(source)}
-                        className="flex min-w-0 flex-1 items-center gap-3.5 rounded-[20px] px-2 py-2 text-left transition hover:bg-white/[0.04]"
-                        aria-label={`Abrir fonte ${source.title}`}
-                      >
-                        <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl yc-icon-ring text-[var(--yc-text)]">
-                          {source.sourceKind?.startsWith('pdf')
-                              ? <FileText className="h-5 w-5" />
-                              : <Globe className="h-5 w-5" />}
-                        </span>
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-[15px] font-semibold text-[var(--yc-text)]">{source.title}</span>
-                          <span className="block truncate text-[12.5px] yc-muted">
-                            {hasVideos ? (
-                              <span className="font-semibold text-emerald-400">Tem vídeos</span>
-                            ) : (
-                              <span className="font-semibold text-emerald-400">Procurando vídeos</span>
-                            )}
-                            {' · '}
-                            {`${linkCount} ${linkCount === 1 ? 'link' : 'links'}`}
-                            {indexing && hasVideos ? ' · procurando mais…' : ''}
-                          </span>
-                        </span>
-                        <ChevronRight className="h-4 w-4 shrink-0 yc-muted" />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`Reler ${source.title}`}
-                        title="Reler fonte"
-                        disabled={refreshingSourceId === source.id}
-                        onClick={() => void handleRefreshSource(source)}
-                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full yc-surface text-[var(--yc-text)] disabled:opacity-60"
-                      >
-                        <RefreshCw className={`h-4 w-4 ${refreshingSourceId === source.id ? 'animate-spin' : ''}`} />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`Remover ${source.title}`}
-                        title="Remover fonte"
-                        onClick={() => onRemoveWebSource?.(source.id)}
-                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full yc-surface text-rose-400"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-
-            <section className="space-y-3">
-              <h2 className="font-display text-[17px] font-semibold text-[var(--yc-text)]">Seus canais</h2>
-              {channels.length === 0 ? (
-                <div className="rounded-[26px] yc-glass-panel px-4 py-8 text-center text-[14px] yc-muted">
-                  Nenhum canal
-                </div>
-              ) : (
-                <div className="overflow-hidden rounded-[26px] yc-glass-panel yc-divide-y">
-                  {channels.map((channel) => (
-                    <button
-                      key={channel.id}
-                      type="button"
-                      onClick={() => onOpenChannel?.(channel)}
-                      className="flex w-full items-center gap-3.5 px-4 py-3.5 text-left hover:bg-white/[0.04] transition"
-                    >
-                      <span className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-full yc-icon-ring text-sm font-semibold text-[var(--yc-text)]">
-                        {channel.photoUrl ? (
-                          <img src={channel.photoUrl} alt={channel.title} referrerPolicy="no-referrer" className="h-full w-full object-cover" />
-                        ) : (
-                          channel.title.slice(0, 1).toUpperCase()
-                        )}
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-[15px] font-semibold text-[var(--yc-text)]">{channel.title}</span>
-                        <span className="block truncate text-[12.5px] yc-muted">
-                          {channel.videoCount
-                            ? `${channel.videoCount} vídeos`
-                            : channel.username
-                              ? `@${channel.username}`
-                              : 'Canal'}
-                        </span>
-                      </span>
-                      <ChevronRight className="h-4 w-4 shrink-0 yc-muted" />
-                    </button>
-                  ))}
-                </div>
-              )}
-            </section>
-          </div>
+          <SourcesScreen
+            embedded
+            telegramStatus={telegramStatus}
+            isGuest={isGuest}
+            channels={channels}
+            webSources={webSources}
+            catalogItems={catalogItems}
+            driveIndexingIds={driveIndexingIds}
+            sourcesRefreshing={sourcesRefreshing}
+            sourcesUpdatedAt={sourcesUpdatedAt}
+            sourcesRefreshError={sourcesRefreshError}
+            onOpenOfficialSource={(source) => onOpenOfficialSource?.(source)}
+            onOpenOfficialSite={(target) => onOpenOfficialSite?.(target)}
+            onOpenTelegram={() => {
+              setOpenedTgFromAccount(false);
+              setPage('telegram');
+            }}
+            onOpenWebSource={(source) => onOpenWebSource?.(source)}
+            onOpenChannel={onOpenChannel}
+            onPlay={(video, queue) => onPlaySourceItem?.(video, queue)}
+            onAddWebSource={onAddWebSource}
+            onImportPdf={onImportPdf}
+            onRemoveWebSource={onRemoveWebSource}
+            onRefreshWebSource={onRefreshWebSource}
+          />
         )}
 
         {page === 'account' && (

@@ -4,6 +4,7 @@ import {
   Check,
   Heart,
   ListPlus,
+  Maximize,
   Pause,
   PictureInPicture2,
   Play,
@@ -49,6 +50,7 @@ interface VideoPlayerOverlayProps {
   onSelectVideo: (video: VideoItem) => void;
   onProgress: (posSec: number, durSec: number) => void;
   onPlayStateChange: (playing: boolean, progressPct: number) => void;
+  onFullscreenChange?: (fullscreen: boolean) => void;
   onEditEpisode?: (item: VideoItem) => void;
 }
 
@@ -93,6 +95,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   onSelectVideo,
   onProgress,
   onPlayStateChange,
+  onFullscreenChange,
   onEditEpisode,
 }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -120,6 +123,8 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   const [transcodeOffsetSec, setTranscodeOffsetSec] = useState(0);
   const [loadingMedia, setLoadingMedia] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [nativeFullscreen, setNativeFullscreen] = useState(false);
+  const pseudoFullscreenRef = useRef(false);
   const [srcOverride, setSrcOverride] = useState('');
   const recoveryAttemptsRef = useRef(0);
   const recoveryRoundRef = useRef(0);
@@ -242,6 +247,43 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   const youtubeEmbedSrc = isYouTube
     ? `https://www.youtube-nocookie.com/embed/${youtubeVideoId}?autoplay=1&playsinline=1&rel=0&enablejsapi=1&controls=0&hl=pt-BR${startAt > 2 ? `&start=${Math.floor(startAt)}` : ''}${typeof window !== 'undefined' ? `&origin=${encodeURIComponent(window.location.origin)}` : ''}`
     : '';
+  // Fontes oficiais fixas (YouTube/Dailymotion/PeerTube): reprodução só
+  // pelo embed oficial dentro da área do YuCine. Nada de baixar, extrair
+  // stream ou hospedar. Sem Internet Archive/Wikimedia/NASA/Pexels/
+  // Pixabay e sem Vimeo fingido.
+  const officialVideo = video as VideoItem & {
+    officialEmbedUrl?: string;
+    officialSourceName?: string;
+  };
+  const officialEmbedCandidate = officialVideo.officialEmbedUrl
+    || (['youtube', 'dailymotion', 'peertube'].includes(video.source) ? resolvedSrc : '')
+    || (/youtube-nocookie\.com\/embed\/|dailymotion\.com\/(?:embed\/video\/|video\/)|geo\.dailymotion\.com\/player\.html|\/videos\/embed\//.test(resolvedSrc) ? resolvedSrc : '');
+  const officialSourceName = officialVideo.officialSourceName
+    || (isYouTube ? 'YouTube'
+      : /dailymotion\.com/.test(officialEmbedCandidate) ? 'Dailymotion'
+        : /\/videos\/embed\//.test(officialEmbedCandidate) ? 'PeerTube'
+          : ['YouTube', 'Dailymotion', 'PeerTube'].includes(video.channelName) ? video.channelName : '');
+  const isOfficialEmbed = Boolean(officialSourceName && officialEmbedCandidate);
+  // Dailymotion/PeerTube não têm o protocolo de comandos do YouTube aqui:
+  // iframe clicável com os controles oficiais + logo/minimizar/tela
+  // cheia do YuCine por cima, sem fingir play/pausa que não existe.
+  const isClickableOfficialEmbed = isOfficialEmbed && !isYouTube;
+  const officialEmbedSrc = isYouTube
+    ? youtubeEmbedSrc
+    : isOfficialEmbed
+      ? (() => {
+          try {
+            const url = new URL(officialEmbedCandidate);
+            if (officialSourceName === 'Dailymotion') {
+              const id = url.pathname.match(/\/(?:embed\/video|video)\/([a-z0-9]+)/i)?.[1]
+                || url.searchParams.get('video') || '';
+              if (id) return `https://www.dailymotion.com/embed/video/${id}?autoplay=1&mute=0`;
+            }
+            if (!url.searchParams.has('autoplay')) url.searchParams.set('autoplay', '1');
+            return url.toString();
+          } catch { return officialEmbedCandidate; }
+        })()
+      : '';
   const youtubeCommand = (func: string, args: unknown[] = []) => {
     try {
       youtubeFrameRef.current?.contentWindow?.postMessage(
@@ -366,7 +408,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   // falha passageira nao podem cair direto na tela de erro. Renova o token,
   // espera o servidor voltar, tenta transcode e so depois fonte alternativa.
   const scheduleRecovery = (immediate = false) => {
-    if (isYouTube) {
+    if (isOfficialEmbed) {
       const nextAlternative = otherSources.find((alt) => !triedAlternativeKeysRef.current.has(alt.videoKey));
       if (nextAlternative) {
         triedAlternativeKeysRef.current.add(nextAlternative.videoKey);
@@ -458,7 +500,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   // automatica (token novo -> transcode -> direto), sem esperar e sem
   // mostrar erro de primeira. Pausa do usuario nao entra.
   useEffect(() => {
-    if (!activeSrc || isYouTube) return;
+    if (!activeSrc || isOfficialEmbed) return;
     stallRef.current = { at: Date.now(), pos: currentTime };
     const timer = window.setInterval(() => {
       const el = videoRef.current;
@@ -485,10 +527,46 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   }, [activeSrc, useTranscodeMode, transcodeOffsetSec]);
 
   useEffect(() => {
-    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    const onFs = () => {
+      const native = Boolean(document.fullscreenElement);
+      setNativeFullscreen(native);
+      // Pseudo-fullscreen (iPhone/PWA) continua valendo mesmo se o
+      // nativo entrar/sair por cima dele.
+      setIsFullscreen(native || pseudoFullscreenRef.current);
+    };
     document.addEventListener('fullscreenchange', onFs);
     return () => document.removeEventListener('fullscreenchange', onFs);
   }, []);
+
+  // Minimizar/fechar/trocar de vídeo sai da tela cheia sem remontar o
+  // iframe: só a caixa muda de tamanho, a reprodução continua.
+  useEffect(() => {
+    if (!isExpanded && pseudoFullscreenRef.current) {
+      pseudoFullscreenRef.current = false;
+      setIsFullscreen(Boolean(document.fullscreenElement));
+      if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+    }
+  }, [isExpanded]);
+  useEffect(() => () => {
+    pseudoFullscreenRef.current = false;
+    document.body.style.overflow = '';
+  }, []);
+  useEffect(() => { onFullscreenChange?.(isFullscreen && isExpanded); }, [isFullscreen, isExpanded, onFullscreenChange]);
+  useEffect(() => {
+    const exit = () => handleFullscreenRef.current();
+    window.addEventListener('yucine-exit-fullscreen', exit);
+    return () => window.removeEventListener('yucine-exit-fullscreen', exit);
+  }, []);
+  // Voltar do aparelho/navegador sai primeiro da tela cheia.
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') handleFullscreenRef.current();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isFullscreen]);
 
   // Ao abrir/trocar de video os controles aparecem sempre; nada de
   // tela preta sem interface.
@@ -497,7 +575,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   // Garante o play ao montar/trocar a fonte (autoplay sozinho falha
   // no iPhone quando o gesto se perde na busca do token).
   useEffect(() => {
-    if (!activeSrc || needsHlsJs || isYouTube) return;
+    if (!activeSrc || needsHlsJs || isOfficialEmbed) return;
     cancelPrefetchVideoStart(activeSrc);
     const t = window.setTimeout(() => attemptPlay(), 60);
     return () => window.clearTimeout(t);
@@ -681,14 +759,16 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   // minimiza para o mini player do próprio YuCine, mesmo elemento.
   const handlePiP = () => {
     userPausedRef.current = false;
+    exitPseudoFullscreen();
     if (isYouTube) youtubeCommand('playVideo');
     else attemptPlay(videoRef.current);
     onMinimize();
   };
 
   const handleCast = () => {
-    if (isYouTube) {
-      window.open(video.youtubeUrl || `https://www.youtube.com/watch?v=${youtubeVideoId}`, '_blank', 'noopener,noreferrer');
+    if (isOfficialEmbed) {
+      // Embed oficial já está tocando dentro do YuCine; sem abrir fora.
+      setControlsVisible(true);
       return;
     }
     const el = videoRef.current as (HTMLVideoElement & {
@@ -701,23 +781,48 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     } catch { /* sistema decide */ }
   };
 
-  // Tela cheia só na caixa do player novo, nunca no player nativo
+  // Tela cheia que funciona no iPhone/PWA: requestFullscreen numa div
+  // não existe no iOS, então a caixa vira pseudo-fullscreen CSS
+  // (fixed inset-0, 100dvh, z alto) com controles e logo YuCine, sem
+  // cadeado. Onde o nativo existe, tenta por cima sem quebrar: se
+  // recusar, o pseudo continua. Sair é pelo mesmo botão, pelo
+  // minimizar ou pelo voltar. O iframe/<video> nunca remonta: só a
+  // caixa muda de tamanho, com a mesma chave estável.
+  const exitPseudoFullscreen = () => {
+    pseudoFullscreenRef.current = false;
+    setIsFullscreen(Boolean(document.fullscreenElement));
+    document.body.style.overflow = '';
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+  };
   const handleFullscreen = () => {
-    const el = videoRef.current;
-    const box = playerBoxRef.current;
     try {
       userPausedRef.current = false;
       if (isYouTube) youtubeCommand('playVideo');
-      else attemptPlay(el);
-      if (document.fullscreenElement) {
-        void document.exitFullscreen().catch(() => undefined);
-      } else if (box?.requestFullscreen) {
-        void box.requestFullscreen().catch(() => undefined);
+      else if (!isOfficialEmbed) attemptPlay(videoRef.current);
+      if (pseudoFullscreenRef.current || document.fullscreenElement) {
+        exitPseudoFullscreen();
+        setControlsVisible(true);
+        return;
+      }
+      pseudoFullscreenRef.current = true;
+      setIsFullscreen(true);
+      setControlsVisible(true);
+      document.body.style.overflow = 'hidden';
+      const box = playerBoxRef.current as (HTMLDivElement & {
+        webkitRequestFullscreen?: () => Promise<void> | void;
+      }) | null;
+      const request = box?.requestFullscreen || box?.webkitRequestFullscreen;
+      if (box && request && document.fullscreenEnabled !== false) {
+        // Nativo é bônus (Android/desktop): nunca substitui o pseudo
+        // nem quebra se o aparelho recusar.
+        void Promise.resolve(request.call(box)).catch(() => undefined);
       }
     } catch {
-      // ignore
+      // Pseudo-fullscreen já aplicado acima continua valendo.
     }
   };
+  const handleFullscreenRef = useRef(handleFullscreen);
+  handleFullscreenRef.current = handleFullscreen;
 
   const handleEnded = () => {
     setPlaying(false);
@@ -758,11 +863,15 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
 
   return (
     <div
+      data-yucine-player={isFullscreen && isExpanded ? (nativeFullscreen ? 'fullscreen-native' : 'fullscreen') : isExpanded ? 'inline' : 'mini'}
       className={
-        isExpanded
-          ? 'fixed inset-x-0 yc-player-top z-[90] aspect-[16/10] max-h-[460px] w-full overflow-hidden bg-black shadow-2xl shadow-black/60 sm:aspect-[21/9]'
-          : 'fixed inset-0 z-[100] pointer-events-none'
+        isExpanded && isFullscreen
+          ? 'fixed inset-0 z-[120] h-[100dvh] w-full overflow-hidden bg-black'
+          : isExpanded
+            ? 'fixed inset-x-0 yc-player-top z-[90] aspect-[16/10] max-h-[460px] w-full overflow-hidden bg-black shadow-2xl shadow-black/60 sm:aspect-[21/9]'
+            : 'fixed inset-0 z-[100] pointer-events-none'
       }
+      style={isExpanded && isFullscreen ? { height: '100dvh' } : undefined}
     >
       {/* Player: o mesmo elemento <video> vira o quadradinho ao minimizar,
           sem remontar nem reiniciar a reproducao */}
@@ -777,15 +886,15 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
           isExpanded
             ? undefined
             : {
-                right: 12,
-                bottom: 96,
+                left: currentMiniPos.x,
+                top: currentMiniPos.y,
                 width: MINI_W,
                 height: MINI_H,
                 touchAction: 'none',
                 transition: miniDragging ? 'none' : 'left 220ms ease, top 220ms ease',
               }
         }
-        onClick={() => { if (isExpanded) setControlsVisible((v) => !v); }}
+        onClick={() => { if (isExpanded && !isClickableOfficialEmbed) setControlsVisible((v) => !v); }}
         onPointerDown={handleMiniPointerDown}
         onPointerMove={handleMiniPointerMove}
         onPointerUp={handleMiniPointerEnd}
@@ -801,23 +910,27 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
           {loadingMedia && video.posterUrl && (
             <img src={video.posterUrl} alt="" referrerPolicy="no-referrer" className="absolute inset-0 h-full w-full object-cover" />
           )}
-          {isYouTube ? (
+          {isOfficialEmbed ? (
             <iframe
-              key={youtubeEmbedSrc}
+              key={`official-embed-${video.videoKey}`}
               ref={youtubeFrameRef}
-              src={youtubeEmbedSrc}
-              title="Reprodução pelo YouTube"
-              className="pointer-events-none relative h-full w-full bg-black"
+              src={officialEmbedSrc}
+              title={`Reprodução pelo ${officialSourceName}`}
+              loading="eager"
+              className={`${isClickableOfficialEmbed ? 'pointer-events-auto' : 'pointer-events-none'} relative h-full w-full bg-black`}
               allow="accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture; fullscreen"
               allowFullScreen
               referrerPolicy="strict-origin-when-cross-origin"
               onLoad={() => {
-                try {
-                  youtubeFrameRef.current?.contentWindow?.postMessage(
-                    JSON.stringify({ event: 'listening', id: youtubeVideoId, channel: 'widget' }),
-                    'https://www.youtube-nocookie.com',
-                  );
-                } catch { /* ignore */ }
+                setLoadingMedia(false);
+                if (isYouTube) {
+                  try {
+                    youtubeFrameRef.current?.contentWindow?.postMessage(
+                      JSON.stringify({ event: 'listening', id: youtubeVideoId, channel: 'widget' }),
+                      'https://www.youtube-nocookie.com',
+                    );
+                  } catch { /* ignore */ }
+                }
               }}
             />
           ) : activeSrc && (
@@ -916,16 +1029,16 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
             </div>
           )}
 
-          {isYouTube && youtubeError && (
+          {isOfficialEmbed && youtubeError && (
             <div className="absolute inset-0 z-40 flex flex-col items-center justify-center gap-3 bg-black/80 px-6 text-center">
-              <p className="text-[14px] font-semibold text-white">Este vídeo não permite reprodução fora do YouTube</p>
+              <p className="text-[14px] font-semibold text-white">Este vídeo não permite reprodução fora do {officialSourceName}</p>
               <a
-                href={video.youtubeUrl || `https://www.youtube.com/watch?v=${youtubeVideoId}`}
+                href={video.youtubeUrl || (isYouTube ? `https://www.youtube.com/watch?v=${youtubeVideoId}` : officialEmbedSrc)}
                 target="_blank"
                 rel="noreferrer"
                 className="rounded-full bg-white px-4 py-2 text-[13px] font-semibold text-black"
               >
-                Abrir no YouTube
+                Abrir no {officialSourceName}
               </a>
             </div>
           )}
@@ -955,12 +1068,12 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
               <div className="absolute inset-x-2 bottom-2 flex items-center gap-1.5">
                 <button
                   type="button"
-                  aria-label={playing ? 'Pausar' : 'Reproduzir'}
+                  aria-label={isClickableOfficialEmbed ? 'Abrir player' : playing ? 'Pausar' : 'Reproduzir'}
                   onPointerDown={(e) => e.stopPropagation()}
-                  onClick={(e) => { e.stopPropagation(); togglePlay(); }}
+                  onClick={(e) => { e.stopPropagation(); if (isClickableOfficialEmbed) onExpand(); else togglePlay(); }}
                   className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white text-black shadow active:scale-90 transition"
                 >
-                  {playing ? <Pause className="h-4 w-4 fill-current" /> : <Play className="h-4 w-4 fill-current ml-0.5" />}
+                  {isClickableOfficialEmbed ? <Maximize className="h-4 w-4" /> : playing ? <Pause className="h-4 w-4 fill-current" /> : <Play className="h-4 w-4 fill-current ml-0.5" />}
                 </button>
                 <p className="min-w-0 flex-1 truncate text-[11px] font-semibold leading-tight text-white">{displayTitle}</p>
               </div>
@@ -987,8 +1100,10 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
               onMinimize={onMinimize}
               onCast={handleCast}
               onFullscreen={handleFullscreen}
+              isFullscreen={isFullscreen}
+              officialEmbed={isClickableOfficialEmbed}
               onToggleControls={() => setControlsVisible((value) => !value)}
-              extraRight={(
+              extraRight={isClickableOfficialEmbed ? undefined : (
                 <span className="no-scrollbar flex max-w-[52vw] items-center overflow-x-auto">
                   {video.subtitleUrl && (
                     <button type="button" aria-label="Legendas" onClick={() => setSubtitlesOn((v) => !v)} className={`flex h-10 w-10 items-center justify-center drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)] ${subtitlesOn ? 'text-violet-300' : 'text-white'}`}>
