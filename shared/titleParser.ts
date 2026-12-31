@@ -29,9 +29,69 @@ export function detectAudioType(text: string): AudioType | undefined {
   return undefined;
 }
 
+export interface CleanSeriesName {
+  title: string;
+  seasonNumber?: number;
+  year: string;
+  audioType?: AudioType;
+}
+
+// Nome de pasta de serie do Drive: "Show (2020) Dublado 1080p Temporada 2"
+// vira titulo "Show", temporada 2, ano 2020. Dublado/qualidade/temporada
+// nunca fazem parte do nome exibido nem da identidade da serie, para as
+// pastas de temporadas diferentes agruparem numa serie so.
+export function cleanSeriesName(rawName: string): CleanSeriesName {
+  const raw = rawName || '';
+  const audioType = detectAudioType(raw);
+  let text = raw
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/\.(mp4|mkv|avi|mov|webm|m4v)$/i, ' ')
+    .replace(/[._]+/g, ' ')
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, ' ');
+
+  let seasonNumber: number | undefined;
+  const seasonPatterns = [
+    /\b(?:temporada|season|temp)\.?\s*0*(\d{1,2})\b/i,
+    /\b0*(\d{1,2})\s*[ªa]?\s*(?:temporada|season)\b/i,
+    /(?:^|[\s[\]():|\-–—#])(?:s|t)\s*0*(\d{1,2})(?=\s*(?:$|[\s[\]():|\-–—#]))/i,
+  ];
+  for (const re of seasonPatterns) {
+    const m = text.match(re);
+    if (m) {
+      seasonNumber = Number.parseInt(m[1], 10);
+      text = text.replace(m[0], ' ');
+      break;
+    }
+  }
+
+  let year = '';
+  const yearMatch = text.match(/\(?\b((?:19|20)\d{2})\)?/);
+  if (yearMatch) {
+    const y = Number.parseInt(yearMatch[1], 10);
+    if (y >= 1900 && y <= 2029) year = String(y);
+  }
+
+  text = text
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\(\s*(?:19|20)\d{2}\s*\)/g, ' ')
+    .replace(/\((?:dub|leg|dublado|legendado|dual|hd|full\s*hd|4k|1080p|720p|480p|web-?dl|bluray|bdrip|mp4|mkv)[^)]*\)/gi, ' ')
+    .replace(/\b(2160p|1080p|720p|480p|360p|4k|uhd|fhd|hd|sd|hdr10?|dv)\b/gi, ' ')
+    .replace(/\b(web-?dl|webrip|bluray|blu-ray|bdrip|hdrip|dvdrip|camrip|hdcam|hdtv|x264|x265|h\.?264|h\.?265|hevc|avc|aac|ac3|eac3|dts|5\.1|7\.1|10bit|8bit|remux)\b/gi, ' ')
+    .replace(/\b(dublado|legendado|dual[\s-]*audio|dual|dub|leg|nacional|pt-?br|portugues|português|ingles|inglês|english|subbed|completo|completa|assistir|baixar|download)\b/gi, ' ')
+    .replace(/\b(?:temporada|season|temp)\.?\s*0*\d{1,2}\b/gi, ' ')
+    .replace(/\b\d+(?:[.,]\d+)?\s*(?:gb|mb|kb)\b/gi, ' ')
+    .replace(/\b(?:19|20)\d{2}\b/g, (m) => (m === year ? ' ' : m))
+    .replace(/[|•★☆🎬🎥🍿📺🔥✨📥📲►▸]+/g, ' ')
+    .replace(/[-–—:#]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return { title: text.slice(0, 90).trim(), seasonNumber, year, audioType };
+}
+
 export function normalizeSeriesKey(rawSeries: string): string {
   return (
-    rawSeries
+    cleanSeriesName(rawSeries).title
       .toLowerCase()
       .normalize('NFD')
       .replace(/[\u0300-\u036f]/g, '')
@@ -121,7 +181,7 @@ export function parseEpisodeMetadata(rawText: string): {
     .replace(/\b(?:temp(?:orada)?|season)\s*0*\d{1,2}\b/gi, ' ')
     .replace(/\[[^\]]*\]/g, ' ')
     .replace(/\((?:19|20)\d{2}\)/g, ' ')
-    .replace(/\b(2160p|1080p|720p|480p|360p|dublado|legendado|dual|hd|full\s*hd|completo|novelinha|dorama|mini\s*serie)\b/gi, ' ')
+    .replace(/\b(2160p|1080p|720p|480p|360p|dublado|legendado|dual[\s-]*audio|dual|dub|leg|nacional|pt-?br|hd|full\s*hd|completo|novelinha|dorama|mini\s*serie)\b/gi, ' ')
     .replace(/[-–—:|#•]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
