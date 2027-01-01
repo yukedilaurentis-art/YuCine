@@ -1,20 +1,51 @@
 // Nome limpo de episódio para exibição. O nome bruto da fonte continua
 // guardado por dentro para vincular, mas nunca aparece na tela: episódio
-// é "Episódio 1", "Episódio 2"... e em Continuar assistindo é
-// "Luzia episódio 1". Sem nome aleatório, sem interrogação.
+// é sempre "T1 EP1", "T2 EP3"... (S1 do nome da fonte é a temporada 1)
+// e em Continuar assistindo é "Luzia T1 EP1". Sem nome aleatório, sem
+// interrogação e sem sumir com a temporada 1.
 
-import { officialPtTitle } from './ptTitles.js';
+import { looksPortuguese, officialPtTitle, registerPtTitleAlias } from './ptTitles.js';
 import { cleanWorkTitle } from './titleParser.js';
 import { isCodeJunkTitle, isWorkTitle } from './workFilter.js';
+
+// Item com metadado PT (título brasileiro + original guardado) ensina o
+// par para o resto do app: a cópia em inglês em outra tela/fileira
+// passa a mostrar o mesmo título em português.
+function learnPtPair(item: {
+  title?: string; seriesTitle?: string; rawTitle?: string;
+  posterSearchTitle?: string; titleLanguage?: string; titleIsCustom?: boolean;
+}): void {
+  if (item.titleIsCustom || item.titleLanguage !== 'pt') return;
+  const pt = [item.title, item.seriesTitle]
+    .map((value) => cleanWorkTitle(value || ''))
+    .find((value) => value && looksPortuguese(value));
+  if (!pt) return;
+  for (const original of [item.rawTitle, item.posterSearchTitle, item.title, item.seriesTitle]) {
+    const clean = cleanWorkTitle(original || '');
+    if (clean && clean !== pt && !looksPortuguese(clean)) {
+      registerPtTitleAlias(clean, pt);
+      return;
+    }
+  }
+}
 
 export function workDisplayTitle(item: {
   title?: string; seriesTitle?: string; channelName?: string; titleIsCustom?: boolean;
   rawTitle?: string; folderName?: string; description?: string; episodeNumber?: number;
-  source?: string; videoKey?: string; posterSearchTitle?: string;
+  source?: string; videoKey?: string; posterSearchTitle?: string; titleLanguage?: string;
 }): string {
+  learnPtPair(item);
   const raw = (item.seriesTitle && item.seriesTitle !== item.channelName && item.title === item.seriesTitle
     ? item.seriesTitle : item.title || item.seriesTitle || '').trim();
   if (item.titleIsCustom && raw && !isCodeJunkTitle(raw)) return raw;
+  // Metadado PT salvo com o original no título e o brasileiro em outro
+  // campo: mostra o brasileiro, nunca o original.
+  if (item.titleLanguage === 'pt' && raw && !looksPortuguese(raw)) {
+    const ptCandidate = [item.seriesTitle, item.rawTitle, item.posterSearchTitle]
+      .map((value) => cleanWorkTitle(value || ''))
+      .find((value) => value && isWorkTitle(value) && looksPortuguese(value));
+    if (ptCandidate) return officialPtTitle(ptCandidate);
+  }
   // Card do catálogo já tem nome oficial (inclusive número, tipo 1917).
   // Se o nome salvo é código lixo, cai para o nome real guardado abaixo.
   if (item.source === 'catalog' && !(item.videoKey || '').includes('_fonte_')
@@ -52,16 +83,16 @@ export interface EpisodeTitleParts {
   source?: string;
   videoKey?: string;
   posterSearchTitle?: string;
+  titleLanguage?: string;
 }
 
 export function cleanEpisodeLabel(seasonNumber?: number, episodeNumber?: number): string {
-  if (!episodeNumber) return '';
-  return seasonNumber && seasonNumber > 1
-    ? `T${seasonNumber} · Episódio ${episodeNumber}`
-    : `Episódio ${episodeNumber}`;
+  if (episodeNumber === undefined || episodeNumber === null) return '';
+  return `T${seasonNumber ?? 1} EP${episodeNumber}`;
 }
 
 function cleanSeriesDisplayName(item: EpisodeTitleParts): string {
+  learnPtPair(item);
   const candidates = [
     item.seriesTitle && item.seriesTitle !== item.channelName ? item.seriesTitle : '',
     item.title || '',
@@ -87,18 +118,14 @@ function cleanSeriesDisplayName(item: EpisodeTitleParts): string {
 }
 
 export function episodeDisplayTitle(item: EpisodeTitleParts): string {
-  if (!item.episodeNumber) return workDisplayTitle(item);
+  if (item.episodeNumber === undefined || item.episodeNumber === null) return workDisplayTitle(item);
   const series = cleanSeriesDisplayName(item);
-  const season = item.seasonNumber && item.seasonNumber > 1
-    ? ` T${item.seasonNumber}`
-    : '';
-  return series
-    ? `${series}${season} episódio ${item.episodeNumber}`
-    : `Episódio ${item.episodeNumber}`;
+  const label = cleanEpisodeLabel(item.seasonNumber, item.episodeNumber);
+  return series ? `${series} ${label}` : label;
 }
 
 export function progressDisplayTitle(progress: EpisodeTitleParts): string {
-  return progress.episodeNumber
+  return progress.episodeNumber !== undefined && progress.episodeNumber !== null
     ? episodeDisplayTitle(progress)
     : workDisplayTitle(progress);
 }

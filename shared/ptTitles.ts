@@ -479,13 +479,93 @@ function titleCaseFromKey(key: string): string {
   return key.replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
+// Par PT/original aprendido de metadado PT que já existe no app
+// (Wikidata pt-br, Wikipedia PT, TMDB/iTunes BR, catálogo com título PT
+// e original guardado). Nunca é tradução literal inventada: só entra
+// par que uma fonte PT afirmou ser a mesma obra. Aprendido uma vez, o
+// título em português vale em todas as telas e cópias (Home, busca,
+// biblioteca, canal, player), não só no card principal onde o par
+// apareceu, e o vínculo reconhece a fonte pelo nome nos dois idiomas.
+const LEARNED_PT_STORAGE_KEY = 'yucine-titulos-pt-v1';
+const learnedPtByOriginal = new Map<string, string>();
+const learnedOriginalByPt = new Map<string, string>();
+let learnedPtLoaded = false;
+
+function loadLearnedPtTitles(): void {
+  if (learnedPtLoaded) return;
+  learnedPtLoaded = true;
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const raw = JSON.parse(localStorage.getItem(LEARNED_PT_STORAGE_KEY) || '[]') as unknown;
+    if (!Array.isArray(raw)) return;
+    for (const pair of raw.slice(-2500)) {
+      if (!Array.isArray(pair) || pair.length !== 2) continue;
+      const [original, pt] = pair.map((value) => String(value || '').trim());
+      if (!original || !pt) continue;
+      learnedPtByOriginal.set(normalizeTitleKey(original), pt);
+      learnedOriginalByPt.set(normalizeTitleKey(pt), original);
+    }
+  } catch { /* sem aparelho: vale só nesta sessão */ }
+}
+
+function saveLearnedPtTitles(): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const pairs = [...learnedOriginalByPt.entries()]
+      .slice(-2500)
+      .map(([ptKey, original]) => [original, learnedPtByOriginal.get(normalizeTitleKey(original)) || ptKey]);
+    localStorage.setItem(LEARNED_PT_STORAGE_KEY, JSON.stringify(pairs));
+  } catch { /* quota: fica só na memória */ }
+}
+
+function cleanAliasTitle(title: string): string {
+  const clean = String(title || '').replace(/\s+/g, ' ').trim();
+  if (clean.length < 2 || clean.length > 110) return '';
+  if (/https?:\/\//i.test(clean) || /[@#]/.test(clean)) return '';
+  if (/\.(mp4|mkv|avi|mov|webm|m4v|mp3|pdf|zip)$/i.test(clean)) return '';
+  if (clean.split(/\s+/).length > 12) return '';
+  return clean;
+}
+
+export function registerPtTitleAlias(originalTitle: string, ptTitle: string): void {
+  const original = cleanAliasTitle(originalTitle);
+  const pt = cleanAliasTitle(ptTitle);
+  if (!original || !pt) return;
+  const originalKey = normalizeTitleKey(original);
+  const ptKey = normalizeTitleKey(pt);
+  if (!originalKey || !ptKey || originalKey === ptKey) return;
+  // Par invertido (original em português, "PT" em inglês) não entra.
+  if (looksPortuguese(original) && !looksPortuguese(pt)) return;
+  // Mapa oficial conhecido manda; aprendido não sobrescreve outro par.
+  if (OFFICIAL_PT[originalKey] && normalizeTitleKey(OFFICIAL_PT[originalKey]) !== ptKey) return;
+  if (PT_TO_EN.has(ptKey) && PT_TO_EN.get(ptKey) !== originalKey) return;
+  loadLearnedPtTitles();
+  const existingPt = learnedPtByOriginal.get(originalKey);
+  const existingOriginal = learnedOriginalByPt.get(ptKey);
+  if (existingPt && normalizeTitleKey(existingPt) !== ptKey) return;
+  if (existingOriginal && normalizeTitleKey(existingOriginal) !== originalKey) return;
+  if (existingPt && existingOriginal) return;
+  learnedPtByOriginal.set(originalKey, pt);
+  learnedOriginalByPt.set(ptKey, original);
+  while (learnedPtByOriginal.size > 2500) {
+    const oldest = learnedPtByOriginal.keys().next().value as string;
+    const oldestPt = learnedPtByOriginal.get(oldest);
+    learnedPtByOriginal.delete(oldest);
+    if (oldestPt) learnedOriginalByPt.delete(normalizeTitleKey(oldestPt));
+  }
+  saveLearnedPtTitles();
+}
+
 export function officialPtTitle(title: string): string {
   const clean = String(title || '').replace(/\s+/g, ' ').trim();
   if (!clean) return clean;
   const exact = OFFICIAL_PT[normalizeTitleKey(clean)];
   if (exact) return exact;
+  loadLearnedPtTitles();
+  const learned = learnedPtByOriginal.get(normalizeTitleKey(clean));
+  if (learned) return learned;
   // Já está em português oficial conhecido: mantém exatamente.
-  if (PT_TO_EN.has(normalizeTitleKey(clean))) return clean;
+  if (PT_TO_EN.has(normalizeTitleKey(clean)) || learnedOriginalByPt.has(normalizeTitleKey(clean))) return clean;
   for (const [pattern, replacement] of PREFIX_PT) {
     if (pattern.test(clean)) return clean.replace(pattern, replacement).replace(/\s+/g, ' ').trim();
   }
@@ -495,7 +575,9 @@ export function officialPtTitle(title: string): string {
 export function originalTitleForPt(title: string): string {
   const clean = String(title || '').replace(/\s+/g, ' ').trim();
   const key = PT_TO_EN.get(normalizeTitleKey(clean));
-  return key ? titleCaseFromKey(key) : '';
+  if (key) return titleCaseFromKey(key);
+  loadLearnedPtTitles();
+  return learnedOriginalByPt.get(normalizeTitleKey(clean)) || '';
 }
 
 export function titleAliases(title: string): string[] {
@@ -609,9 +691,10 @@ export function cleanPtOverview(overview: string, title = '', originalTitle = ''
 export function looksPortuguese(text: string): boolean {
   const clean = ` ${normalizeTitleKey(text)} `;
   if (/[ãõçáéíóúâêôà]/i.test(text)) return true;
-  const hits = [' de ', ' da ', ' do ', ' das ', ' dos ', ' em ', ' uma ', ' um ', ' para ', ' com ', ' que ', ' sua ', ' seu ', ' familia ', ' quando ', ' apos ']
+  // "Lucinda aos olhos do pai": aos + do já dizem português, sem acento.
+  const hits = [' de ', ' da ', ' do ', ' das ', ' dos ', ' ao ', ' aos ', ' em ', ' no ', ' na ', ' nos ', ' nas ', ' uma ', ' um ', ' para ', ' pelo ', ' pela ', ' pelos ', ' pelas ', ' com ', ' sem ', ' sobre ', ' entre ', ' que ', ' sua ', ' seu ', ' minha ', ' meu ', ' dele ', ' dela ', ' isso ', ' esse ', ' essa ', ' este ', ' esta ', ' foi ', ' era ', ' tambem ', ' ja ', ' nao ', ' muito ', ' onde ', ' familia ', ' quando ', ' apos ', ' ate ', ' mais ']
     .filter((word) => clean.includes(word)).length;
-  const english = [' the ', ' and ', ' with ', ' when ', ' after ', ' family ', ' young ', ' must ', ' their ', ' from ']
+  const english = [' the ', ' and ', ' with ', ' when ', ' after ', ' family ', ' young ', ' must ', ' their ', ' from ', ' in ', ' of ', ' to ', ' eyes ', ' father ', ' mother ', ' love ', ' life ', ' world ', ' night ', ' day ']
     .filter((word) => clean.includes(word)).length;
-  return hits >= 2 && hits >= english;
+  return hits >= 2 && hits > english;
 }

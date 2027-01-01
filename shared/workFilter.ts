@@ -236,6 +236,7 @@ export interface SourceWorkLike {
   seriesTitle?: string;
   folderName?: string;
   episodeNumber?: number;
+  seasonNumber?: number;
   mimeType?: string;
   streamUrl?: string;
   source?: string;
@@ -245,6 +246,7 @@ export interface SourceWorkLike {
   officialPageUrl?: string;
   youtubeVideoId?: string;
   youtubeUrl?: string;
+  channelId?: string;
   channelName?: string;
   telegramKind?: string;
   messageId?: number;
@@ -274,12 +276,21 @@ function streamTargetExt(streamUrl?: string): string {
  * com episódio) obrigatório. Nome editado pela pessoa sempre vale.
  */
 export const TELEGRAM_CHANNEL_MIN_DURATION_SEC = 600;
+export const PERSONAL_DRIVE_MIN_DURATION_SEC = 600;
 export function isTelegramChannelItem(item?: SourceWorkLike | null): boolean {
   return Boolean(item && (item.source === 'telegram'
     || (item.source === 'drive' && item.telegramKind && Number(item.messageId || 0) > 0)));
 }
+// Drive conectado da própria pessoa (OAuth): não é canal do Telegram,
+// não herda o liga/desliga de canais e só entra com 10 min ou mais
+// (duração desconhecida continua, como no resto do app).
+export function isPersonalDriveItem(item?: SourceWorkLike | null): boolean {
+  return Boolean(item && (item.channelId === 'google-drive-oauth'
+    || String(item.streamUrl || '').startsWith('/api/google-drive/')));
+}
 export function minSourceDurationSec(item?: SourceWorkLike | null): number {
-  return isTelegramChannelItem(item) ? TELEGRAM_CHANNEL_MIN_DURATION_SEC : 120;
+  return isTelegramChannelItem(item) || isPersonalDriveItem(item)
+    ? TELEGRAM_CHANNEL_MIN_DURATION_SEC : 120;
 }
 export function isKnownTooShortSource(item?: SourceWorkLike | null): boolean {
   const duration = Number(item?.duration || 0);
@@ -334,7 +345,7 @@ export function isRealSourceWork(item: SourceWorkLike): boolean {
   if (item.source === 'youtube' && !youtubeProof) return false;
   const playableProof = youtubeProof
     || (item.source !== 'youtube' && item.provenVideo === true && Boolean(stream))
-    || /^\/api\/(telegram|drive)\/(stream|transcode)\b/.test(stream)
+    || /^\/api\/(telegram|drive|google-drive)\/(stream|transcode)\b/.test(stream)
     || webInnerProof
     || (!stream.startsWith('/api/web-source/') && (VIDEO_EXT_RE.test(`.${ext}`)
       || mime.startsWith('video/')

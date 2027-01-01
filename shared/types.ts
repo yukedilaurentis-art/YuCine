@@ -44,6 +44,10 @@ export interface VideoSourceOption {
   telegramKind?: TelegramSourceKind;
   audioType?: AudioType;
   mimeType?: string;
+  // Posicao exata desta copia: fonte alternativa de outra temporada/
+  // episodio nunca toca no lugar do episodio escolhido.
+  seasonNumber?: number;
+  episodeNumber?: number;
   youtubeVideoId?: string;
   youtubeUrl?: string;
   // Fonte oficial gratuita (Dailymotion/PeerTube): reprodução só pelo
@@ -241,10 +245,16 @@ export interface WebSource {
 
 export interface UserPreferences {
   hiddenChannels: HiddenChannel[];
+  // Arquivos do Drive pessoal ocultados pela pessoa (aleatório/não
+  // filme): ids do Drive, na conta, sobrevivem a reinstalar.
+  hiddenDriveFiles?: string[];
   webSources: WebSource[];
   telegramSources: TelegramSourcePrefs;
   seriesOverrides: SeriesOverride[];
   theme: ThemeMode;
+  // Quando o tema foi escolhido (ms). Decide aparelho x conta sem o
+  // padrão de um aparelho novo apagar a escolha salva na conta.
+  themeUpdatedAt?: number;
   accentColor: AccentColor;
   autoNextEpisode: boolean;
   defaultSpeed: number;
@@ -265,7 +275,7 @@ export interface WatchProgress {
   completed: boolean;
   year: string;
   // Episódio: nome limpo da série + temporada/episódio para exibir
-  // "Luzia episódio 1" sem vazar o nome bruto da fonte.
+  // "Luzia T1 EP1" sem vazar o nome bruto da fonte.
   seriesTitle?: string;
   seasonNumber?: number;
   episodeNumber?: number;

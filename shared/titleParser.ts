@@ -12,6 +12,7 @@ export interface ParsedTitleResult {
   seasonNumber?: number;
   episodeNumber?: number;
   episodeTitle?: string;
+  seasonExplicit?: boolean;
 }
 
 export function detectAudioType(text: string): AudioType | undefined {
@@ -126,7 +127,7 @@ function cleanWorkTitleUncached(rawTitle: string): string {
   // Marcador de episódio/temporada nunca faz parte do nome exibido nem
   // da busca de capa: "Serie Boa S01E02" é só "Serie Boa".
   text = text
-    .replace(/\b[st]\d{1,3}\s*[ex]\s*\d{1,5}\b/gi, ' ')
+    .replace(/\b[st]\d{1,3}\s*(?:ep|e|x)\s*\d{1,5}(?:\s*(?:ep|e|x)\s*\d{1,5})?\b/gi, ' ')
     .replace(/\b\d{1,3}\s*x\s*\d{1,5}\b/gi, ' ')
     .replace(/\b(?:temporada|season|temp)\.?\s*:?\s*\d{1,3}\b/gi, ' ')
     .replace(/\b(?:epis[oó]dio|episode|cap[ií]tulo|ep|cap)\.?\s*[-:#]?\s*\d{1,5}\b/gi, ' ')
@@ -274,6 +275,14 @@ export function normalizeSeasonText(raw: string): string {
     new RegExp(`\\b(${ordinalWords})\\s+(season|temporada|episode|epis[oó]dio)\\b`, 'gi'),
     (_m, word: string, label: string) => `${label} ${wordNumber(word) || 1}`
   );
+  // "2 temporada 3 episodio" (sem ª/º): numero antes do rotulo manda.
+  // Sem isto, "temporada 3" era lido como temporada 3 (a errada). Mas
+  // numero que ja e de outro rotulo nao troca: em "Temporada 1 Episodio
+  // 1" o primeiro 1 e da temporada, em "Episodio 3 Temporada 2" o 3 e
+  // do episodio.
+  const labelBefore = String.raw`(?<!\b(?:temporada|season|series|temp|epis[oó]dio|episode|cap[ií]tulo|ep|cap)\.?\s*)`;
+  text = text.replace(new RegExp(`${labelBefore}\\b(\\d{1,3})\\s+(temporada|season)\\b`, 'gi'), 'temporada $1');
+  text = text.replace(new RegExp(`${labelBefore}\\b(\\d{1,5})\\s+(epis[oó]dio|episode|cap[ií]tulo)\\b`, 'gi'), 'episodio $1');
   text = text.replace(/\b(\d{1,3})\s*[ªº°a]\s+(temporada|season)\b/gi, 'temporada $1');
   text = text.replace(/\b(\d{1,5})\s*[º°o]\s+(epis[oó]dio|cap[ií]tulo)\b/gi, 'episodio $1');
   text = text.replace(
@@ -281,6 +290,8 @@ export function normalizeSeasonText(raw: string): string {
     (_m, word: string) => `temporada ${ORDINAL_WORDS[word.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')] || 1}`
   );
   text = text.replace(/\b(temporada|season)\s+(X{0,3}(?:IX|IV|V?I{1,3})|XL|L)\b/gi, (_m, label: string, roman: string) => `${label} ${romanToNumber(roman)}`);
+  // "Episodio III", "EP II", "Capitulo IV": romano depois do rotulo.
+  text = text.replace(/\b(epis[oó]dio|episode|ep|cap[ií]tulo|cap)\.?\s+(X{0,3}(?:IX|IV|V?I{1,3})|XL|L)\b/gi, (_m, label: string, roman: string) => `${label} ${romanToNumber(roman)}`);
   return text;
 }
 
@@ -305,12 +316,19 @@ function cleanSeriesNameUncached(rawName: string): CleanSeriesName {
     .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, ' ');
 
   let seasonNumber: number | undefined;
+  // Pasta/arquivo "Show S02E03" ou "Show T2 EP3": a temporada e a do
+  // marcador (S2/T2 = temporada 2) e o marcador inteiro sai do nome.
+  const markerMatch = text.match(/\b[st]\s*:?\s*0*(\d{1,3})\s*(?:ep|e|x)\s*:?\s*0*\d{1,5}(?:\s*(?:ep|e|x)\s*0*\d{1,5})?\b/i);
+  if (markerMatch) {
+    seasonNumber = Number.parseInt(markerMatch[1], 10);
+    text = text.replace(markerMatch[0], ' ');
+  }
   const seasonPatterns = [
     /\b(?:temporada|season|temp)\.?\s*:?\s*0*(\d{1,3})\b/i,
     /\b0*(\d{1,3})\s*[ªº°a]?\s*(?:temporada|season)\b/i,
     /(?:^|[\s[\]():|\-–—#])(?:s|t)\s*:?\s*0*(\d{1,3})(?=\s*(?:$|[\s[\]():|\-–—#]))/i,
   ];
-  for (const re of seasonPatterns) {
+  for (const re of seasonNumber === undefined ? seasonPatterns : []) {
     const m = text.match(re);
     if (m) {
       seasonNumber = Number.parseInt(m[1], 10);
@@ -334,6 +352,8 @@ function cleanSeriesNameUncached(rawName: string): CleanSeriesName {
       .replace(/\b(?:19|20)\d{2}\b/g, (m) => (m === year ? ' ' : m))
   );
 
+  // "Episodio 1 da Temporada 2": sem o "da" solto grudado no nome.
+  if (seasonNumber !== undefined) text = text.replace(/\s+(?:da|de|do)$/i, '');
   return { title: text.slice(0, 90).trim(), seasonNumber, year, audioType };
 }
 
@@ -355,11 +375,17 @@ function parseEpisodeMetadataUncached(rawText: string, explicitOnly = false): {
   seasonNumber?: number;
   episodeNumber?: number;
   episodeTitle?: string;
+  // Temporada veio escrita no nome (S2/T2/Temporada 2), nao e o padrao
+  // T1 de episodio solto ("EP3"): quem junta titulo+contexto/pasta usa
+  // isto para nao trocar a temporada certa pelo padrao.
+  seasonExplicit?: boolean;
 } {
   if (!rawText) return {};
   const source = normalizeSeasonText(rawText)
     .replace(/\.(mp4|mkv|avi|mov|webm|m4v|srt|ass)$/i, ' ')
-    .replace(/_/g, ' ')
+    // Nome de arquivo do Drive/Telegram vem pontuado: "Show.S02E03.1080p"
+    // e "Show_S02_E03" sao S02E03 do mesmo jeito que com espacos.
+    .replace(/[._]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 
@@ -377,7 +403,7 @@ function parseEpisodeMetadataUncached(rawText: string, explicitOnly = false): {
   }
 
   // Temporada 13 Episodio 1, T13 EP01, Season 2 Episode 3
-  if (!episodeNumber) {
+  if (episodeNumber === undefined) {
     const longMatch = source.match(
       /\b(?:temporada|season|series|temp|[st])\.?\s*:?\s*0*(\d{1,3})\b[\s._\-–—:|,[\](){}]*(?:episode|ep(?:is[oó]dio)?|cap(?:[ií]tulo)?|e)\.?\s*[-:#]?\s*0*(\d{1,5})\b/i
     );
@@ -389,7 +415,7 @@ function parseEpisodeMetadataUncached(rawText: string, explicitOnly = false): {
   }
 
   // Episodio 1 da Temporada 13 / EP01 T13 (ordem invertida na legenda)
-  if (!episodeNumber) {
+  if (episodeNumber === undefined) {
     const reverseMatch = source.match(
       /\b(?:episode|ep(?:is[oó]dio)?|cap(?:[ií]tulo)?|e)\.?\s*[-:#]?\s*0*(\d{1,5})\b[\s._\-–—:|,[\](){}]*(?:da\s+|de\s+|of\s+)?(?:temporada|season|series|temp|[st])\.?\s*:?\s*0*(\d{1,3})\b/i
     );
@@ -401,7 +427,7 @@ function parseEpisodeMetadataUncached(rawText: string, explicitOnly = false): {
   }
 
   // 13a temporada, episodio 1
-  if (!episodeNumber) {
+  if (episodeNumber === undefined) {
     const ordinalMatch = source.match(
       /\b0*(\d{1,3})\s*[ªº°a]?\s*(?:temporada|season)\b[\s._\-–—:|,[\](){}]*(?:episode|ep(?:is[oó]dio)?|cap(?:[ií]tulo)?|e)\.?\s*[-:#]?\s*0*(\d{1,5})\b/i
     );
@@ -412,34 +438,38 @@ function parseEpisodeMetadataUncached(rawText: string, explicitOnly = false): {
     }
   }
 
-  // S01 - 02 / Season 1 - 02 (temporada com episodio solto depois).
-  // No modo explícito (arquivo individual) número solto não vira episódio:
-  // "Filme - 2" é continuação, "Nome (2024)" é ano.
-  if (!episodeNumber && !explicitOnly) {
+  // S01 - 02 / Season 1 - 02 / Temporada 2 - 03: temporada escrita com
+  // episodio solto depois ja e marcador explicito de serie, inclusive em
+  // arquivo individual. Numero solto SEM temporada ("Filme - 2") continua
+  // continuacao, e ano depois da temporada ("Temporada 2 2024") nao e EP.
+  if (episodeNumber === undefined) {
     const bareMatch = source.match(
       /\b(?:temporada|season|series|temp|[st])\.?\s*:?\s*0*(\d{1,3})\b[\s._\-–—:|,\[\](){}]+0*(\d{1,5})\b/i
     );
-    if (bareMatch) {
+    const bareEpisode = bareMatch ? Number.parseInt(bareMatch[2], 10) : NaN;
+    if (bareMatch && !(bareEpisode >= 1900 && bareEpisode <= 2099)) {
       seasonNumber = Number.parseInt(bareMatch[1], 10);
-      episodeNumber = Number.parseInt(bareMatch[2], 10);
+      episodeNumber = bareEpisode;
       matchedToken = bareMatch[0];
     }
   }
 
-  // Ep 01, EP.02, Episódio 03, Capítulo 04, Cap 5. "Parte 2" nunca é
-  // episódio: é continuação de filme ("Filme Parte 2" é outra obra).
-  if (!episodeNumber) {
+  // Ep 01, EP.02, Episódio 03, Capítulo 04, Cap 5, E01 solto. "Parte 2"
+  // nunca é episódio: é continuação de filme ("Filme Parte 2" é outra
+  // obra). "E 2024" e ano, nao episodio.
+  if (episodeNumber === undefined) {
     const epMatch = source.match(
-      /(?:^|[\s[\]():|\-–—#])(?:ep(?:is[oó]dio)?|cap(?:[ií]tulo)?)\.?\s*[-:#]?\s*0*(\d{1,5})\b/i);
-    if (epMatch) {
-      episodeNumber = Number.parseInt(epMatch[1], 10);
+      /(?:^|[\s[\]():|\-–—#])(ep(?:is[oó]dio)?|cap(?:[ií]tulo)?|e)\.?\s*[-:#]?\s*0*(\d{1,5})\b/i);
+    const epCandidate = epMatch ? Number.parseInt(epMatch[2], 10) : NaN;
+    if (epMatch && !(epMatch[1].toLowerCase() === 'e' && epCandidate >= 1900 && epCandidate <= 2099)) {
+      episodeNumber = epCandidate;
       matchedToken = epMatch[0];
     }
   }
 
   // Trailing " - 01" or "(1/20)" or "#01" (só legenda/canal; arquivo
   // individual com número no fim continua filme).
-  if (!episodeNumber && !explicitOnly) {
+  if (episodeNumber === undefined && !explicitOnly) {
     const slashMatch = source.match(/\(\s*0*(\d{1,3})\s*\/\s*\d{1,3}\s*\)/);
     if (slashMatch) {
       episodeNumber = Number.parseInt(slashMatch[1], 10);
@@ -447,7 +477,7 @@ function parseEpisodeMetadataUncached(rawText: string, explicitOnly = false): {
     }
   }
 
-  if (!episodeNumber && !explicitOnly) {
+  if (episodeNumber === undefined && !explicitOnly) {
     const trailMatch = source.match(/(?:[-–—|:]\s*|#)0*(\d{1,3})(?:\s*fim|\s*final)?$/i);
     if (trailMatch) {
       const candidate = Number.parseInt(trailMatch[1], 10);
@@ -459,9 +489,12 @@ function parseEpisodeMetadataUncached(rawText: string, explicitOnly = false): {
     }
   }
 
-  if (!episodeNumber || !Number.isFinite(episodeNumber) || episodeNumber <= 0) {
+  // S00 (especiais) e EP0 (piloto) sao posicoes proprias: nao viram
+  // T1 EP1 nem somem, senao tocam a temporada/episodio de outro.
+  if (episodeNumber === undefined || !Number.isFinite(episodeNumber) || episodeNumber < 0) {
     return {};
   }
+  const seasonExplicit = seasonNumber !== undefined;
 
   // Nome do episodio depois do marcador: "Serie S01E02 - O comeco dublado"
   let episodeTitle: string | undefined;
@@ -484,17 +517,18 @@ function parseEpisodeMetadataUncached(rawText: string, explicitOnly = false): {
   // episodio valem mesmo sem nome da serie na legenda. Quem chama vincula
   // ao canal (e a pessoa pode renomear a serie depois).
   if (seriesPart.length < 2) {
-    return { seasonNumber: seasonNumber || 1, episodeNumber, episodeTitle };
+    return { seasonNumber: seasonNumber ?? 1, episodeNumber, episodeTitle, seasonExplicit };
   }
   const seriesKey = normalizeSeriesKey(seriesPart);
-  if (!seriesKey) return { seasonNumber: seasonNumber || 1, episodeNumber, episodeTitle };
+  if (!seriesKey) return { seasonNumber: seasonNumber ?? 1, episodeNumber, episodeTitle, seasonExplicit };
 
   return {
     seriesTitle: seriesPart.slice(0, 90),
     seriesKey,
-    seasonNumber: seasonNumber || 1,
+    seasonNumber: seasonNumber ?? 1,
     episodeNumber,
     episodeTitle,
+    seasonExplicit,
   };
 }
 
@@ -517,13 +551,34 @@ function parseCleanMediaTitleUncached(
   const audioType = detectAudioType(combined);
   const fromTitle = parseEpisodeMetadata(rawTitle, options.explicitEpisodeOnly);
   const fromContext = parseEpisodeMetadata(context, options.explicitEpisodeOnly);
-  // Legenda "13x1" + nome do arquivo com a serie: junta os dois. Sem nome
-  // em lugar nenhum, temporada/episodio continuam valendo (vinculo ao canal).
-  const episodeInfo = fromTitle.seriesKey
+  // Junta titulo + contexto sem perder a temporada escrita num dos dois:
+  // "Show EP3" + contexto "Temporada 2" e T2 EP3 (nao T1 EP3), e
+  // "Show Temporada 2" + contexto "EP3" tambem. Temporada escrita no
+  // titulo manda sobre a do contexto; o T1 padrao de episodio solto
+  // nunca apaga temporada escrita. Sem nome em lugar nenhum,
+  // temporada/episodio continuam valendo (vinculo ao canal).
+  const titleSeasonOnly = cleanSeriesName(rawTitle || '');
+  const contextSeasonOnly = context ? cleanSeriesName(context) : undefined;
+  const explicitSeason = (fromTitle.seasonExplicit ? fromTitle.seasonNumber : undefined)
+    ?? titleSeasonOnly.seasonNumber
+    ?? (fromContext.seasonExplicit ? fromContext.seasonNumber : undefined)
+    ?? contextSeasonOnly?.seasonNumber;
+  const baseEpisode = fromTitle.episodeNumber !== undefined
     ? fromTitle
-    : fromContext.seriesKey
-      ? { ...fromContext, seasonNumber: fromTitle.seasonNumber || fromContext.seasonNumber, episodeNumber: fromTitle.episodeNumber || fromContext.episodeNumber }
-      : (fromTitle.episodeNumber ? fromTitle : fromContext);
+    : fromContext;
+  const namedBase = baseEpisode.seriesKey
+    ? baseEpisode
+    : fromTitle.seriesKey ? fromTitle
+      : fromContext.seriesKey ? fromContext : baseEpisode;
+  const episodeInfo = baseEpisode.episodeNumber !== undefined
+    ? {
+        ...namedBase,
+        episodeNumber: baseEpisode.episodeNumber,
+        episodeTitle: baseEpisode.episodeTitle || namedBase.episodeTitle,
+        seasonNumber: explicitSeason ?? baseEpisode.seasonNumber ?? 1,
+        seasonExplicit: explicitSeason !== undefined,
+      }
+    : namedBase;
 
   const rawText = normalizeSeasonText(rawTitle || '');
   let year = '';
@@ -539,10 +594,10 @@ function parseCleanMediaTitleUncached(
   // Episódio: nome da obra é o da série limpo, nunca o marcador nem a
   // cauda do arquivo. Filme: nome limpo sem ano/ruído (ano fica à parte
   // para vincular, não aparece grudado no card).
-  const seasonOnly = cleanSeriesName(rawText);
+  const seasonOnly = titleSeasonOnly;
   let text = episodeInfo.seriesTitle
     ? cleanWorkTitle(episodeInfo.seriesTitle)
-    : seasonOnly.seasonNumber && seasonOnly.title
+    : seasonOnly.seasonNumber !== undefined && seasonOnly.title
       ? seasonOnly.title
       : cleanWorkTitle(rawText.replace(/\b(?:canal|sinopse)\b/gi, ' '));
   if (text.length < 2) {
@@ -555,7 +610,7 @@ function parseCleanMediaTitleUncached(
   // descricao (ou o contrario ja veio com nome): vincula pelo nome, para
   // nao separar da temporada em que o nome vem na mesma linha do ep.
   let namedEpisode = episodeInfo;
-  if (episodeInfo.episodeNumber && !episodeInfo.seriesKey && !fromTitle.episodeNumber) {
+  if (episodeInfo.episodeNumber !== undefined && !episodeInfo.seriesKey && fromTitle.episodeNumber === undefined) {
     const candidate = cleanSeriesName(cleanTitle).title;
     if (
       candidate.length >= 2 &&
@@ -575,13 +630,14 @@ function parseCleanMediaTitleUncached(
 
   // "Sereia Temporada 2" sem episódio é série na temporada 2, não filme:
   // temporada explícita no nome identifica a série mesmo sem episódio.
-  const seasonOnlySeries = !namedEpisode.episodeNumber
-    && seasonOnly.seasonNumber && seasonOnly.title
+  const seasonOnlySeries = namedEpisode.episodeNumber === undefined
+    && seasonOnly.seasonNumber !== undefined && seasonOnly.title
     && isWorkTitleSafe(seasonOnly.title)
     ? {
         seriesTitle: seasonOnly.title,
         seriesKey: normalizeSeriesKey(seasonOnly.title),
         seasonNumber: seasonOnly.seasonNumber,
+        seasonExplicit: true,
       }
     : {};
   return {
@@ -590,7 +646,7 @@ function parseCleanMediaTitleUncached(
     displayTitle,
     audioType,
     canonicalKey,
-    ...(namedEpisode.episodeNumber ? namedEpisode : seasonOnlySeries),
+    ...(namedEpisode.episodeNumber !== undefined ? namedEpisode : seasonOnlySeries),
   };
 }
 
