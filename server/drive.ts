@@ -813,7 +813,7 @@ export async function streamDriveVideo(req: Request, res: Response, fileId: stri
       return;
     }
     const type = upstream.headers.get('content-type') || '';
-    if (!type.startsWith('video/') && !type.includes('octet-stream')) {
+    if (type.includes('text/html') || type.includes('application/json')) {
       await upstream.body?.cancel().catch(() => undefined);
       res.status(502).json({ error: 'Vídeo do Drive indisponível.' });
       return;
@@ -846,6 +846,37 @@ export async function streamDriveVideo(req: Request, res: Response, fileId: stri
             body.pause();
             res.once('drain', () => body.resume());
           }
+        });
+        body.on('end', () => { if (!res.writableEnded) res.end(); });
+        return;
+      }
+    }
+    if (parsedRange && !parsedRange.suffix && upstream.status === 200 && upstream.body && req.method !== 'HEAD') {
+      const total = Number(upstream.headers.get('content-length')) || 0;
+      if (total > rangeStart) {
+        const end = Math.min(rangeEnd, total - 1);
+        res.status(206);
+        res.setHeader('Content-Type', contentType);
+        res.setHeader('Accept-Ranges', 'bytes');
+        res.setHeader('Content-Range', `bytes ${rangeStart}-${end}/${total}`);
+        res.setHeader('Content-Length', String(end - rangeStart + 1));
+        res.setHeader('Cache-Control', 'private, max-age=1800');
+        res.setHeader('X-Accel-Buffering', 'no');
+        let skipped = 0; let sent = 0;
+        const body = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);
+        res.on('close', () => { if (!res.writableFinished) body.destroy(); });
+        body.on('error', () => { if (!res.writableEnded) res.end(); });
+        body.on('data', (chunk: Buffer) => {
+          let piece = chunk;
+          if (skipped + piece.length <= rangeStart) { skipped += piece.length; return; }
+          if (skipped < rangeStart) piece = piece.subarray(rangeStart - skipped);
+          skipped += chunk.length;
+          const room = end - rangeStart + 1 - sent;
+          if (room <= 0) { body.destroy(); if (!res.writableEnded) res.end(); return; }
+          if (piece.length > room) piece = piece.subarray(0, room);
+          sent += piece.length;
+          if (!res.write(piece)) { body.pause(); res.once('drain', () => body.resume()); }
+          if (sent >= end - rangeStart + 1) { body.destroy(); if (!res.writableEnded) res.end(); }
         });
         body.on('end', () => { if (!res.writableEnded) res.end(); });
         return;
@@ -905,7 +936,8 @@ export async function streamDriveVideo(req: Request, res: Response, fileId: stri
 async function resolveDriveDownloadUrl(fileId: string): Promise<string> {
   const upstream = await fetchDriveDownload(fileId, { Range: 'bytes=0-0' }, 20000);
   if (!upstream) return '';
-  const url = upstream.url || '';
+  let url = upstream.url || '';
+  if (url.includes('drive.google.com/uc') && !url.includes('confirm=')) url += `${url.includes('?')?'&':'?'}confirm=t`;
   await upstream.body?.cancel().catch(() => undefined);
   return url;
 }

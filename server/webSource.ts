@@ -1277,6 +1277,43 @@ export function extractInternalLinks(html: string, pageUrl: string, rootUrl: str
     .map(([url]) => url);
 }
 
+
+/** Qualquer link de página/post/comentário: externo também é seguido
+ * (encurtador, outro site, documento), menos login/social/arquivo morto.
+ * Drive/vídeo direto já viram item; aqui é a página que guarda o link. */
+export function extractAnyPageLinks(html: string, pageUrl: string): string[] {
+  const text = decodeHtmlEntities(String(html || '')).replace(/\\\//g, '/').replace(/\\u0026/gi, '&');
+  const base = baseHref(text, pageUrl);
+  const scored = new Map<string, number>();
+  const consider = (raw: string, label = '') => {
+    const url = resolveUrl(String(raw || '').replace(/[),.;]+$/, ''), base);
+    if (!url) return;
+    try { parsePublicUrl(url.toString()); } catch { return; }
+    if (isGoogleDriveHost(url.hostname) || isVideoUrl(url)) return;
+    if (SKIP_EXT_RE.test(url.pathname) && !/\.pdf$/i.test(url.pathname)) return;
+    if (SKIP_PATH_RE.test(url.pathname) || AUTH_PATH_RE.test(url.pathname)) return;
+    if (/(^|\.)(facebook|instagram|twitter|x|tiktok|whatsapp|telegram|t\.me|youtube|youtu\.be|google|gstatic|googleapis|doubleclick|googlesyndication)\./i.test(url.hostname)) return;
+    let score = 0;
+    if (/\.pdf$/i.test(url.pathname)) score += 30;
+    if (LINK_HINT_RE.test(`${url.hostname}${url.pathname} ${label}`)) score += 18;
+    if (PLAYER_HINT_RE.test(`${url.hostname}${url.pathname}`)) score += 16;
+    if (/download|baixar|drive|link|assistir|filme|serie|episodio/i.test(label)) score += 14;
+    const key = canonicalUrlKey(url);
+    if (!scored.has(key) || scored.get(key)! < score) scored.set(key, score);
+  };
+  for (const m of text.matchAll(/<a\b[^>]*>([\s\S]*?)<\/a>/gi)) {
+    const href = attr(m[0], 'href');
+    if (href) consider(href, `${attr(m[0], 'title')} ${cleanText(m[1] || '', 100)}`);
+  }
+  for (const m of text.matchAll(/https?:\/\/[^\s"'<>\\]+/gi)) consider(m[0]);
+  for (const m of text.matchAll(/\b(?:href|src|data-url|data-link|data-href)\s*=\s*["']([^"']+)["']/gi)) consider(m[1]);
+  for (const m of text.matchAll(/"(?:url|link|href|permalink|content|rendered)"\s*:\s*"([^"]{2,8192})"/gi)) {
+    for (const u of m[1].matchAll(/https?:\/\/[^\s"'<>\\]+/gi)) consider(u[0]);
+    consider(m[1]);
+  }
+  return [...scored.entries()].sort((a,b)=>b[1]-a[1]).slice(0, 160).map(([url])=>url);
+}
+
 const PLAYER_HINT_RE = /(player|embed|stream|watch|video|assistir|dood|streamtape|filemoon|vidhide|voe|mixdrop|upstream|fembed|uqload|supervideo|vudeo|playtube|dailymotion|vimeo|youtube)/i;
 const PLAYER_SKIP_RE = /(recaptcha|hcaptcha|turnstile)/i;
 
@@ -1624,6 +1661,7 @@ interface PageResult {
   meta: PageMeta;
   candidates: VideoCandidate[];
   links: string[];
+  externalLinks?: string[];
   playerLinks: PlayerContext[];
   scripts: string[];
   feeds: string[];
@@ -2025,6 +2063,7 @@ function mergePageResults(base: PageResult, extra: PageResult): PageResult {
     },
     candidates: unique([...base.candidates, ...extra.candidates], (c) => c.url),
     links: [...new Set([...base.links, ...extra.links])],
+    externalLinks: [...new Set([...(base.externalLinks || []), ...(extra.externalLinks || [])])],
     playerLinks: unique([...base.playerLinks, ...extra.playerLinks], (entry) => `${entry.url}|${entry.title}`),
     scripts: [...new Set([...base.scripts, ...extra.scripts])],
     feeds: [...new Set([...base.feeds, ...extra.feeds])],
@@ -2321,6 +2360,7 @@ async function fetchPage(
       serverIndex: inherited?.serverIndex,
     }),
     links: extractInternalLinks(html, finalUrl, rootUrl),
+    externalLinks: extractAnyPageLinks(html, finalUrl),
     playerLinks: extractPlayerContexts(html, finalUrl).map((entry) => ({
       ...entry,
       title: entry.title || inheritedTitle,
@@ -2436,6 +2476,7 @@ function deepSeedUrls(rootUrl: string): string[] {
     '/animes', '/anime', '/novelas', '/episodios', '/player', '/embed', '/stream',
     '/feed', '/feed/', '/rss', '/rss.xml', '/atom.xml', '/wp-json/wp/v2/media?media_type=video&per_page=100',
     '/wp-json/wp/v2/posts?per_page=100&_fields=link,title,content',
+    '/wp-json/wp/v2/comments?per_page=100&_fields=link,content,post',
     '/wp-json/wp/v2/pages?per_page=100&_fields=link,title,content',
     '/wp-json/wp/v2/search?search=video&per_page=100',
     '/api/videos', '/api/filmes', '/api/series', '/api/catalogo', '/api/home',
@@ -3101,6 +3142,7 @@ export function startDriveIndex(rawUrl: string, seedPage?: PageResult | null, fo
     enqueue(seedPage.feeds, 40);
     enqueue(seedPage.scripts, 28);
     enqueue(seedPage.links, 24);
+    enqueue(seedPage.externalLinks || [], 38);
   } else {
     enqueue([rootUrl], 100, 0);
   }
@@ -3142,6 +3184,7 @@ export function startDriveIndex(rawUrl: string, seedPage?: PageResult | null, fo
         enqueue(result.feeds, 40, job.depth + 1);
         enqueue(result.scripts, 28, job.depth + 1);
         enqueue(result.links, 24, job.depth + 1);
+        enqueue(result.externalLinks || [], 38, job.depth + 1);
       }
       await new Promise((r) => setTimeout(r, 120));
     }
@@ -3633,6 +3676,7 @@ export async function scanWebSource(rawUrl: string, quick = false, mediaToken = 
       enqueueDeep(page.feeds, 1, 35);
       enqueueDeep(page.scripts, 1, 25);
       enqueueDeep(page.links, 1, 20);
+      enqueueDeep(page.externalLinks || [], 1, 34);
     }
     enqueueDeep(deepSeedUrls(finalRootUrl), 1, 30);
     enqueueDeep(await sitemapLinks(finalRootUrl, deepDeadline, true), 1, 28);
@@ -3656,6 +3700,7 @@ export async function scanWebSource(rawUrl: string, quick = false, mediaToken = 
         enqueueDeep(result.feeds, job.depth + 1, 35);
         enqueueDeep(result.scripts, job.depth + 1, 25);
         enqueueDeep(result.links, job.depth + 1, 20);
+        enqueueDeep(result.externalLinks || [], job.depth + 1, 34);
         // Player externo pode apontar para outro player: segue tambem.
         const pageUrl = new URL(result.finalUrl);
         if (!sameRegistrableSite(pageUrl, new URL(finalRootUrl))) {
