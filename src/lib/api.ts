@@ -72,7 +72,7 @@ export function getCachedMediaToken(): string | null {
 }
 
 function captureTokenFromUrl(url?: string) {
-  if (!url || !(url.startsWith('/api/telegram/') || url.startsWith('/api/drive/') || url.startsWith('/api/web-source/'))) return;
+  if (!url || !(url.startsWith('/api/telegram/') || url.startsWith('/api/drive/') || url.startsWith('/api/google-drive/') || url.startsWith('/api/web-source/'))) return;
   const idx = url.indexOf('mt=');
   if (idx === -1) return;
   const raw = url.slice(idx + 3).split('&')[0];
@@ -125,7 +125,7 @@ export async function refreshMediaToken(force = false, bypassThrottle = false): 
 }
 
 export function withFreshMediaToken(url: string, token: string | null): string {
-  if (!url || !token || !(url.startsWith('/api/telegram/') || url.startsWith('/api/drive/') || url.startsWith('/api/web-source/'))) return url;
+  if (!url || !token || !(url.startsWith('/api/telegram/') || url.startsWith('/api/drive/') || url.startsWith('/api/google-drive/') || url.startsWith('/api/web-source/'))) return url;
   const [base, query = ''] = url.split('?', 2);
   const params = new URLSearchParams(query);
   params.set('mt', token);
@@ -328,6 +328,7 @@ export function cancelPrefetchVideoStart(streamUrl?: string) {
   const directUrl = streamUrl
     .replace('/api/telegram/transcode/', '/api/telegram/stream/')
     .replace('/api/drive/transcode/', '/api/drive/stream/')
+    .replace('/api/google-drive/transcode/', '/api/google-drive/stream/')
     .replace('/api/web-source/transcode', '/api/web-source/stream');
   let wanted = directUrl.split('?')[0];
   try {
@@ -348,8 +349,9 @@ export function prefetchVideoStart(streamUrl?: string) {
   const directUrl = streamUrl
     .replace('/api/telegram/transcode/', '/api/telegram/stream/')
     .replace('/api/drive/transcode/', '/api/drive/stream/')
+    .replace('/api/google-drive/transcode/', '/api/google-drive/stream/')
     .replace('/api/web-source/transcode', '/api/web-source/stream');
-  if (!(directUrl.includes('/api/telegram/stream/') || directUrl.includes('/api/drive/stream/') || directUrl.includes('/api/web-source/stream'))) return;
+  if (!(directUrl.includes('/api/telegram/stream/') || directUrl.includes('/api/drive/stream/') || directUrl.includes('/api/google-drive/stream/') || directUrl.includes('/api/web-source/stream'))) return;
   streamUrl = directUrl;
   const token = getCachedMediaToken();
   const url = withFreshMediaToken(streamUrl, token);
@@ -447,6 +449,136 @@ export async function scanWebSource(
     };
   } catch {
     return { ok: false, error: 'procurando' };
+  }
+}
+
+// Rotas dedicadas da Fonte Interna: salva imediatamente antes da varredura,
+// varre em segundo plano por partes, busca por título, lista paginada e resolve.
+export async function addInternalSourceApi(
+  url: string,
+  title?: string,
+): Promise<{ ok: true; source: WebSource; scanning: boolean } | { ok: false }> {
+  try {
+    const res = await fetch('/api/internal-source/add', {
+      method: 'POST',
+      headers: await authHeaders(),
+      body: JSON.stringify({ url, title }),
+    });
+    const data = await res.json().catch(() => null) as {
+      ok?: boolean;
+      source?: WebSource;
+      scanning?: boolean;
+    } | null;
+    if (res.ok && data?.ok && data.source) {
+      const normalized = normalizeWebSources([data.source])[0] || { ...data.source, items: [] };
+      return { ok: true, source: { ...normalized, openMode: 'internal' }, scanning: Boolean(data.scanning) };
+    }
+    return { ok: false };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export async function scanInternalSourceApi(
+  input: { sourceId?: string; url?: string; force?: boolean; waitMs?: number },
+): Promise<{ ok: boolean; scanning: boolean; source?: WebSource }> {
+  try {
+    const res = await fetch('/api/internal-source/scan', {
+      method: 'POST',
+      headers: await authHeaders(),
+      body: JSON.stringify(input),
+    });
+    const data = await res.json().catch(() => null) as {
+      ok?: boolean;
+      scanning?: boolean;
+      source?: WebSource;
+    } | null;
+    if (res.ok && data?.ok) {
+      const source = data.source
+        ? { ...(normalizeWebSources([data.source])[0] || { ...data.source, items: [] }), openMode: 'internal' as const }
+        : undefined;
+      return { ok: true, scanning: Boolean(data.scanning), source };
+    }
+    return { ok: false, scanning: true };
+  } catch {
+    return { ok: false, scanning: true };
+  }
+}
+
+export async function searchInternalSourceTitleApi(
+  terms: string[],
+  sources: Array<{ url: string; openMode?: SourceOpenMode }> = [],
+  signal?: AbortSignal,
+): Promise<VideoItem[]> {
+  try {
+    const res = await fetch('/api/internal-source/search-title', {
+      method: 'POST',
+      headers: await authHeaders(),
+      body: JSON.stringify({ terms, sources }),
+      signal,
+    });
+    const data = await res.json().catch(() => null) as { ok?: boolean; items?: VideoItem[] } | null;
+    return res.ok && data?.ok && Array.isArray(data.items) ? data.items.filter(isRealSourceWork) : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchInternalSourceItemsApi(
+  params: { sourceId?: string; q?: string; page?: number; pageSize?: number },
+): Promise<{ videoItems: VideoItem[]; total: number; hasMore: boolean }> {
+  try {
+    const qs = new URLSearchParams();
+    if (params.sourceId) qs.set('sourceId', params.sourceId);
+    if (params.q) qs.set('q', params.q);
+    if (params.page) qs.set('page', String(params.page));
+    if (params.pageSize) qs.set('pageSize', String(params.pageSize));
+    const res = await fetch(`/api/internal-source/items?${qs.toString()}`, {
+      headers: await authHeaders(),
+    });
+    const data = await res.json().catch(() => null) as {
+      ok?: boolean;
+      videoItems?: VideoItem[];
+      total?: number;
+      hasMore?: boolean;
+    } | null;
+    return {
+      videoItems: res.ok && data?.ok && Array.isArray(data.videoItems) ? data.videoItems.filter(isRealSourceWork) : [],
+      total: Number(data?.total || 0),
+      hasMore: Boolean(data?.hasMore),
+    };
+  } catch {
+    return { videoItems: [], total: 0, hasMore: false };
+  }
+}
+
+export async function resolveInternalSourceApi(
+  input: { itemId?: string; url?: string; referer?: string; origin?: string },
+): Promise<{ resolved: boolean; streamUrl: string; proven: boolean; alternatives: Array<{ streamUrl: string; proven: boolean }> }> {
+  try {
+    const res = await fetch('/api/internal-source/resolve', {
+      method: 'POST',
+      headers: await authHeaders(),
+      body: JSON.stringify(input),
+    });
+    const data = await res.json().catch(() => null) as {
+      ok?: boolean;
+      resolved?: boolean;
+      streamUrl?: string;
+      proven?: boolean;
+      alternatives?: Array<{ streamUrl: string; proven: boolean }>;
+    } | null;
+    if (res.ok && data?.ok) {
+      return {
+        resolved: Boolean(data.resolved),
+        streamUrl: String(data.streamUrl || ''),
+        proven: Boolean(data.proven),
+        alternatives: Array.isArray(data.alternatives) ? data.alternatives : [],
+      };
+    }
+    return { resolved: false, streamUrl: '', proven: false, alternatives: [] };
+  } catch {
+    return { resolved: false, streamUrl: '', proven: false, alternatives: [] };
   }
 }
 

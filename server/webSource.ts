@@ -2524,7 +2524,7 @@ function scheduleSourceRetry(rawUrl: string, mediaToken = '', delayMs = 30_000):
   sourceRetryTimers.set(key, timer);
 }
 
-function sourceIdentity(rawUrl: string): { host: string; sourceId: string } {
+export function sourceIdentity(rawUrl: string): { host: string; sourceId: string } {
   const url = parsePublicUrl(rawUrl);
   const host = url.hostname.toLowerCase().replace(/^www\./, '');
   return { host, sourceId: `web_${hash16(`${host}\n${canonicalUrlKey(url)}`)}` };
@@ -4746,7 +4746,7 @@ export async function streamTrailerSegment(req: Request, res: Response, rawUrl: 
 
 
 
-function placeholderWebSource(
+export function placeholderWebSource(
   raw: string,
   title = '',
   kind: WebSource['sourceKind'] = 'website',

@@ -9,6 +9,7 @@ import {
   issueMediaToken,
   requireFirebaseAuth,
   requireNonAnonymous,
+  verifyInternalDriveToken,
   verifyInternalStreamToken,
   verifyMediaToken,
   type AuthedRequest,
@@ -34,8 +35,23 @@ import {
   transcodeTelegramVideo,
 } from './server/telegram.js';
 import { isDriveId, proxyDrivePoster, streamDriveVideo, transcodeDriveVideo } from './server/drive.js';
+import {
+  clearUserGoogleToken,
+  getUserGoogleToken,
+  proxyOAuthDrivePoster,
+  setUserGoogleToken,
+  streamOAuthDriveVideo,
+  transcodeOAuthDriveVideo,
+} from './server/googleDriveOAuth.js';
 import { markPlaybackActive } from './server/playbackPriority.js';
 import { handlePdfImport, handleWebSourceFind, handleWebSourceIndex, handleWebSourceScan, probePublicSiteFrame, streamDailymotionTrailer, streamTrailerSegment, streamWebSource, transcodeWebSource } from './server/webSource.js';
+import {
+  handleInternalSourceAdd,
+  handleInternalSourceItems,
+  handleInternalSourceResolve,
+  handleInternalSourceScan,
+  handleInternalSourceSearchTitle,
+} from './server/internalSource.js';
 import { browseYouTubeWorks } from './server/youtubeSource.js';
 import { OFFICIAL_FREE_SITE_SOURCES, browseOfficialSource, type OfficialSourceId } from './server/officialSources.js';
 import {
@@ -297,6 +313,59 @@ async function bootstrap() {
     await transcodeDriveVideo(req, res, fileId);
   });
 
+  // Google Drive (OAuth do usuário): token curto fica só em memória no
+  // servidor, nunca em URL de vídeo, disco ou log.
+  app.post('/api/google-drive/token', requireFirebaseAuth, (req: AuthedRequest, res) => {
+    const token = typeof req.body?.accessToken === 'string' ? req.body.accessToken : '';
+    if (!setUserGoogleToken(req.user!.uid, token)) {
+      res.status(400).json({ ok: false, error: 'Token inválido.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/google-drive/token', requireFirebaseAuth, (req: AuthedRequest, res) => {
+    clearUserGoogleToken(req.user!.uid);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/google-drive/status', requireFirebaseAuth, (req: AuthedRequest, res) => {
+    res.json({ connected: Boolean(getUserGoogleToken(req.user!.uid)) });
+  });
+
+  app.get('/internal/gdrive-raw/:fileId', async (req, res) => {
+    const remote = req.socket.remoteAddress || '';
+    const isLoopback = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
+    const verified = verifyInternalDriveToken(String(req.query.it || ''));
+    const fileId = String(req.params.fileId || '');
+    if (!isLoopback || !verified || verified.fileId !== fileId) {
+      res.status(403).end();
+      return;
+    }
+    await streamOAuthDriveVideo(req, res, verified.uid, fileId);
+  });
+
+  app.get('/api/google-drive/poster/:fileId', async (req, res) => {
+    const uid = verifyMediaToken(String(req.query.mt || ''));
+    const fileId = String(req.params.fileId || '');
+    if (!uid || !isDriveId(fileId)) { res.status(401).end(); return; }
+    await proxyOAuthDrivePoster(req, res, uid, fileId);
+  });
+
+  app.get('/api/google-drive/stream/:fileId', async (req, res) => {
+    const uid = verifyMediaToken(String(req.query.mt || ''));
+    const fileId = String(req.params.fileId || '');
+    if (!uid || !isDriveId(fileId)) { res.status(401).json({ error: 'Sessão necessária.' }); return; }
+    await streamOAuthDriveVideo(req, res, uid, fileId);
+  });
+
+  app.get('/api/google-drive/transcode/:fileId', async (req, res) => {
+    const uid = verifyMediaToken(String(req.query.mt || ''));
+    const fileId = String(req.params.fileId || '');
+    if (!uid || !isDriveId(fileId)) { res.status(401).json({ error: 'Sessão necessária.' }); return; }
+    await transcodeOAuthDriveVideo(req, res, uid, fileId, PORT);
+  });
+
   // Fonte generica por URL: convidado anonimo pode adicionar; convidado
   // local sem nenhuma conta nao (seria proxy publico). Stream so com token.
   app.post('/api/web-source/scan', requireFirebaseAuth, async (req: AuthedRequest, res) => {
@@ -332,6 +401,27 @@ async function bootstrap() {
 
   app.post('/api/web-source/find', requireFirebaseAuth, async (req: AuthedRequest, res) => {
     await handleWebSourceFind(req, res, issueMediaToken(req.user!.uid));
+  });
+
+  // Rotas dedicadas da fonte interna (salva imediatamente, varre em
+  // segundo plano por partes, busca por título, paginação e resolve).
+  app.post('/api/internal-source/add', requireFirebaseAuth, async (req: AuthedRequest, res) => {
+    await handleInternalSourceAdd(req, res, req.user!.uid, issueMediaToken(req.user!.uid));
+  });
+  app.post('/api/internal-source/scan', requireFirebaseAuth, async (req: AuthedRequest, res) => {
+    await handleInternalSourceScan(req, res, req.user!.uid, issueMediaToken(req.user!.uid));
+  });
+  app.post('/api/internal-source/search-title', requireFirebaseAuth, async (req: AuthedRequest, res) => {
+    await handleInternalSourceSearchTitle(req, res, req.user!.uid, issueMediaToken(req.user!.uid));
+  });
+  app.get('/api/internal-source/items', requireFirebaseAuth, (req: AuthedRequest, res) => {
+    handleInternalSourceItems(req, res, req.user!.uid, issueMediaToken(req.user!.uid));
+  });
+  app.get('/api/internal-source/resolve', requireFirebaseAuth, async (req: AuthedRequest, res) => {
+    await handleInternalSourceResolve(req, res, req.user!.uid, issueMediaToken(req.user!.uid));
+  });
+  app.post('/api/internal-source/resolve', requireFirebaseAuth, async (req: AuthedRequest, res) => {
+    await handleInternalSourceResolve(req, res, req.user!.uid, issueMediaToken(req.user!.uid));
   });
 
   // YouTube SÓ em Fontes: browse infinito sem query e busca interna

@@ -1,0 +1,196 @@
+Quero que você corrija e complete o YuCine sem refazer o aplicativo e sem apagar o que já funciona. Preserve o catálogo em português, a tela Início no estilo Cinema, Buscar, Fontes no centro, Canais, Perfil, o player novo inline no lugar da foto do detalhe, o logo YuCine no topo do player, nenhum cadeado, os controles atuais, o mini player, as fusões e edições do Telegram, os favoritos, o histórico, continuar assistindo e toda a interface atual. O trabalho desta vez é fazer duas coisas funcionarem de verdade e sem ficar carregando para sempre:
+
+1. FONTE INTERNA: a pessoa cola o link de qualquer site, página, arquivo, PDF, pasta ou servidor na opção Fonte interna e os filmes e séries reais encontrados ali entram no catálogo do YuCine, com nome limpo, capa e vínculo com o card certo, sem duplicar, e reproduzem no player do YuCine usando o vídeo hospedado no próprio site ou o servidor que aquele site usa.
+
+2. FONTE DE FORA / NAVEGADOR INTERNO: a pessoa cola qualquer site na opção Fonte de fora, ou toca numa fonte oficial externa, e o site abre dentro do YuCine como um navegador de verdade, com vídeo, login, sessão guardada, voltar, recarregar, cabeçalho que oculta e volta, botão lateral para ocultar/mostrar e safe-area perfeita no web app instalado.
+
+Não coloque restrição arbitrária de site, domínio, quantidade de vídeos, quantidade de páginas, quantidade de links, formato de vídeo, servidor, país ou tipo de página. Não rejeite a fonte ao adicionar. Não mostre mensagem dizendo que o site não deixa abrir, que não foi possível ler, que atingiu limite ou que a pessoa precisa esperar. Se uma rota falhar, tente automaticamente outra rota. A fonte continua salva e tentando em segundo plano. Só não invente vídeo onde não existe vídeo real, não mostre arquivo que não é filme/série e não transforme nome aleatório em filme.
+
+==================================================
+PARTE 1 — COMO A FONTE INTERNA TEM QUE FUNCIONAR
+==================================================
+
+Quando a pessoa escolher Fonte interna e colar um link, aceite link com ou sem https://, link curto, link com parâmetros, link de página inicial, link de categoria, link de busca, link de detalhe de filme, link de episódio, link de player, link direto de vídeo, link de manifesto, link de Drive, link de pasta, PDF, arquivo com links e página que só mostra o vídeo depois de clicar em servidor 1, servidor 2, assistir, play ou equivalente.
+
+A leitura tem que ser feita no servidor/backend do YuCine, não só no navegador do celular, porque o celular sozinho esbarra em CORS, cookie, referer, manifestos e páginas que mudam. Crie ou complete rotas autenticadas do backend para:
+
+- POST /api/internal-source/add: salva a fonte imediatamente e devolve a fonte criada, mesmo antes de terminar a varredura.
+- POST /api/internal-source/scan: varre a fonte em segundo plano, em partes, salvando progresso e resultados parciais.
+- POST /api/internal-source/search-title: procura um título específico dentro de todas as fontes internas da pessoa quando ela abre um filme/série do catálogo.
+- GET /api/internal-source/items: lista paginada dos itens encontrados, com busca interna.
+- GET ou POST /api/internal-source/resolve: resolve o item escolhido até virar vídeo tocável, escolhendo servidor válido automaticamente.
+- Proxy autenticado de stream/manifesto/segmentos quando o servidor do site exigir referer, origin, cookie público da sessão da fonte ou cabeçalhos específicos para o vídeo tocar no YuCine.
+
+A fonte aparece na hora em Fontes > Suas fontes. Enquanto varre, mostre apenas estado discreto do tipo Procurando vídeos. Conforme encontrar, atualize a contagem e os itens sem travar a tela, sem apagar o que já estava bom e sem obrigar a pessoa a atualizar manualmente. Atualize sozinho ao abrir o app, voltar para o app, recuperar internet, voltar o foco e periodicamente enquanto estiver visível, sempre em segundo plano e sem piscar a interface.
+
+==================================================
+PARTE 2 — ASTÚCIA PARA ACHAR O VÍDEO DE VERDADE
+==================================================
+
+Não faça uma leitura burra procurando só .mp4 no HTML. Um site pode hospedar o vídeo nele mesmo, pode usar servidor externo, pode esconder o vídeo em script, JSON, API, iframe, player, botão de servidor, página intermediária ou manifesto. O leitor precisa seguir o caminho que uma pessoa seguiria no site, automaticamente, até chegar no vídeo real.
+
+Em cada página lida, procure e interprete:
+
+- HTML comum: a, video, source, track, iframe, embed, object, form, button, select, option, meta, link, canonical, Open Graph, Twitter Card, JSON-LD, microdata e atributos data-*.
+- Scripts inline e externos: strings com URL, URL escapada, URL com barras invertidas, URL codificada, decodeURIComponent, atob/base64, concatenação simples de pedaços de URL, variáveis de player e objetos de configuração.
+- Players conhecidos e genéricos: JW Player, Video.js, Plyr, Clappr, Shaka Player, dash.js, hls.js, Fluid Player, Afterglow, MediaElement, Flowplayer e qualquer setup com file, sources, src, manifestUri, streamUrl, playbackUrl, contentUrl, embedUrl, playerUrl, videoUrl, hls, dash, mp4, webm.
+- Chamadas de rede declaradas no código: fetch, axios, XMLHttpRequest, $.ajax, $.get, $.post, formulários GET/POST e endpoints de API com valores literais ou montados a partir da URL, do ID da página, do slug, do título ou de data-id/data-server/data-embed.
+- Botões e opções de servidor: servidor 1, servidor 2, opção 1, opção 2, dublado, legendado, qualidade, fonte, player, assistir agora, play, ver vídeo e equivalentes em português, inglês e espanhol. Teste as alternativas em paralelo, prove qual responde como vídeo e coloque a válida como principal; guarde as outras como alternativas para recuperação automática.
+- Páginas de listagem, categoria, busca, gênero, ano, lançamento, filme, série, temporada, episódio, paginação, botão carregar mais, scroll infinito declarado em API, sitemap, sitemap de vídeo, RSS, Atom, feed JSON e endpoints WordPress/wp-json quando existirem.
+- Redirecionamentos, páginas intermediárias, encurtadores, páginas com contagem, páginas que montam o link por JavaScript simples e respostas JSON que apontam para outra página, outro player ou outro servidor.
+- Drive e documentos: arquivo e pasta do Google Drive em todos os formatos de link, PDF hospedado ou importado com links clicáveis e links escritos, TXT, HTML, JSON, XML, CSV, DOC/DOCX, XLS/XLSX, PPT/PPTX, EPUB e ZIP com documentos dentro. Um PDF continua sendo uma fonte só, com muitos vídeos dentro; nunca transforme cada link do PDF numa fonte separada.
+- YouTube, Dailymotion e PeerTube quando aparecerem dentro do site: use o embed oficial deles dentro do player do YuCine, sem baixar e sem extrair stream. Filme do YouTube continua aparecendo como fonte YouTube somente em Fontes > YouTube quando a pessoa entrar por ali; na Home e na busca geral do catálogo, não misture YouTube como se fosse fonte normal do catálogo.
+
+Formatos de vídeo aceitos quando forem vídeo real: mp4, webm, mov, m4v, mkv, avi, ts, m2ts, mts, mpg, mpeg, ogv, 3gp, flv, wmv, asf, divx, vob, rm, rmvb, f4v, m3u8/HLS e mpd/DASH. Também aceite endpoint sem extensão quando a resposta provar que é vídeo ou manifesto pelo Content-Type, pela assinatura do arquivo ou pelo conteúdo do manifesto. Não aceite imagem, PDF, documento, áudio solto, zip, executável, script, página de erro ou arquivo aleatório como se fosse filme.
+
+Para cada candidato, faça uma prova leve e rápida antes de mostrar como vídeo pronto: HEAD quando funcionar, Range pequeno quando HEAD falhar, leitura do começo do manifesto HLS/DASH, verificação de Content-Type e assinatura. Não baixe o filme inteiro para provar. Não espere um candidato lento travar todos os outros: rode em paralelo com limite de concorrência inteligente, timeout curto por tentativa, cache de resultado e reaproveitamento do que já foi provado.
+
+==================================================
+PARTE 3 — NOME LIMPO, CATÁLOGO E SEM DUPLICAR
+==================================================
+
+O nome do filme/série precisa sair limpo e bonito. Use nesta ordem de confiança: título imediatamente antes do link/player na página, título do card/lista onde o link estava, título da página de detalhe, nome limpo do arquivo, nome limpo da pasta, título dentro do PDF antes do link, contexto próximo sem atravessar para outro item da lista e, por último, nome limpo da URL. Nunca deixe o título de um item vazar para o item seguinte.
+
+Limpe o nome removendo extensão, domínio público, public domain, dublado, legendado, dual áudio, qualidade, codec, resolução, tamanho, nome do site, nome do canal quando for só ruído e códigos de lançamento. Guarde o ano separado para ajudar no vínculo, mas não mostre nome feio do tipo Sereia (2023) Domínio Público Dublado 1080p.mkv. Isso tem que virar Sereia, ano 2023.
+
+Exemplos obrigatórios:
+- sereia dominio publico dublado.mkv vira Sereia.
+- Sereia (2023) Domínio Público Dublado 1080p.mkv vira Sereia, ano 2023.
+- Pasta Sereia Temporada 2 Dublado vira série Sereia, temporada 2.
+- Um único vídeo longo, de 1 hora ou mais, é filme, nunca série de 1 episódio.
+- Número no título é continuação, não episódio: Esqueceram de Mim 2 não entra dentro de Esqueceram de Mim.
+- Parte 2, ano, qualidade e número solto não viram episódio. Episódio só com marcador claro de temporada/episódio ou estrutura real de série.
+- Nome aleatório, código, YY com acento, YYJ, sequência de letras sem sentido ou trecho de script nunca aparece. Se outro campo tiver o nome real, use o nome real. Se não tiver nome específico de filme/série, esconda o item em vez de mostrar lixo.
+
+Vincule o item ao catálogo pelo título em português, título original, título em inglês e ano, sem duplicar card. Se o catálogo já tem o filme, a fonte só habilita assistir dentro daquele card. Se não tem, crie o card da fonte com nome limpo e procure capa/sinopse oficiais pelo nome e ano. Capa manual sempre vence. Capa boa não pode ser trocada por capa pior ao entrar no detalhe. Sinopse em português; se só existir em inglês, traduza a sinopse, sem inventar título literal e sem colocar nome original entre parênteses.
+
+Série precisa agrupar temporadas e episódios numa obra só, com Episódio 1, Episódio 2 e assim por diante na interface, sem vazar nome feio de arquivo. Filme não pode virar série porque vieram muitos links de uma vez. Cada link de Drive/PDF é lido individualmente, isolado, como se fosse um link individual, para não misturar nome, ano, temporada e episódio entre itens.
+
+Vídeo conhecido com menos de 2 minutos não aparece em Home, Fontes, Canais, busca, detalhe, favoritos, listas, perfil, histórico, continuar assistindo nem tela da fonte. Exatamente 2 minutos aparece. Duração desconhecida aparece se for filme/série real. Esconder da interface não apaga a associação interna.
+
+Lista extensa de PDF/Drive/site fica oculta atrás da contagem, por exemplo 200 filmes encontrados. A lista completa só abre ao tocar na fonte/contagem, com busca interna e carregamento paginado/infinito, para não deixar o aplicativo feio nem pesado.
+
+==================================================
+PARTE 4 — REPRODUÇÃO PERFEITA, SEM LOADING INFINITO
+==================================================
+
+Ao tocar play, o vídeo tem que começar no player novo inline, no lugar da foto do detalhe, com a sinopse e os episódios continuando abaixo. Nada de player antigo, nada de tela preta grande sem a pessoa pedir tela cheia, nada de abrir site por fora quando a fonte é interna e o vídeo foi encontrado.
+
+O player precisa:
+- Mostrar capa atrás enquanto carrega, nunca só fundo preto.
+- Mostrar controles ao abrir e ao trocar de vídeo.
+- Esconder os controles depois de 2 a 3 segundos tocando, e alternar mostrar/esconder ao tocar na área vazia.
+- Não esconder controles pausado, carregando, com erro ou com modal aberto.
+- Play/pausa sincronizado com o vídeo real, inclusive quando a fonte for embed oficial do YouTube: apertou play no YuCine, o YouTube toca; pausou no YuCine, o YouTube pausa; o estado do botão só muda quando o player confirma.
+- Voltar 10 segundos, avançar 10 segundos, próximo episódio quando existir, barra de progresso, tempo, velocidade, tela cheia, minimizar para mini player e cast quando possível.
+- Logo YuCine no topo do player, sem repetir título do filme, sem repetir nome da fonte dentro do player e sem cadeado.
+- Tela cheia só quando a pessoa tocar no botão de tela cheia, funcionando no iPhone/web app instalado, com saída fácil pelo mesmo botão e pelo voltar.
+- Se o iPhone recusar autoplay com som, tocar mudo imediatamente e mostrar botão de ativar som, nunca ficar só no timestamp.
+- Continuar de onde parou em continuar assistindo, histórico, favorito e lista.
+
+Recuperação invisível e obrigatória: se o stream falhar, expirar, responder 403/404/416, travar no primeiro pedaço, vier com formato que o iPhone não toca ou o manifesto apontar para segmento quebrado, o YuCine tenta sozinho, sem mostrar erro chato e sem botão tentar de novo como primeira saída. A ordem de recuperação é: renovar token/link, repetir com Range correto, trocar para servidor alternativo da mesma obra, trocar direto para conversão/transcode quando o formato for incompatível, voltar para direto se a conversão falhar, procurar a mesma obra em outra fonte interna e só então manter carregando com novas tentativas espaçadas. Nunca deixe loading infinito sem tentativa nova, sem timeout e sem troca de rota.
+
+HLS precisa passar pelo proxy quando necessário, reescrevendo manifesto, variantes, segmentos, chaves públicas e legendas, preservando referer/origin/cookies públicos da fonte. DASH precisa reescrever manifesto preservando BaseURL, initialization, segmentos e representações; se o iPhone não tocar DASH ou o formato for incompatível, converta no servidor para H.264/AAC fragmentado tocável no iPhone, começando a entregar o primeiro fragmento o mais rápido possível. MKV, AVI, TS, WMV e outros formatos incompatíveis também precisam de conversão server-side quando o aparelho não tocar direto.
+
+Prioridade de reprodução: enquanto um vídeo estiver tocando ou carregando para tocar, pause ou reduza varredura de fonte, indexação, busca de capa, completação de série e qualquer trabalho pesado que roube rede/CPU do stream. Pré-aqueça só um pedaço pequeno do primeiro episódio/filme ao abrir o detalhe e cancele o pré-aquecimento quando o play começar, para não competir com o vídeo.
+
+==================================================
+PARTE 5 — PERFORMANCE E INTERFACE
+==================================================
+
+O aplicativo não pode travar ao adicionar fonte, rolar Fontes, abrir detalhe, voltar ou tocar play. Varredura, vínculo com catálogo, limpeza de nome, prova de vídeo e busca de capa rodam em segundo plano, em partes, com cache, deduplicação de chamadas iguais e cancelamento quando a pessoa sair da tela ou começar a assistir.
+
+Listas grandes carregam paginadas/infinitas, 60 por vez ou equivalente, com busca interna rápida. Capas carregam só perto da tela, com fila limitada e cache, para reabrir o app não baixar tudo de novo. Voltar precisa ser imediato por camadas: edição, player expandido minimiza, detalhe, fonte, navegador interno, configurações, canal, perfil e aba anterior, sem pular camada e sem demorar.
+
+Cabeçalho de todas as abas com ícone e nome YuCine exatamente no mesmo tamanho da aba Buscar, nem pequenininho nem nome enorme de aba. No web app instalado, respeite sempre a barra de notificação/safe-area: cabeçalho um pouco mais baixo, fácil de tocar, sem ficar embaixo da barra do celular e sem deslocar o conteúdo para baixo demais. No navegador comum, não crie espaço vazio desnecessário.
+
+Fontes continua no centro da navegação: Início, Buscar, Fontes, Canais, Perfil. Fontes não volta para dentro de Configurações. A tela Fontes segue a interface aprovada: busca de fonte com um único filtro dentro da barra de pesquisa, Favoritas só com ícone e nome embaixo, 4 por linha, favoritar/desfavoritar e minimizar seções; Adicionar fonte pequenininho com 4 quadradinhos: Importar arquivo, Arquivo por link, Fonte interna e Fonte de fora; Suas fontes compacta e recolhível; Seus canais resumido com Ver todas; Fontes grátis abaixo com Ver todas. Não escreva 4 opções nem Resumo.
+
+Busca geral procura só filme e série. Nome de pessoa não mostra celebridade, ator, diretor, cantor ou página biográfica; só mostra filmes/séries, inclusive obras com aquela pessoa no elenco quando o catálogo souber.
+
+==================================================
+PARTE 6 — NAVEGADOR INTERNO PERFEITO PARA FONTE DE FORA
+==================================================
+
+Fonte de fora é intenção escolhida pela pessoa: ela quer abrir aquele site dentro do YuCine. Não transforme fonte interna que falhou em navegador, e não transforme fonte de fora em varredura de catálogo. São duas intenções separadas, mesmo se for o mesmo site.
+
+O navegador interno precisa abrir qualquer site que a pessoa colocar e as fontes oficiais externas, como Pluto TV, Mercado Play, Rakuten Viki, iQIYI, WeTV, KOCOWA+, AsianCrush, Plex, Filmzie, Rakuten TV, FilmRise, Tubi, The Roku Channel e outras fontes grátis oficiais que funcionarem. Se um site oficial realmente não abrir de nenhum jeito dentro do app, remova aquela opção da lista em vez de deixar botão quebrado. Não deixe texto dizendo site oficial da fonte, login só na página oficial, site não deixa abrir, branco ou bloqueado use abrir fora, nem três pontinhos inúteis, nem botão Conectar conta que não funciona.
+
+Comportamento obrigatório do navegador interno:
+- Abre dentro do YuCine, sem barra de navegação do aplicativo aparecendo por cima.
+- Tem suporte real a vídeo: play dentro do site toca, tela cheia do vídeo funciona, voltar da tela cheia volta para o site, e o cabeçalho do YuCine se oculta automaticamente quando o vídeo começa.
+- Login é feito dentro do próprio site. Depois de logar, sair e voltar, a pessoa continua logada. Guarde sessão/cache/cookies/localStorage por pessoa e por site, do jeito que um navegador guardaria, sem mostrar senha, sem guardar senha em texto aberto e sem misturar sessão de uma pessoa com a de outra.
+- Cabeçalho mínimo, abaixo da barra de notificação, com voltar, recarregar, Abrir site como último recurso pequeno e sair. Botões grandes o bastante para tocar.
+- Deslizar a mão para cima esconde o cabeçalho. Deslizar a mão para baixo traz o cabeçalho de volta sozinho, sem precisar tocar no topo. Botãozinho lateral sempre visível oculta/mostra o cabeçalho quando a pessoa quiser tela limpa ou quiser sair.
+- Conteúdo do site começa abaixo da barra de notificação e abaixo do cabeçalho visível, com botões do topo do site tocáveis. Com cabeçalho oculto, o site usa a tela limpa sem ficar cortado pela barra do celular.
+- Voltar do navegador interno volta uma página do site quando houver histórico; se não houver, sai para Fontes. Nunca prenda a pessoa dentro do site sem saída.
+- Link que abriria nova aba abre dentro do mesmo navegador interno ou na mesma tela, sem jogar a pessoa para fora do aplicativo sem ela pedir.
+- YouTube aberto como fonte de fora também precisa assistir por ali; vídeo do YouTube pode usar embed oficial dentro da tela quando isso tocar melhor.
+
+Se o site bloquear iframe por cabeçalho de segurança, não mostre tela branca nem mensagem de bloqueio. Use a rota de navegador pelo servidor/backend do YuCine para entregar a página dentro do app, reescrevendo HTML, CSS, scripts, fetch, XHR, formulários, cliques, history e WebSocket para continuarem funcionando dentro do navegador interno, com cookies/sessão da pessoa guardados no servidor por site. O script do site não pode alcançar token, storage ou dados do YuCine. Mantenha proteção invisível contra SSRF, localhost, IP privado, metadata interno, credencial embutida na URL e loop para a própria API, sem transformar isso em restrição visível para site normal.
+
+==================================================
+PARTE 7 — CÓDIGO E ESTRUTURA ESPERADOS
+==================================================
+
+Organize o código em módulos claros e reutilizáveis. Use nomes equivalentes aos que já existem no projeto, sem duplicar sistema paralelo:
+
+- internalSourceScanner: recebe URL/arquivo, descobre páginas, candidatos, contexto, título antes do link e alternativas de servidor.
+- candidateProbe: prova se candidato é vídeo/manifesto real com HEAD/Range/manifesto, timeout curto, cache e paralelismo controlado.
+- titleParser: limpa nome, extrai ano, temporada, episódio, parte/continuação e rejeita nome aleatório/código/script.
+- catalogLinker: vincula item ao card do catálogo por título PT/original/EN/ano, sem duplicar, e cria card limpo quando não houver vínculo.
+- streamResolver: resolve item até stream tocável, ordena servidores válidos, guarda alternativas e renova link/token.
+- streamProxy: entrega direto, HLS, DASH, segmentos, legendas e conversão quando o formato não toca no aparelho.
+- playbackRecovery: watchdog sem matar stream lento legítimo, troca de servidor, troca direto/conversão, nova tentativa espaçada e nenhuma tela de erro como primeira saída.
+- internalBrowser: navegador interno da fonte de fora, com sessão por pessoa/site, cabeçalho ocultável, botão lateral, safe-area, vídeo e login persistente.
+- sourceStore: salva fonte, itens, progresso de varredura, favoritos de fonte, intenção interna/fora separada e cache sem apagar resultado bom quando uma atualização falhar.
+
+Tipos mínimos que o código precisa representar sem perder informação:
+
+type InternalSourceItem = {
+  id: string;
+  sourceId: string;
+  rawUrl: string;
+  pageUrl: string;
+  cleanTitle: string;
+  originalTitle?: string;
+  year?: number;
+  kind: 'movie' | 'series' | 'episode';
+  season?: number;
+  episode?: number;
+  durationSeconds?: number;
+  posterUrl?: string;
+  catalogId?: string;
+  servers: Array<{
+    url: string;
+    kind: 'direct' | 'hls' | 'dash' | 'embed' | 'drive' | 'page';
+    referer?: string;
+    origin?: string;
+    proven: boolean;
+    lastCheckedAt?: number;
+  }>;
+};
+
+A varredura precisa salvar resultado parcial e continuar de onde parou. Se o servidor reiniciar, a fonte não pode sumir nem voltar para zero sem necessidade. Se uma atualização falhar, mantenha o último resultado bom. Se a mesma fonte for adicionada de novo, atualize a mesma fonte em vez de duplicar. Fonte interna e fonte de fora do mesmo site são registros separados porque a intenção é diferente.
+
+==================================================
+PARTE 8 — TESTES OBRIGATÓRIOS ANTES DE DIZER QUE TERMINOU
+==================================================
+
+Não diga que terminou só porque o código compilou. Teste o fluxo inteiro e reporte arquivos alterados, testes rodados e o que foi confirmado:
+
+1. Adicionar site com vídeo hospedado no próprio site: fonte aparece, filme entra com nome limpo, vincula ou cria card sem duplicar e toca no player inline.
+2. Adicionar site que usa servidor externo com servidor 1 inválido e servidor 2 válido: escolhe o válido sozinho e toca; se o principal falhar depois, troca para alternativa sem mostrar erro.
+3. Adicionar site com player em script/JSON/API/iframe: encontra o vídeo mesmo sem .mp4 visível no HTML.
+4. Adicionar página de listagem com paginação e título antes de cada link: cada item fica com seu próprio nome, sem vazar título do vizinho.
+5. Adicionar Drive individual, pasta de Drive, PDF com muitos links e arquivo com links: cada link lido individualmente, nome normal sem YY com acento, filme não vira série, lista extensa fica atrás da contagem e abre com busca interna.
+6. Buscar no catálogo um filme que existe na fonte interna: abre o card certo, mostra a fonte encontrada no lugar de Procurando nas suas fontes e o play central toca o filme ou o primeiro episódio da série, nunca trailer.
+7. Trailer só toca pelo botão Trailer. Episódio sem fonte não toca trailer.
+8. Vídeo com menos de 2 minutos não aparece; filme longo único não vira série; nome aleatório/código/script não aparece.
+9. Stream que expira, formato incompatível e manifesto quebrado se recuperam sozinhos sem loading infinito e sem botão tentar de novo como primeira saída.
+10. Fonte de fora abre site qualquer dentro do YuCine, toca vídeo, faz login, sai, volta e continua logada; cabeçalho some deslizando para cima, volta deslizando para baixo, botão lateral oculta/mostra, play oculta cabeçalho e safe-area deixa topo tocável no web app instalado.
+11. Testar fontes oficiais externas principais, incluindo Pluto TV, Mercado Play e iQIYI: abrir dentro, vídeo tocar quando o site permitir e login não entrar em loop; opção que não abrir de nenhum jeito sai da lista.
+12. Cabeçalho ícone + YuCine igual ao tamanho da aba Buscar em Início, Fontes, Canais, Perfil e demais telas.
+13. Voltar imediato, rolar Fontes sem travar, adicionar fonte sem travar, play sem competir com varredura/capa e mini player funcionando.
+
+Entregue o YuCine funcionando de verdade: fonte interna carregando vídeos de qualquer site/servidor para dentro do catálogo, nome limpo, sem duplicar, só filme/série real, reprodução rápida com recuperação invisível e navegador interno perfeito para fonte de fora.

@@ -187,7 +187,7 @@ export const WebSourceScreen: React.FC<WebSourceScreenProps> = ({
             ) : (
               <>
                 <p className="text-[15px] font-semibold text-[var(--yc-text)]">
-                  {query.trim() ? 'Nada com esse nome nesta fonte' : 'Procurando vídeos'}
+                  {query.trim() ? 'Nada com esse nome nesta fonte' : 'Procurando vídeos nesta fonte'}
                 </p>
                 <p className="mt-1 text-[13px] yc-muted">
                   {linkCount > 0

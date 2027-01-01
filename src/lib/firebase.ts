@@ -4,7 +4,6 @@ import {
   GoogleAuthProvider,
   createUserWithEmailAndPassword,
   getAuth,
-  getRedirectResult,
   linkWithCredential,
   reauthenticateWithCredential,
   reauthenticateWithPopup,
@@ -12,7 +11,6 @@ import {
   signInAnonymously,
   signInWithEmailAndPassword,
   signInWithPopup,
-  signInWithRedirect,
   signOut,
   updatePassword,
   updateProfile,
@@ -41,6 +39,7 @@ import { episodeDisplayTitle } from '../../shared/displayTitle';
 import { cleanPtOverview, officialPtTitle } from '../../shared/ptTitles';
 import { isCodeJunkTitle, isRealSourceWork, isWorkTitle } from '../../shared/workFilter';
 import { cleanWorkTitle, parseCleanMediaTitle } from '../../shared/titleParser';
+import { GOOGLE_WORKSPACE_SCOPES, clearGoogleAccessToken, setGoogleAccessToken } from './googleToken';
 import type {
   TelegramSourcePrefs,
   ThemeMode,
@@ -56,18 +55,9 @@ import type {
   DriveIndexEntry,
 } from '../../shared/types';
 
-// iOS/PWA: authDomain no mesmo domínio do site (proxy /__/auth/* no _worker.js)
-// evita o erro "missing initial state" por sessionStorage particionado entre
-// yucine-yuapps.pages.dev e *.firebaseapp.com.
-const sameDomainAuthHost =
-  typeof window !== 'undefined' && window.location.hostname === 'yucine-yuapps.pages.dev'
-    ? window.location.hostname
-    : firebaseConfig.authDomain;
-const app = initializeApp({ ...firebaseConfig, authDomain: sameDomainAuthHost });
+const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
-// Completa login Google por redirect (fallback do popup) ao voltar para o app.
-void getRedirectResult(auth).catch(() => undefined);
 
 export enum OperationType {
   CREATE = 'create',
@@ -175,24 +165,16 @@ function clamp(num: number, min: number, max: number): number {
 
 export async function loginWithGoogle(): Promise<User> {
   const provider = new GoogleAuthProvider();
-  provider.setCustomParameters({ prompt: 'select_account' });
-  try {
-    const cred = await signInWithPopup(auth, provider);
-    return cred.user;
-  } catch (error) {
-    const code = (error as { code?: string })?.code || '';
-    // Popup bloqueado/sem suporte (iOS PWA): cai para redirect no mesmo domínio;
-    // getRedirectResult acima completa o login na volta. Cancelamento do usuário
-    // (popup-closed-by-user) não vira redirect surpresa.
-    if (
-      code === 'auth/popup-blocked' ||
-      code === 'auth/operation-not-supported-in-this-environment' ||
-      code === 'auth/web-storage-unsupported'
-    ) {
-      await signInWithRedirect(auth, provider);
-    }
-    throw error;
+  for (const scope of GOOGLE_WORKSPACE_SCOPES) {
+    provider.addScope(scope);
   }
+  provider.setCustomParameters({ prompt: 'select_account' });
+  const cred = await signInWithPopup(auth, provider);
+  const oauthCred = GoogleAuthProvider.credentialFromResult(cred);
+  if (oauthCred?.accessToken) {
+    setGoogleAccessToken(oauthCred.accessToken);
+  }
+  return cred.user;
 }
 
 export async function loginWithEmail(email: string, password: string): Promise<User> {
@@ -320,6 +302,7 @@ export async function loginAsGuest(): Promise<User> {
 }
 
 export async function logoutUser(): Promise<void> {
+  clearGoogleAccessToken();
   await signOut(auth);
 }
 

@@ -262,10 +262,11 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   const rawBaseSrc = srcOverride || selectedQualityUrl || resolvedSrc;
   const isNativeTranscode = rawBaseSrc.includes('/api/telegram/transcode/')
     || rawBaseSrc.includes('/api/drive/transcode/')
+    || rawBaseSrc.includes('/api/google-drive/transcode/')
     || rawBaseSrc.includes('/api/web-source/transcode');
   // Drive/site/Telegram antigo salvo com MKV/AVI/etc. já abre convertido,
   // sem esperar o iPhone recusar o formato primeiro.
-  const sourceNeedsTranscode = /\/api\/(?:telegram|drive|web-source)\/stream\b/.test(rawBaseSrc)
+  const sourceNeedsTranscode = /\/api\/(?:telegram|drive|google-drive|web-source)\/stream\b/.test(rawBaseSrc)
     && needsTranscodeForIphone({ url: rawBaseSrc, mimeType: video.mimeType, fileName: video.rawTitle });
   const useTranscodeMode = !forceDirect && (isNativeTranscode || transcodeFallback || sourceNeedsTranscode);
   const activeSrc = React.useMemo(() => {
@@ -273,10 +274,12 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     if (!useTranscodeMode) return rawBaseSrc
       .replace('/api/telegram/transcode/', '/api/telegram/stream/')
       .replace('/api/drive/transcode/', '/api/drive/stream/')
+      .replace('/api/google-drive/transcode/', '/api/google-drive/stream/')
       .replace('/api/web-source/transcode', '/api/web-source/stream');
     const upgraded = rawBaseSrc
       .replace('/api/telegram/stream/', '/api/telegram/transcode/')
       .replace('/api/drive/stream/', '/api/drive/transcode/')
+      .replace('/api/google-drive/stream/', '/api/google-drive/transcode/')
       .replace('/api/web-source/stream', '/api/web-source/transcode');
     if (transcodeOffsetSec <= 0) return upgraded;
     const sep = upgraded.includes('?') ? '&' : '?';
@@ -549,7 +552,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     // com espera crescente. Nunca tela de erro nem pedir para tentar
     // de novo; só o carregando aparece até reproduzir.
     const baseForMode = selectedQualityUrl || resolvedSrc;
-    const canTranscode = /\/api\/(?:telegram|drive|web-source)\/(?:stream|transcode)\b/.test(baseForMode);
+    const canTranscode = /\/api\/(?:telegram|drive|google-drive|web-source)\/(?:stream|transcode)\b/.test(baseForMode);
     const maxAttempts = canTranscode ? 2 : 1;
     if (attempt >= maxAttempts) {
       const nextAlternative = otherSources.find((alt) => !triedAlternativeKeysRef.current.has(alt.videoKey));
@@ -582,7 +585,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
       void (async () => {
         try {
           const base = selectedQualityUrl || resolvedSrc;
-          const needsToken = base.startsWith('/api/telegram/') || base.startsWith('/api/drive/') || base.startsWith('/api/web-source/');
+          const needsToken = base.startsWith('/api/telegram/') || base.startsWith('/api/drive/') || base.startsWith('/api/google-drive/') || base.startsWith('/api/web-source/');
           const freshToken = needsToken ? await refreshMediaToken(true, true) : null;
           const tokenized = freshToken ? withFreshMediaToken(base, freshToken) : base;
           const sep = tokenized.includes('?') ? '&' : '?';

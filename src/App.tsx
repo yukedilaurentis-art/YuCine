@@ -42,7 +42,16 @@ import { EpisodeEditModal } from './components/EpisodeEdit';
 import { SettingsScreen, type SettingsPage } from './components/SettingsScreen';
 import { WebSourceScreen } from './components/WebSourceScreen';
 import { VideoPlayerOverlay } from './components/VideoPlayerOverlay';
+import { GoogleDriveScreen } from './components/GoogleDriveScreen';
+import { GoogleDocsScreen } from './components/GoogleDocsScreen';
 import { YuCineLogo } from './components/YuCineLogo';
+import {
+  attachGoogleTokenAuthListener,
+  clearGoogleAccessToken,
+  getGoogleAccessToken,
+  syncGoogleTokenToServer,
+  type ParsedGoogleDocLink,
+} from './lib/googleWorkspace';
 import {
   fetchTelegramChannelVideos,
   fetchTelegramChannels,
@@ -56,6 +65,8 @@ import {
   findWebSourceItems,
   importPdfSource,
   indexWebSources,
+  addInternalSourceApi,
+  scanInternalSourceApi,
   scanWebSource,
   searchTelegramApi,
   submitTelegramSignIn,
@@ -445,6 +456,7 @@ function YuCineApp() {
   const [selectedWebSourceId, setSelectedWebSourceId] = useState('');
   const [officialSourceId, setOfficialSourceId] = useState<OfficialSourceId | null>(null);
   const [officialSite, setOfficialSite] = useState<OfficialSiteTarget | null>(null);
+  const [googleWorkspaceView, setGoogleWorkspaceView] = useState<'drive' | 'docs' | null>(null);
   // Fonte de fora abre sempre no navegador interno: iframe direto
   // quando o site permite, proxy do servidor quando bloqueia frame.
   const openOfficialSite = (target: OfficialSiteTarget) => {
@@ -455,6 +467,7 @@ function YuCineApp() {
   const playerFullscreenRef = useRef(false);
   const officialSourceRef = useRef<OfficialSourceId | null>(null);
   const officialSiteRef = useRef<OfficialSiteTarget | null>(null);
+  const googleWorkspaceRef = useRef<'drive' | 'docs' | null>(null);
 
   // Telegram & channels
   const [telegramStatus, setTelegramStatus] = useState<TelegramStatus>({ configured: Boolean(INITIAL_SNAPSHOT?.tgChannels.length), connected: Boolean(INITIAL_SNAPSHOT?.tgChannels.length) });
@@ -590,6 +603,17 @@ function YuCineApp() {
     });
     return unsub;
   }, []);
+
+  // Clear in-memory Google Workspace OAuth token whenever auth signs out.
+  useEffect(() => attachGoogleTokenAuthListener(), []);
+
+  // Sync in-memory Google OAuth token to server memory for authenticated video streaming.
+  useEffect(() => {
+    const token = getGoogleAccessToken();
+    if (user && token) {
+      void syncGoogleTokenToServer(token);
+    }
+  }, [user]);
 
   useEffect(() => { userRef.current = user; }, [user]);
   useEffect(() => { telegramStatusRef.current = telegramStatus; }, [telegramStatus]);
@@ -2330,7 +2354,11 @@ function YuCineApp() {
   const handleAddWebSource = async (url: string, intent: SourceOpenMode = 'internal') => {
     const cleanUrl = /^https?:\/\//i.test(url.trim()) ? url.trim() : `https://${url.trim()}`;
     await ensureSourceAuth();
-    const res = await scanWebSource(cleanUrl, intent).catch(() => null);
+    // Intenção interna: salva imediatamente via /api/internal-source/add e
+    // varre em segundo plano, sem travar a tela e sem rejeitar a fonte.
+    const res = intent === 'internal'
+      ? await addInternalSourceApi(cleanUrl).catch(() => null)
+      : await scanWebSource(cleanUrl, intent).catch(() => null);
     let source = res?.ok ? normalizeWebSources([res.source])[0] : undefined;
     if (source) source = { ...source, openMode: intent };
     if (!source) {
@@ -2351,7 +2379,21 @@ function YuCineApp() {
     const next = mergeWebSourceLists(prefs.webSources || [], [source]);
     await handleUpdatePrefs({ webSources: next });
     webSourcesRef.current = next;
-    if (intent === 'internal') void refreshAllSources(true);
+    if (intent === 'internal') {
+      void scanInternalSourceApi({ sourceId: source.id, url: source.url, waitMs: 3000 })
+        .then((scanRes) => {
+          if (scanRes.ok && scanRes.source) {
+            const updated = normalizeWebSources([scanRes.source])[0];
+            if (updated) {
+              const merged = mergeWebSourceLists(webSourcesRef.current || [], [{ ...updated, openMode: 'internal' }]);
+              webSourcesRef.current = merged;
+              void handleUpdatePrefs({ webSources: merged });
+            }
+          }
+        })
+        .catch(() => undefined);
+      void refreshAllSources(true);
+    }
     return { ok: true };
   };
 
@@ -2529,6 +2571,100 @@ function YuCineApp() {
     if (selectedChannel?.source === 'telegram') setSelectedChannel(null);
   };
 
+  // Voltar imediato: histórico interno fecha a camada de cima na hora,
+  // sem esperar fonte/capa/fundo. Botão voltar da tela fecha visualmente
+  // primeiro e a sincronização só devolve a entrada do histórico.
+  // Todos os hooks ficam antes de qualquer retorno antecipado para evitar
+  // erro de ordem/quantidade de hooks no login, logout ou abertura.
+  const showingMainApp = authReady && (Boolean(user) || localGuest || !authResolved);
+  const showingMainAppRef = useRef(showingMainApp);
+  showingMainAppRef.current = showingMainApp;
+
+  const navState = {
+    editing: Boolean(editingItem),
+    playerExpanded,
+    catalog: Boolean(openCatalog),
+    webSource: Boolean(selectedWebSourceId || officialSourceId || officialSite || googleWorkspaceView),
+    settingsPage: settingsOpen ? settingsPage : null,
+    channel: Boolean(selectedChannel),
+    profileSubpage,
+    activeTab,
+  };
+  const navStateRef = useRef(navState);
+  navStateRef.current = navState;
+  officialSourceRef.current = officialSourceId;
+  officialSiteRef.current = officialSite;
+  googleWorkspaceRef.current = googleWorkspaceView;
+  const navLayersRef = useRef<string[]>([]);
+  const navSuppressRef = useRef(0);
+  const navPopClosingRef = useRef(false);
+  const navReadyRef = useRef(false);
+  useEffect(() => {
+    const onPopState = () => {
+      if (!showingMainAppRef.current) return;
+      if (navSuppressRef.current > 0) {
+        navSuppressRef.current -= 1;
+        return;
+      }
+      const top = topNavLayer(navStateRef.current);
+      if (!top) return;
+      navPopClosingRef.current = true;
+      // Fecha já; nenhuma espera de rede/fonte aqui.
+      if (top === 'editing') setEditingItem(null);
+      else if (top === 'player' && playerFullscreenRef.current) {
+        // Voltar sai primeiro da tela cheia, sem minimizar o player.
+        window.dispatchEvent(new Event('yucine-exit-fullscreen'));
+        try { window.history.pushState({ yucine: 'player' }, ''); } catch { /* ignore */ }
+        navPopClosingRef.current = false;
+      }
+      else if (top === 'player') setPlayerExpanded(false);
+      else if (top === 'catalog') setOpenCatalog(null);
+      else if (top === 'websource') {
+        // Camada websource: site oficial, fonte oficial e fonte do
+        // site fecham uma de cada vez, voltando para Fontes.
+        if (officialSiteRef.current) setOfficialSite(null);
+        else if (googleWorkspaceRef.current) setGoogleWorkspaceView(null);
+        else if (officialSourceRef.current) setOfficialSourceId(null);
+        else setSelectedWebSourceId('');
+      }
+      else if (top === 'settings-subpage') setSettingsPage('root');
+      else if (top === 'settings') setSettingsOpen(null);
+      else if (top === 'channel') setSelectedChannel(null);
+      else if (top === 'profile-subpage') setProfileSubpage('root');
+      else if (top === 'tab') setActiveTab('home');
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    if (!showingMainApp) {
+      navLayersRef.current = [];
+      navPopClosingRef.current = false;
+      navReadyRef.current = false;
+      return;
+    }
+    if (!navReadyRef.current) {
+      try { window.history.replaceState({ yucine: 0 }, ''); } catch { /* ignore */ }
+      navLayersRef.current = navLayers(navStateRef.current);
+      navReadyRef.current = true;
+      return;
+    }
+    const next = navLayers(navState);
+    const delta = navHistoryDelta(navLayersRef.current, next);
+    navLayersRef.current = next;
+    if (delta > 0) {
+      for (let i = 0; i < delta; i += 1) {
+        try { window.history.pushState({ yucine: next.length }, ''); } catch { /* ignore */ }
+      }
+    } else if (delta < 0 && navPopClosingRef.current) {
+      navPopClosingRef.current = false;
+    } else if (delta < 0) {
+      navSuppressRef.current += Math.abs(delta);
+      try { window.history.go(delta); } catch { navSuppressRef.current = 0; }
+    }
+  });
+
   // Wait for initial auth check without white flash
   if (!authReady) {
     return (
@@ -2563,83 +2699,6 @@ function YuCineApp() {
     ? normalizeMediaKey(activeVideo.rawTitle || activeVideo.title, activeVideo.year)
     : '';
   const activeRating = activeRatingKey ? ratings[activeRatingKey]?.stars || 0 : 0;
-
-  // Voltar imediato: histórico interno fecha a camada de cima na hora,
-  // sem esperar fonte/capa/fundo. Botão voltar da tela fecha visualmente
-  // primeiro e a sincronização só devolve a entrada do histórico.
-  const navState = {
-    editing: Boolean(editingItem),
-    playerExpanded,
-    catalog: Boolean(openCatalog),
-    webSource: Boolean(selectedWebSourceId || officialSourceId || officialSite),
-    settingsPage: settingsOpen ? settingsPage : null,
-    channel: Boolean(selectedChannel),
-    profileSubpage,
-    activeTab,
-  };
-  const navStateRef = useRef(navState);
-  navStateRef.current = navState;
-  officialSourceRef.current = officialSourceId;
-  officialSiteRef.current = officialSite;
-  const navLayersRef = useRef<string[]>([]);
-  const navSuppressRef = useRef(0);
-  const navPopClosingRef = useRef(false);
-  const navReadyRef = useRef(false);
-  useEffect(() => {
-    try { window.history.replaceState({ yucine: 0 }, ''); } catch { /* ignore */ }
-    navLayersRef.current = navLayers(navStateRef.current);
-    navReadyRef.current = true;
-    const onPopState = () => {
-      if (navSuppressRef.current > 0) {
-        navSuppressRef.current -= 1;
-        return;
-      }
-      const top = topNavLayer(navStateRef.current);
-      if (!top) return;
-      navPopClosingRef.current = true;
-      // Fecha já; nenhuma espera de rede/fonte aqui.
-      if (top === 'editing') setEditingItem(null);
-      else if (top === 'player' && playerFullscreenRef.current) {
-        // Voltar sai primeiro da tela cheia, sem minimizar o player.
-        window.dispatchEvent(new Event('yucine-exit-fullscreen'));
-        try { window.history.pushState({ yucine: 'player' }, ''); } catch { /* ignore */ }
-        navPopClosingRef.current = false;
-      }
-      else if (top === 'player') setPlayerExpanded(false);
-      else if (top === 'catalog') setOpenCatalog(null);
-      else if (top === 'websource') {
-        // Camada websource: site oficial, fonte oficial e fonte do
-        // site fecham uma de cada vez, voltando para Fontes.
-        if (officialSiteRef.current) setOfficialSite(null);
-        else if (officialSourceRef.current) setOfficialSourceId(null);
-        else setSelectedWebSourceId('');
-      }
-      else if (top === 'settings-subpage') setSettingsPage('root');
-      else if (top === 'settings') setSettingsOpen(null);
-      else if (top === 'channel') setSelectedChannel(null);
-      else if (top === 'profile-subpage') setProfileSubpage('root');
-      else if (top === 'tab') setActiveTab('home');
-    };
-    window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-  useEffect(() => {
-    if (!navReadyRef.current) return;
-    const next = navLayers(navState);
-    const delta = navHistoryDelta(navLayersRef.current, next);
-    navLayersRef.current = next;
-    if (delta > 0) {
-      for (let i = 0; i < delta; i += 1) {
-        try { window.history.pushState({ yucine: next.length }, ''); } catch { /* ignore */ }
-      }
-    } else if (delta < 0 && navPopClosingRef.current) {
-      navPopClosingRef.current = false;
-    } else if (delta < 0) {
-      navSuppressRef.current += Math.abs(delta);
-      try { window.history.go(delta); } catch { navSuppressRef.current = 0; }
-    }
-  });
 
   return (
     <div className="min-h-screen yc-bg">
@@ -2720,6 +2779,8 @@ function YuCineApp() {
           onOpenOfficialSource={(source) => setOfficialSourceId(source)}
           onOpenOfficialSite={openOfficialSite}
           onOpenTelegram={() => { setSettingsPage('telegram'); setSettingsOpen('telegram'); }}
+          onOpenGoogleDrive={() => setGoogleWorkspaceView('drive')}
+          onOpenGoogleDocs={() => setGoogleWorkspaceView('docs')}
           onOpenWebSource={handleOpenWebSource}
           onOpenChannel={(channel) => {
             setSelectedChannel(channel);
@@ -2853,6 +2914,8 @@ function YuCineApp() {
               // ignore
             }
             setLocalGuest(false);
+            clearGoogleAccessToken();
+            void syncGoogleTokenToServer(null);
             if (user) void logoutUser();
           }}
         />
@@ -2901,6 +2964,8 @@ function YuCineApp() {
               // ignore
             }
             setLocalGuest(false);
+            clearGoogleAccessToken();
+            void syncGoogleTokenToServer(null);
             if (user) void logoutUser();
           }}
           onSendTelegramCode={handleSendTelegramCode}
@@ -2976,6 +3041,63 @@ function YuCineApp() {
         />
       )}
 
+      {googleWorkspaceView === 'drive' && (
+        <GoogleDriveScreen
+          onBack={() => setGoogleWorkspaceView(null)}
+          onPlay={(video, queue) => void handlePlayVideo(video, queue)}
+        />
+      )}
+
+      {googleWorkspaceView === 'docs' && (
+        <GoogleDocsScreen
+          onBack={() => setGoogleWorkspaceView(null)}
+          onImportLinksAsSource={async (title: string, docUrl: string, links: ParsedGoogleDocLink[]) => {
+            await ensureSourceAuth();
+            const driveEntries: DriveIndexEntry[] = [];
+            const seen = new Set<string>();
+            for (const link of links) {
+              const folderMatch = /drive\.google\.com\/drive\/(?:u\/\d+\/)?folders\/([A-Za-z0-9_-]{10,128})/i.exec(link.url);
+              const fileMatch = /(?:drive|docs)\.google\.com\/(?:file|document)\/d\/([A-Za-z0-9_-]{10,128})/i.exec(link.url)
+                || /[?&]id=([A-Za-z0-9_-]{10,128})/i.exec(link.url);
+              const id = folderMatch?.[1] || fileMatch?.[1] || '';
+              if (!id) continue;
+              const kind: 'file' | 'folder' = folderMatch ? 'folder' : 'file';
+              const key = `${kind}:${id}`;
+              if (seen.has(key)) continue;
+              seen.add(key);
+              driveEntries.push({
+                url: link.url,
+                id,
+                kind,
+                title: link.label && link.label !== link.url ? link.label : '',
+                context: link.label || '',
+                pageUrl: docUrl,
+                foundAt: Date.now(),
+              });
+            }
+            const sourceId = `web_gdoc_${docUrl.replace(/[^a-zA-Z0-9]+/g, '_').slice(0, 64)}`;
+            const source = normalizeWebSources([{
+              id: sourceId,
+              title: title || 'Google Docs',
+              url: docUrl,
+              host: 'docs.google.com',
+              sourceKind: 'website',
+              items: [],
+              driveIndex: driveEntries,
+              driveLinkCount: driveEntries.length,
+              linkCount: driveEntries.length,
+              addedAt: Date.now(),
+              updatedAt: Date.now(),
+            }])[0];
+            if (!source) return;
+            const next = mergeWebSourceLists(prefs.webSources || [], [{ ...source, openMode: 'internal' }]);
+            await handleUpdatePrefs({ webSources: next });
+            webSourcesRef.current = next;
+            void refreshAllSources(true);
+          }}
+        />
+      )}
+
       {/* Floating Liquid Glass Bottom Nav */}
       <BottomNav
         activeTab={activeTab}
@@ -2983,6 +3105,7 @@ function YuCineApp() {
           if (settingsOpen) setSettingsOpen(null);
           setOfficialSourceId(null);
           setOfficialSite(null);
+          setGoogleWorkspaceView(null);
           setSelectedWebSourceId('');
           // Tocar em Canais abre a lista de canais, não o último canal.
           if (tab === 'channels') setSelectedChannel(null);

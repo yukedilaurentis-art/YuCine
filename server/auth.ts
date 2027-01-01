@@ -96,6 +96,36 @@ export function verifyInternalStreamToken(
   }
 }
 
+export function issueInternalDriveToken(uid: string, fileId: string): string {
+  const exp = Math.floor(Date.now() / 1000) + 60 * 30; // 30 minutes
+  const payload = Buffer.from(JSON.stringify({ uid, fileId, exp, internalDrive: true }), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', EPHEMERAL_MEDIA_SECRET).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+export function verifyInternalDriveToken(token: string): { uid: string; fileId: string } | null {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 2) return null;
+    const [payload, sig] = parts;
+    const expected = crypto.createHmac('sha256', EPHEMERAL_MEDIA_SECRET).update(payload).digest('base64url');
+    const a = Buffer.from(sig);
+    const b = Buffer.from(expected);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      uid?: string;
+      fileId?: string;
+      exp?: number;
+      internalDrive?: boolean;
+    };
+    if (!parsed.internalDrive || !parsed.uid || !parsed.fileId || !parsed.exp) return null;
+    if (parsed.exp < Math.floor(Date.now() / 1000)) return null;
+    return { uid: parsed.uid, fileId: parsed.fileId };
+  } catch {
+    return null;
+  }
+}
+
 export async function requireFirebaseAuth(req: AuthedRequest, res: Response, next: NextFunction): Promise<void> {
   try {
     ensureAdminInit();

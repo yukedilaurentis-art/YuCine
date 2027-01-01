@@ -59,8 +59,8 @@ console.log('cabecalho-logo: ok (Buscar = md, ícone 30px, nome 21px, todas as t
 // fácil de tocar, sem mudar o navegador comum.
 {
   const css = readFileSync(new URL('../src/index.css', import.meta.url), 'utf8');
-  assert.ok(css.includes('--yc-safe-top: calc(env(safe-area-inset-top, 0px) + 18px)'));
-  assert.ok(css.includes('--yc-player-top: calc(env(safe-area-inset-top, 0px) + 14px)'));
+  assert.ok(css.includes('--yc-safe-top: calc(env(safe-area-inset-top, 0px) + 12px)'));
+  assert.ok(css.includes('--yc-player-top: calc(env(safe-area-inset-top, 0px) + 12px)'));
   assert.ok(css.includes('.yc-safe-header'));
 }
 
