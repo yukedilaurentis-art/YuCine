@@ -178,6 +178,18 @@ function normalizeSiteUrl(raw: string): { url: string; host: string } | null {
   }
 }
 
+// Chave do atalho de fonte de fora recém-adicionada. A fonte salva de
+// verdade volta como webSource (chave web-<id>); o alias abaixo faz o
+// favorito grudar nela assim que ela aparece, sem sumir da Favoritas.
+export function externalSourceSlug(url: string): string {
+  return normalized(url).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+}
+
+function sameSiteUrl(a: string, b: string): boolean {
+  const clean = (raw: string) => normalized(raw).replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '');
+  return clean(a) === clean(b);
+}
+
 function titleFromHost(host: string): string {
   const label = host.split('.')[0] || host;
   return label.charAt(0).toUpperCase() + label.slice(1);
@@ -224,6 +236,7 @@ interface SourceEntry {
   open: () => void;
   webSource?: WebSource;
   externalSource?: ExternalSourceShortcut;
+  favoriteAliases?: string[];
 }
 
 const SourceIcon: React.FC<{ entry: Pick<SourceEntry, 'name' | 'iconHost' | 'kind'>; size?: 'sm' | 'md' }> = ({
@@ -298,6 +311,8 @@ export const SourcesScreen: React.FC<SourcesScreenProps> = ({
   const [freeExpanded, setFreeExpanded] = useState(false);
   const [pendingInternalHost, setPendingInternalHost] = useState('');
   const pdfFileRef = useRef<HTMLInputElement | null>(null);
+  const favoriteLongPressRef = useRef(0);
+  const favoriteLongPressedRef = useRef('');
   const pendingTimerRef = useRef(0);
 
   const favoriteIds = favoriteSourceIds ?? localFavorites;
@@ -325,18 +340,28 @@ export const SourcesScreen: React.FC<SourcesScreenProps> = ({
     }
   }, [onOpenWebSource, pendingInternalHost, webSources]);
 
-  const toggleFavorite = (key: string) => {
-    onToggleFavoriteSource?.(key);
+  const toggleFavorite = (key: string, aliases: string[] = []) => {
+    const keys = [key, ...aliases];
+    const present = keys.filter((item) => favoriteSet.has(item));
+    if (present.length) {
+      // Desfavoritar remove a chave e qualquer alias dela.
+      present.forEach((item) => onToggleFavoriteSource?.(item));
+    } else {
+      onToggleFavoriteSource?.(key);
+    }
     if (favoriteSourceIds === undefined) {
       setLocalFavorites((previous) => {
-        const next = previous.includes(key)
-          ? previous.filter((item) => item !== key)
+        const next = previous.some((item) => keys.includes(item))
+          ? previous.filter((item) => !keys.includes(item))
           : [...previous, key];
         try { localStorage.setItem(FAVORITES_KEY, JSON.stringify(next)); } catch { /* ignore */ }
         return next;
       });
     }
   };
+
+  const isFavorite = (entry: SourceEntry) =>
+    [entry.key, ...(entry.favoriteAliases || [])].some((key) => favoriteSet.has(key));
 
   const toggleFavoritesMinimized = () => {
     setFavoritesMinimized((previous) => {
@@ -402,22 +427,27 @@ export const SourcesScreen: React.FC<SourcesScreenProps> = ({
         actionLabel: 'Abrir' as const,
         open: () => externalIntent ? openExternal(source.title, source.url) : onOpenWebSource(source),
         webSource: source,
+        favoriteAliases: externalIntent ? [`external-${externalSourceSlug(source.url)}`] : [],
       };
     }),
-    ...externalSources.map((source) => ({
-      key: `external-${source.id}`,
-      name: source.title,
-      detail: source.host,
-      host: source.host,
-      iconHost: source.host,
-      aliases: [source.host],
-      state: 'Fonte de fora',
-      kind: 'external' as const,
-      categories: ['external' as const, 'mine' as const],
-      actionLabel: 'Abrir' as const,
-      open: () => openExternal(source.title, source.url),
-      externalSource: source,
-    })),
+    ...externalSources
+      .filter((source) => !webSources.some((saved) =>
+        (saved.openMode === 'external' || saved.id.startsWith('web_ext_'))
+        && sameSiteUrl(saved.url, source.url)))
+      .map((source) => ({
+        key: `external-${source.id}`,
+        name: source.title,
+        detail: source.host,
+        host: source.host,
+        iconHost: source.host,
+        aliases: [source.host],
+        state: 'Fonte de fora',
+        kind: 'external' as const,
+        categories: ['external' as const, 'mine' as const],
+        actionLabel: 'Abrir' as const,
+        open: () => openExternal(source.title, source.url),
+        externalSource: source,
+      })),
     ...OFFICIAL_FREE_SITE_SOURCES.map((official) => ({
       key: `official-site-${official.id}`,
       name: official.title,
@@ -435,7 +465,7 @@ export const SourcesScreen: React.FC<SourcesScreenProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   ], [driveIndexingIds, externalSources, isGuest, onOpenOfficialSite, onOpenOfficialSource, onOpenTelegram, onOpenWebSource, sourcesRefreshing, telegramStatus, webSources]);
 
-  const favoriteEntries = entries.filter((entry) => favoriteSet.has(entry.key));
+  const favoriteEntries = entries.filter((entry) => isFavorite(entry));
   const mineEntries = entries.filter((entry) =>
     entry.key.startsWith('official-') && !entry.key.startsWith('official-site-')
     || entry.key === 'telegram'
@@ -473,26 +503,20 @@ export const SourcesScreen: React.FC<SourcesScreenProps> = ({
     }
     if (!onAddWebSource || addBusy) return;
     setAddBusy(true);
-    setStatusMsg('Carregando o catálogo desta fonte…');
+    setStatusMsg('Procurando vídeos');
     setPendingInternalHost(normalized(site.host));
     const res = await onAddWebSource(site.url, 'internal').catch(() => ({ ok: false }));
     if (!res.ok) {
-      window.clearTimeout(pendingTimerRef.current);
-      setPendingInternalHost('');
+      // Sem mensagem de falha: a fonte fica salva procurando sozinha
+      // e abre aqui quando entrar como catálogo.
       setAddBusy(false);
-      setStatusMsg('Não carregou como fonte interna');
+      setStatusMsg('Procurando vídeos');
       return;
     }
     window.clearTimeout(pendingTimerRef.current);
     pendingTimerRef.current = window.setTimeout(() => {
-      setPendingInternalHost((current) => {
-        if (current === normalized(site.host)) {
-          setAddBusy(false);
-          setStatusMsg('Não carregou como fonte interna');
-          return '';
-        }
-        return current;
-      });
+      setAddBusy(false);
+      setStatusMsg('Procurando vídeos');
     }, 20000);
   };
 
@@ -503,7 +527,7 @@ export const SourcesScreen: React.FC<SourcesScreenProps> = ({
       return;
     }
     const source: ExternalSourceShortcut = {
-      id: normalized(site.url).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''),
+      id: externalSourceSlug(site.url),
       title: titleFromHost(site.host),
       url: site.url,
       host: site.host,
@@ -550,7 +574,7 @@ export const SourcesScreen: React.FC<SourcesScreenProps> = ({
       setAddUrl('');
       setStatusMsg('Arquivo importado');
     } else {
-      setStatusMsg('Não consegui importar esse arquivo');
+      setStatusMsg('Procurando vídeos');
     }
   };
 
@@ -563,7 +587,7 @@ export const SourcesScreen: React.FC<SourcesScreenProps> = ({
   };
 
   const favoriteButton = (entry: SourceEntry) => {
-    const favorite = favoriteSet.has(entry.key);
+    const favorite = isFavorite(entry);
     return (
       <button
         type="button"
@@ -571,7 +595,7 @@ export const SourcesScreen: React.FC<SourcesScreenProps> = ({
         aria-pressed={favorite}
         onClick={(event) => {
           event.stopPropagation();
-          toggleFavorite(entry.key);
+          toggleFavorite(entry.key, entry.favoriteAliases);
         }}
         className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--yc-text)] active:scale-90 transition"
       >
@@ -822,27 +846,39 @@ export const SourcesScreen: React.FC<SourcesScreenProps> = ({
               favoriteEntries.length > 0 ? (
                 <div className="grid grid-cols-4 gap-x-2 gap-y-4 rounded-[24px] yc-glass-panel px-3 py-4">
                   {favoriteEntries.map((entry) => (
-                    <div key={entry.key} className="relative min-w-0">
-                      <button
-                        type="button"
-                        onClick={entry.open}
-                        className="flex w-full min-w-0 flex-col items-center gap-1.5 text-center active:scale-95 transition"
-                        aria-label={`${entry.actionLabel} ${entry.name}`}
-                      >
-                        <SourceIcon entry={entry} />
-                        <span className="block w-full truncate text-[11.5px] font-medium leading-tight text-[var(--yc-text)]">
-                          {entry.name}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`Desfavoritar ${entry.name}`}
-                        onClick={() => toggleFavorite(entry.key)}
-                        className="absolute -right-0.5 -top-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-black/55 backdrop-blur-md active:scale-90 transition"
-                      >
-                        <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-400" />
-                      </button>
-                    </div>
+                    <button
+                      key={entry.key}
+                      type="button"
+                      onClick={() => {
+                        if (favoriteLongPressedRef.current === entry.key) {
+                          favoriteLongPressedRef.current = '';
+                          return;
+                        }
+                        entry.open();
+                      }}
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        toggleFavorite(entry.key, entry.favoriteAliases);
+                      }}
+                      onPointerDown={() => {
+                        window.clearTimeout(favoriteLongPressRef.current);
+                        favoriteLongPressRef.current = window.setTimeout(() => {
+                          favoriteLongPressedRef.current = entry.key;
+                          toggleFavorite(entry.key, entry.favoriteAliases);
+                        }, 550);
+                      }}
+                      onPointerUp={() => window.clearTimeout(favoriteLongPressRef.current)}
+                      onPointerLeave={() => window.clearTimeout(favoriteLongPressRef.current)}
+                      onPointerCancel={() => window.clearTimeout(favoriteLongPressRef.current)}
+                      title="Segure para desfavoritar"
+                      className="flex min-w-0 flex-col items-center gap-1.5 text-center active:scale-95 transition"
+                      aria-label={`${entry.actionLabel} ${entry.name}. Segure para desfavoritar`}
+                    >
+                      <SourceIcon entry={entry} />
+                      <span className="block w-full truncate text-[11.5px] font-medium leading-tight text-[var(--yc-text)]">
+                        {entry.name}
+                      </span>
+                    </button>
                   ))}
                 </div>
               ) : (

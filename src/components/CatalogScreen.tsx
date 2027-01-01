@@ -194,6 +194,15 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
     return () => window.clearTimeout(timer);
   }, [playTarget?.videoKey, playTarget?.streamUrl]);
   const playStartAt = !isSeries && resumeEntry && playTarget ? resumeEntry.positionSec : undefined;
+  // A fonte que vai tocar nem sempre traz capa/backdrop próprios: o
+  // player usa a arte do card do catálogo atrás do loading até o
+  // primeiro frame, sem trocar capa manual nem a da fonte.
+  const withCatalogArt = (video: VideoItem): VideoItem => ({
+    ...video,
+    posterUrl: video.posterIsCustom ? video.posterUrl : video.posterUrl || item.posterUrl,
+    backdropUrl: video.backdropUrl || item.backdropUrl,
+  });
+  const playQueueWithArt = () => sourceQueue.map(withCatalogArt);
   useEffect(() => {
     if (!pendingCenterPlay) return;
     const t = window.setTimeout(() => { setPendingCenterPlay(false); setCenterPlaySawSearch(false); }, 65000);
@@ -204,7 +213,7 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
     if (!pendingCenterPlay || searchingSource || !centerPlaySawSearch) return;
     setPendingCenterPlay(false);
     setCenterPlaySawSearch(false);
-    if (playTarget) onWatch(playTarget, isSeries ? sourceQueue : undefined, playStartAt);
+    if (playTarget) onWatch(withCatalogArt(playTarget), isSeries ? playQueueWithArt() : undefined, playStartAt);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingCenterPlay, searchingSource, playTarget, centerPlaySawSearch]);
 
@@ -262,7 +271,7 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
               type="button"
               aria-label={isSeries && playTarget ? 'Assistir ao primeiro episódio' : playStartAt ? 'Continuar assistindo' : 'Assistir'}
               onClick={() => {
-                if (playTarget) onWatch(playTarget, isSeries ? sourceQueue : undefined, playStartAt);
+                if (playTarget) onWatch(withCatalogArt(playTarget), isSeries ? playQueueWithArt() : undefined, playStartAt);
                 else { setPendingCenterPlay(true); if (onSearchSource) onSearchSource(); else onWatch(item); }
               }}
               className="absolute left-1/2 top-1/2 flex h-16 w-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-white/30 bg-black/45 text-white backdrop-blur-xl transition active:scale-95"
@@ -421,7 +430,7 @@ export const CatalogScreen: React.FC<CatalogScreenProps> = ({
                 {selectedEpisodeData && (
                   <button
                     type="button"
-                    onClick={() => { if (selectedEpisodeSource) onWatch(selectedEpisodeSource, sourceQueue, resumeEpisode?.videoKey === selectedEpisodeSource.videoKey ? playStartAt : undefined); }}
+                    onClick={() => { if (selectedEpisodeSource) onWatch(withCatalogArt(selectedEpisodeSource), playQueueWithArt(), resumeEpisode?.videoKey === selectedEpisodeSource.videoKey ? playStartAt : undefined); }}
                     className="flex w-full items-center gap-3.5 rounded-3xl yc-surface p-3 text-left transition hover:opacity-90"
                   >
                     <span className="relative aspect-video w-[132px] shrink-0 overflow-hidden rounded-2xl border border-[var(--yc-border)]">

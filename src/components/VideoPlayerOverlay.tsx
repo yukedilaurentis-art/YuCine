@@ -23,7 +23,6 @@ import {
   episodeLabel,
   withoutTooShortVideos,
   youtubeVideoIdOf,
-  youtubeVideoIdsOf,
 } from '../lib/dedupe';
 import { VideoPoster } from './VideoPoster';
 import { EpisodeEditButton } from './EpisodeEdit';
@@ -130,6 +129,12 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   const [mutedAutoplay, setMutedAutoplay] = useState(false);
   const [transcodeOffsetSec, setTranscodeOffsetSec] = useState(0);
   const [loadingMedia, setLoadingMedia] = useState(true);
+  // Capa/backdrop ficam atrás do loading até o primeiro frame de
+  // verdade (playing/timeupdate/rVFC), não até o loadedmetadata.
+  const [firstFrameReady, setFirstFrameReady] = useState(false);
+  // Rodada de recarga do embed oficial quando ele não responde:
+  // muda só o parâmetro da URL, a chave do iframe continua estável.
+  const [embedRetry, setEmbedRetry] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [nativeFullscreen, setNativeFullscreen] = useState(false);
   const pseudoFullscreenRef = useRef(false);
@@ -152,6 +157,22 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   const playPendingRef = useRef(false);
   const formatErrorRef = useRef(false);
   const stallRef = useRef<{ at: number; pos: number }>({ at: Date.now(), pos: 0 });
+  // Autoplay com som e mudo recusados: marca para o watchdog trocar
+  // de rota em vez de ficar pausado no timestamp para sempre. Pausa
+  // intencional é userPausedRef, separada desta marca.
+  const autoplayRefusedRef = useRef(0);
+  const hasPlayedRef = useRef(false);
+  // Watchdog do embed oficial: quando começou, quando o iframe
+  // carregou (onLoad sozinho não confirma reprodução), desde quando
+  // está bufferizando/pausado sem ser escolha da pessoa e se já foi
+  // confirmado tocando/apresentado.
+  const embedSinceRef = useRef(0);
+  const embedFrameLoadedAtRef = useRef(0);
+  const embedStuckSinceRef = useRef(0);
+  const embedConfirmedRef = useRef(false);
+  const embedPlayRetryAtRef = useRef(0);
+  const embedRetryStartRef = useRef(0);
+  const watchdogTickRef = useRef(0);
   const [miniSide, setMiniSide] = useState<'left' | 'right'>(() => {
     try { return localStorage.getItem('yucine-mini-side') === 'left' ? 'left' : 'right'; } catch { return 'right'; }
   });
@@ -271,8 +292,11 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   // 'youtube', desde que a reprodução seja o embed oficial dele.
   const isYouTube = /^[A-Za-z0-9_-]{11}$/.test(youtubeVideoId)
     && (video.source === 'youtube' || /youtube(?:-nocookie)?\.com\/embed\//.test(resolvedSrc));
+  // Recarga do embed por watchdog volta da posição em que travou,
+  // não do começo nem do startAt antigo.
+  const embedStartSec = embedRetry > 0 ? embedRetryStartRef.current : startAt;
   const youtubeEmbedSrc = isYouTube
-    ? `https://www.youtube-nocookie.com/embed/${youtubeVideoId}?autoplay=1&playsinline=1&rel=0&enablejsapi=1&controls=0&hl=pt-BR${startAt > 2 ? `&start=${Math.floor(startAt)}` : ''}${typeof window !== 'undefined' ? `&origin=${encodeURIComponent(window.location.origin)}` : ''}`
+    ? `https://www.youtube-nocookie.com/embed/${youtubeVideoId}?autoplay=1&playsinline=1&rel=0&enablejsapi=1&controls=0&hl=pt-BR${embedStartSec > 2 ? `&start=${Math.floor(embedStartSec)}` : ''}${embedRetry > 0 ? `&ycr=${embedRetry}` : ''}${typeof window !== 'undefined' ? `&origin=${encodeURIComponent(window.location.origin)}` : ''}`
     : '';
   // Fontes oficiais fixas (YouTube/Dailymotion/PeerTube): reprodução só
   // pelo embed oficial dentro da área do YuCine. Nada de baixar, extrair
@@ -304,9 +328,10 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
             if (officialSourceName === 'Dailymotion') {
               const id = url.pathname.match(/\/(?:embed\/video|video)\/([a-z0-9]+)/i)?.[1]
                 || url.searchParams.get('video') || '';
-              if (id) return `https://www.dailymotion.com/embed/video/${id}?autoplay=1&mute=0`;
+              if (id) return `https://www.dailymotion.com/embed/video/${id}?autoplay=1&mute=0${embedRetry > 0 ? `&ycr=${embedRetry}` : ''}`;
             }
             if (!url.searchParams.has('autoplay')) url.searchParams.set('autoplay', '1');
+            if (embedRetry > 0) url.searchParams.set('ycr', String(embedRetry));
             return url.toString();
           } catch { return officialEmbedCandidate; }
         })()
@@ -366,16 +391,20 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     withoutTooShortVideos(queue.flatMap((v) => (v.episodes?.length ? v.episodes : [v]))),
     video.videoKey
   );
-  const currentQueueIdx = visibleQueue.findIndex((v) => v.videoKey === video.videoKey);
-  const isSeriesQueue = Boolean(video.seriesKey && video.episodeNumber)
-    && visibleQueue.some((v) => v.seriesKey === video.seriesKey && v.videoKey !== video.videoKey);
-  const currentYoutubeIds = new Set(youtubeVideoIdsOf(video));
-  const related = (isSeriesQueue
-    ? visibleQueue.slice(currentQueueIdx + 1).filter((v) => v.seriesKey === video.seriesKey)
-    : currentQueueIdx >= 0
-      ? [...visibleQueue.slice(currentQueueIdx + 1), ...visibleQueue.slice(0, currentQueueIdx)].slice(0, 20)
-      : visibleQueue.filter((v) => v.videoKey !== video.videoKey).slice(0, 20)
-  ).filter((v) => !youtubeVideoIdsOf(v).some((id) => currentYoutubeIds.has(id)));
+  // Próximo/auto-next é só o próximo episódio real da mesma série:
+  // filme que acaba não pula para recomendação da fila, e episódio
+  // fora de ordem na fila não vira "próximo" só por estar depois.
+  const nextEpisode = video.seriesKey && video.episodeNumber
+    ? visibleQueue
+      .filter((candidate) => candidate.seriesKey === video.seriesKey
+        && candidate.videoKey !== video.videoKey
+        && Boolean(candidate.episodeNumber)
+        && ((candidate.seasonNumber || 1) > (video.seasonNumber || 1)
+          || ((candidate.seasonNumber || 1) === (video.seasonNumber || 1)
+            && (candidate.episodeNumber || 0) > (video.episodeNumber || 0))))
+      .sort((a, b) => (a.seasonNumber || 1) - (b.seasonNumber || 1)
+        || (a.episodeNumber || 0) - (b.episodeNumber || 0))[0]
+    : undefined;
   const alternatives = video.alternatives || [];
   const ownYoutubeId = youtubeVideoIdOf({ ...video, alternatives: undefined, linkedSource: undefined });
   const otherSources = dedupeByYouTubeVideoId(
@@ -411,11 +440,25 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     youtubeReadyRef.current = false;
     playPendingRef.current = false;
     formatErrorRef.current = false;
+    autoplayRefusedRef.current = 0;
+    hasPlayedRef.current = false;
+    setFirstFrameReady(false);
+    setEmbedRetry(0);
+    embedRetryStartRef.current = 0;
+    embedSinceRef.current = Date.now();
+    embedFrameLoadedAtRef.current = 0;
+    embedStuckSinceRef.current = 0;
+    embedConfirmedRef.current = false;
+    embedPlayRetryAtRef.current = 0;
     stallRef.current = { at: Date.now(), pos: startAt || 0 };
     setTranscodeOffsetSec(initialStartsTranscode && startAt > 2 ? Math.floor(startAt) : 0);
     setCurrentTime(startAt || 0);
     setDuration(video.duration || 0);
   }, [video.videoKey, resolvedSrc, startAt, video.duration]);
+
+  // Fonte/qualidade/rodada nova: capa atrás do loading de novo até
+  // o primeiro frame dessa fonte aparecer.
+  useEffect(() => { setFirstFrameReady(false); }, [activeSrc]);
 
   const playbackPosition = () => {
     const el = videoRef.current;
@@ -434,12 +477,23 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
     el.controls = false;
     playPendingRef.current = true;
     void el.play()
+      .then(() => { autoplayRefusedRef.current = 0; })
       .catch(() => {
         // Gesto perdido na busca/token: toca mudo na hora, nunca
         // fica só no timestamp; toque no play/volume devolve o som.
+        if (videoRef.current !== el || userPausedRef.current) return undefined;
         el.muted = true;
         setMutedAutoplay(true);
-        return el.play().catch(() => undefined);
+        return el.play()
+          .then(() => { autoplayRefusedRef.current = 0; })
+          .catch(() => {
+            // Som e mudo recusados: não é pausa da pessoa. Marca
+            // para o watchdog recuperar (outra rota/fonte) em vez
+            // de deixar pausado travado com readyState alto.
+            if (videoRef.current === el && !userPausedRef.current && el.paused) {
+              autoplayRefusedRef.current = Date.now();
+            }
+          });
       })
       .finally(() => { playPendingRef.current = false; });
   };
@@ -447,19 +501,42 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   // Recuperacao automatica: redeploy do servidor, token vencido/invalido ou
   // falha passageira nao podem cair direto na tela de erro. Renova o token,
   // espera o servidor voltar, tenta transcode e so depois fonte alternativa.
-  const scheduleRecovery = (immediate = false) => {
+  const scheduleRecovery = (immediate = false, embedReason: 'watchdog' | 'error' = 'watchdog') => {
     if (isOfficialEmbed) {
+      // Embed oficial travado/sem resposta nunca fica em loading
+      // infinito: watchdog recarrega o embed uma vez da posição,
+      // erro do player troca para fonte alternativa, e só depois
+      // das rodadas mostra a saída para o site oficial.
       const nextAlternative = otherSources.find((alt) => !triedAlternativeKeysRef.current.has(alt.videoKey));
-      if (nextAlternative) {
+      const reloadEmbed = () => {
+        embedRetryStartRef.current = playbackPosition();
+        embedSinceRef.current = Date.now();
+        embedFrameLoadedAtRef.current = 0;
+        embedStuckSinceRef.current = 0;
+        embedConfirmedRef.current = false;
+        embedPlayRetryAtRef.current = 0;
+        youtubeReadyRef.current = false;
+        hasPlayedRef.current = false;
+        setYoutubeError(false);
+        setLoadingMedia(true);
+        setControlsVisible(true);
+        setEmbedRetry((value) => value + 1);
+      };
+      if (embedReason === 'watchdog' && embedRetry < 1) {
+        reloadEmbed();
+      } else if (nextAlternative) {
         triedAlternativeKeysRef.current.add(nextAlternative.videoKey);
         recoverySwitchRef.current = true;
         onSwitchSource(nextAlternative, playbackPosition());
+      } else if (embedRetry < 2) {
+        reloadEmbed();
       } else {
         setLoadingMedia(false);
         setYoutubeError(true);
       }
       return;
     }
+    autoplayRefusedRef.current = 0;
     if (recoveryInFlightRef.current || recoveryTimerRef.current) return;
     const attempt = recoveryAttemptsRef.current;
     const pos = playbackPosition();
@@ -542,29 +619,115 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   useEffect(() => {
     if (!activeSrc || isOfficialEmbed) return;
     stallRef.current = { at: Date.now(), pos: currentTime };
+    watchdogTickRef.current = Date.now();
     const timer = window.setInterval(() => {
       const el = videoRef.current;
-      if (!el || userPausedRef.current) return;
-      const pos = useTranscodeMode ? transcodeOffsetSec + (el.currentTime || 0) : el.currentTime || 0;
-      if (pos > stallRef.current.pos + 0.25) {
-        stallRef.current = { at: Date.now(), pos };
+      const now = Date.now();
+      // Aba/app em segundo plano congela timers e o vídeo: o tempo
+      // escondido não conta como travamento ao voltar.
+      const tickGap = now - watchdogTickRef.current;
+      watchdogTickRef.current = now;
+      if (document.visibilityState === 'hidden') {
+        stallRef.current = { at: stallRef.current.at + 1000, pos: stallRef.current.pos };
         return;
       }
-      const stuckMs = Date.now() - stallRef.current.at;
+      if (tickGap > 2500) stallRef.current.at += tickGap - 1000;
+      if (!el || userPausedRef.current || el.ended) return;
+      const pos = useTranscodeMode ? transcodeOffsetSec + (el.currentTime || 0) : el.currentTime || 0;
+      if (pos > stallRef.current.pos + 0.25) {
+        stallRef.current = { at: now, pos };
+        return;
+      }
+      const stuckMs = now - stallRef.current.at;
       const notStarted = pos < 0.25 && el.readyState < 3;
+      // Buraco antigo: pausado travado com readyState>=3 (inclusive
+      // posição>=0,25) ou autoplay som+mudo recusados não entrava em
+      // nenhuma condição e ficava no timestamp. Pausa intencional é
+      // userPausedRef e já saiu acima; aqui é pausa sem escolha.
+      const pausedReadyStuck = el.paused && el.readyState >= 3 && stuckMs > 5000;
+      const autoplayRefusedStuck = el.paused && autoplayRefusedRef.current > 0
+        && now - autoplayRefusedRef.current > 2000;
       // Início pelo Telegram leva segundos até o primeiro trecho:
       // interromper em 3,5s e trocar a fonte reiniciava o download
       // em ciclo e nada reproduzia. Graça de 15s no início, 10s
       // travado no meio; erro de verdade entra pelo onError.
-      if ((notStarted && stuckMs > 15000) || (!el.paused && pos >= 0.25 && stuckMs > 8000)) {
-        stallRef.current = { at: Date.now(), pos };
-        if (el.paused && el.readyState >= 2) attemptPlay(el);
+      if ((notStarted && stuckMs > 15000) || (!el.paused && pos >= 0.25 && stuckMs > 8000)
+        || pausedReadyStuck || autoplayRefusedStuck) {
+        stallRef.current = { at: now, pos };
+        if (el.paused && !autoplayRefusedRef.current && el.readyState >= 2) attemptPlay(el);
         else scheduleRecovery(true);
       }
     }, 1000);
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeSrc, useTranscodeMode, transcodeOffsetSec]);
+
+  // Watchdog do embed oficial (YouTube/Dailymotion/PeerTube):
+  // bufferizando ou sem resposta por tempo demais dispara a mesma
+  // recuperação (recarregar da posição -> alternativa -> saída),
+  // nunca loading infinito. YouTube responde pela API oficial;
+  // Dailymotion/PeerTube são cross-origin sem estado legível aqui,
+  // então onLoad sozinho não marca carregado: só depois de uma
+  // graça com o player oficial apresentado o loading sai, e iframe
+  // que nem carrega cai na recuperação.
+  useEffect(() => {
+    if (!isOfficialEmbed) return;
+    if (!embedSinceRef.current) embedSinceRef.current = Date.now();
+    watchdogTickRef.current = Date.now();
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      const tickGap = now - watchdogTickRef.current;
+      watchdogTickRef.current = now;
+      if (document.visibilityState === 'hidden') {
+        embedSinceRef.current += 1000;
+        if (embedStuckSinceRef.current) embedStuckSinceRef.current += 1000;
+        if (embedFrameLoadedAtRef.current) embedFrameLoadedAtRef.current += 1000;
+        return;
+      }
+      if (tickGap > 2500) {
+        const shift = tickGap - 1000;
+        embedSinceRef.current += shift;
+        if (embedStuckSinceRef.current) embedStuckSinceRef.current += shift;
+        if (embedFrameLoadedAtRef.current) embedFrameLoadedAtRef.current += shift;
+      }
+      if (youtubeError || userPausedRef.current) return;
+      if (isYouTube) {
+        const stuckMs = embedStuckSinceRef.current ? now - embedStuckSinceRef.current : 0;
+        // Pausado sem ser escolha (autoplay recusado/cued): tenta
+        // play pela API uma vez antes de trocar de rota.
+        if (stuckMs > 4000 && !hasPlayedRef.current && !embedPlayRetryAtRef.current) {
+          embedPlayRetryAtRef.current = now;
+          youtubeCommand('playVideo');
+          return;
+        }
+        if (stuckMs > 12000) {
+          embedStuckSinceRef.current = now;
+          scheduleRecovery(true, 'watchdog');
+          return;
+        }
+        if (!youtubeReadyRef.current && now - embedSinceRef.current > 15000) {
+          embedSinceRef.current = now;
+          scheduleRecovery(true, 'watchdog');
+        }
+        return;
+      }
+      if (!embedFrameLoadedAtRef.current) {
+        if (now - embedSinceRef.current > 15000) {
+          embedSinceRef.current = now;
+          scheduleRecovery(true, 'watchdog');
+        }
+        return;
+      }
+      if (!embedConfirmedRef.current && now - embedFrameLoadedAtRef.current > 4000) {
+        embedConfirmedRef.current = true;
+        setFirstFrameReady(true);
+        setLoadingMedia(false);
+        showControls();
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOfficialEmbed, isYouTube, officialEmbedSrc, youtubeError]);
 
   useEffect(() => {
     const onFs = () => {
@@ -633,10 +796,12 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   // dependências: ele muda o tempo todo tocando e resetava o timer
   // para sempre. Pausado/carregando/erro/modal aberto não some.
   useEffect(() => {
-    if (!playing || loadingMedia || youtubeError || !controlsVisible || showOptions || showListsModal || showRatingModal || showChannelModal) return;
+    // Embed clicável não expõe playing: depois de confirmado e sem
+    // loading/erro, os controles dele somem igual aos demais.
+    if ((!playing && !isClickableOfficialEmbed) || loadingMedia || youtubeError || !controlsVisible || showOptions || showListsModal || showRatingModal || showChannelModal) return;
     const t = setTimeout(() => setControlsVisible(false), 2500);
     return () => clearTimeout(t);
-  }, [playing, loadingMedia, youtubeError, controlsVisible, controlsActivity, showOptions, showListsModal, showRatingModal, showChannelModal]);
+  }, [playing, isClickableOfficialEmbed, loadingMedia, youtubeError, controlsVisible, controlsActivity, showOptions, showListsModal, showRatingModal, showChannelModal]);
 
   // Media Session API for background playback & lock-screen controls
   useEffect(() => {
@@ -685,7 +850,7 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
       if (data.event === 'onError') {
         setPlaying(false);
         setControlsVisible(true);
-        scheduleRecovery(true);
+        scheduleRecovery(true, 'error');
         return;
       }
       const info = (data.info && typeof data.info === 'object')
@@ -709,22 +874,35 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
       // -1 ainda não começou.
       if (state === 1) {
         userPausedRef.current = false;
+        hasPlayedRef.current = true;
+        embedConfirmedRef.current = true;
+        embedStuckSinceRef.current = 0;
+        setFirstFrameReady(true);
         setPlaying(true);
         setLoadingMedia(false);
         onPlayStateChange(true, dur > 0 ? (ct / dur) * 100 : 0);
       } else if (state === 2 || state === 5) {
-        // Pausa antes do onReady é só o estado inicial, não escolha
-        // da pessoa: não pode cancelar o play de abertura.
-        if (state === 2 && youtubeReadyRef.current) userPausedRef.current = true;
+        // Pausa antes de tocar (autoplay recusado/cued) não é
+        // escolha da pessoa: só vira pausa intencional depois de
+        // já ter tocado ou avançado; antes disso o watchdog tenta
+        // play de novo e depois recupera, sem loading infinito.
+        const intentionalPause = userPausedRef.current || hasPlayedRef.current || ct > 0.25;
+        if (state === 2 && youtubeReadyRef.current && intentionalPause) userPausedRef.current = true;
+        if (!intentionalPause && !embedStuckSinceRef.current) embedStuckSinceRef.current = Date.now();
+        if (intentionalPause) embedStuckSinceRef.current = 0;
         setPlaying(false);
         setControlsVisible(true);
         setLoadingMedia(false);
         onPlayStateChange(false, dur > 0 ? (ct / dur) * 100 : 0);
         if (ct > 2 && dur > 0) onProgress(ct, dur);
       } else if (state === 3 || state === -1) {
+        // Bufferizando/não começou: marca o início para o watchdog
+        // recuperar se passar do prazo, em vez de spinner eterno.
+        if (!userPausedRef.current && !embedStuckSinceRef.current) embedStuckSinceRef.current = Date.now();
         setLoadingMedia(true);
         setControlsVisible(true);
       } else if (state === 0) {
+        embedStuckSinceRef.current = 0;
         setPlaying(false);
         setLoadingMedia(false);
         handleEnded();
@@ -892,11 +1070,33 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
   const handleEnded = () => {
     setPlaying(false);
     onProgress(duration || video.duration, duration || video.duration);
-    if (autoNext && related.length > 0) {
-      onSelectVideo(related[0]);
+    // Auto-next só para o próximo episódio real da série; filme
+    // terminado fica parado, nunca pula para recomendação.
+    if (autoNext && nextEpisode) {
+      onSelectVideo(nextEpisode);
     }
   };
 
+
+  // Trocar qualidade preserva a posição e mostra loading (com capa
+  // atrás) até o primeiro frame da nova qualidade: sem isso o
+  // <video> remontava do zero e parecia que o filme reiniciou.
+  const handleSelectQuality = (url: string) => {
+    setShowOptions(false);
+    if (!url || url === selectedQualityUrl || url === activeSrc) return;
+    const pos = playbackPosition();
+    recoveryPositionRef.current = pos;
+    pendingSeekRef.current = pos;
+    appliedStartRef.current = false;
+    recoveryAttemptsRef.current = 0;
+    autoplayRefusedRef.current = 0;
+    setSrcOverride('');
+    if (useTranscodeMode) setTranscodeOffsetSec(Math.floor(pos));
+    setLoadingMedia(true);
+    setFirstFrameReady(false);
+    showControls();
+    setSelectedQualityUrl(url);
+  };
 
   const handleSelectChannelOption = (option: VideoSourceOption) => {
     const pos = useTranscodeMode
@@ -917,10 +1117,10 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
 
   const pct = duration > 0 ? (currentTime / duration) * 100 : 0;
 
-  // Adianta o comeco do proximo video da fila
+  // Adianta o começo só do próximo episódio real, não de recomendação
   useEffect(() => {
-    if (related[0] && related[0].source !== 'youtube') {
-      const timer = window.setTimeout(() => prefetchVideoStart(related[0].streamUrl), 4000);
+    if (nextEpisode && nextEpisode.source !== 'youtube') {
+      const timer = window.setTimeout(() => prefetchVideoStart(nextEpisode.streamUrl), 4000);
       return () => window.clearTimeout(timer);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -972,8 +1172,9 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
               : 'relative h-full w-full overflow-hidden rounded-2xl border border-white/20 bg-black shadow-2xl shadow-black/60'
           }
         >
-          {loadingMedia && video.posterUrl && (
-            <img src={video.posterUrl} alt="" referrerPolicy="no-referrer" className="absolute inset-0 h-full w-full object-cover" />
+          {((loadingMedia && video.posterUrl) || (loadingMedia && video.backdropUrl)
+            || (!firstFrameReady && (video.backdropUrl || video.posterUrl))) && (
+            <img src={video.backdropUrl || video.posterUrl} alt="" referrerPolicy="no-referrer" className="absolute inset-0 h-full w-full object-cover" />
           )}
           {isOfficialEmbed ? (
             <iframe
@@ -987,9 +1188,12 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
               allowFullScreen
               referrerPolicy="strict-origin-when-cross-origin"
               onLoad={() => {
-                // YouTube: carregado só quando o estado real disser
-                // tocando/pausado; iframe pronto ainda pode bufferizar.
-                if (!isYouTube) setLoadingMedia(false);
+                // onLoad de iframe não marca carregado sozinho:
+                // YouTube confirma pelo estado real da API;
+                // Dailymotion/PeerTube confirmam depois da graça do
+                // watchdog com o player oficial apresentado. Aqui só
+                // registra quando o iframe respondeu.
+                embedFrameLoadedAtRef.current = Date.now();
                 if (isYouTube) {
                   try {
                     youtubeFrameRef.current?.contentWindow?.postMessage(
@@ -1019,9 +1223,11 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
                 const metaDur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
                 const effectiveDur = video.duration > 0 ? Math.max(video.duration, metaDur) : metaDur;
                 setDuration(effectiveDur);
-                setLoadingMedia(false);
+                // loadedmetadata não é primeiro frame: capa e
+                // loading continuam até canplay/playing.
                 const seekTarget = pendingSeekRef.current ?? (!appliedStartRef.current ? startAt : 0);
-                if (!useTranscodeMode && seekTarget > 2 && effectiveDur > seekTarget + 2) {
+                if (!useTranscodeMode && seekTarget > 2
+                  && (effectiveDur <= 0 || effectiveDur > seekTarget + 2)) {
                   el.currentTime = seekTarget;
                 }
                 if (seekTarget > 0) appliedStartRef.current = true;
@@ -1029,12 +1235,25 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
                 el.playbackRate = speed;
                 attemptPlay(el);
               }}
-              onLoadedData={(e) => { setLoadingMedia(false); attemptPlay(e.currentTarget); }}
+              onLoadedData={(e) => {
+                const el = e.currentTarget as HTMLVideoElement & {
+                  requestVideoFrameCallback?: (cb: () => void) => number;
+                };
+                setLoadingMedia(false);
+                // Frame apresentado de verdade tira a capa; sem
+                // rVFC, quem tira é o onPlaying/onSeeked.
+                try { el.requestVideoFrameCallback?.(() => setFirstFrameReady(true)); } catch { /* onPlaying cobre */ }
+                attemptPlay(el);
+              }}
               onCanPlay={(e) => { setLoadingMedia(false); attemptPlay(e.currentTarget); }}
               onCanPlayThrough={() => setLoadingMedia(false)}
+              onSeeked={(e) => { if (e.currentTarget.readyState >= 2) setFirstFrameReady(true); }}
               onWaiting={() => { setLoadingMedia(true); setControlsVisible(true); }}
               onPlaying={() => {
                 setLoadingMedia(false);
+                setFirstFrameReady(true);
+                hasPlayedRef.current = true;
+                autoplayRefusedRef.current = 0;
                 if (!stableSinceRef.current) stableSinceRef.current = Date.now();
               }}
               onPlay={() => {
@@ -1154,17 +1373,29 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
             </div>
           )}
 
+          {/* Embed clicável com controles escondidos: faixa fina no
+              topo traz logo/minimizar/tela cheia de volta, já que o
+              toque dentro do iframe oficial não chega aqui. */}
+          {isExpanded && isClickableOfficialEmbed && !controlsVisible && !loadingMedia && !youtubeError && (
+            <button
+              type="button"
+              aria-label="Mostrar controles"
+              onClick={(e) => { e.stopPropagation(); showControls(); }}
+              className="absolute inset-x-0 top-0 z-40 h-12 w-full cursor-pointer bg-transparent"
+            />
+          )}
+
           {isExpanded && (
             <PlayerControls
               playing={playing}
               currentTime={currentTime}
               duration={duration}
               visible={controlsVisible}
-              hasNext={Boolean(related[0])}
+              hasNext={Boolean(nextEpisode)}
               onTogglePlay={togglePlay}
               onSeekBy={seekBy}
               onScrub={handleScrub}
-              onNext={() => related[0] && onSelectVideo(related[0])}
+              onNext={() => nextEpisode && onSelectVideo(nextEpisode)}
               onMinimize={onMinimize}
               onCast={handleCast}
               onFullscreen={handleFullscreen}
@@ -1257,12 +1488,9 @@ export const VideoPlayerOverlay: React.FC<VideoPlayerOverlayProps> = ({
                     <button
                       key={q.label}
                       type="button"
-                      onClick={() => {
-                        setSelectedQualityUrl(q.url);
-                        setShowOptions(false);
-                      }}
+                      onClick={() => handleSelectQuality(q.url)}
                       className={`h-9 rounded-xl px-3 text-[13px] font-medium ${
-                        activeSrc === q.url ? 'bg-violet-600 text-white' : 'yc-surface text-[var(--yc-text)]'
+                        activeSrc === q.url || selectedQualityUrl === q.url ? 'bg-violet-600 text-white' : 'yc-surface text-[var(--yc-text)]'
                       }`}
                     >
                       {q.label}

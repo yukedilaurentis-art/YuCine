@@ -123,6 +123,25 @@ export const OfficialSourceScreen: React.FC<OfficialSourceScreenProps> = ({
     void loadPage(true, debouncedQuery, seq);
   }, [debouncedQuery, loadPage]);
 
+  // Falha de leitura não vira mensagem: estado discreto e nova
+  // tentativa sozinha, espaçando até 30s.
+  const retryAttemptRef = useRef(0);
+  useEffect(() => {
+    if (!failed) {
+      retryAttemptRef.current = 0;
+      return;
+    }
+    if (loading) return;
+    const delay = Math.min(30000, 4000 * (retryAttemptRef.current + 1));
+    const timer = window.setTimeout(() => {
+      retryAttemptRef.current += 1;
+      stateRef.current.done = false;
+      stateRef.current.cursor = null;
+      void loadPage(true, debouncedQuery, stateRef.current.seq);
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [debouncedQuery, failed, loadPage, loading]);
+
   const displayItems = useMemo(() => {
     const grouped = groupDuplicateVideos(rawItems, true);
     const linked = linkSourceItems(grouped, catalogItems, seriesOverrides);
@@ -246,11 +265,9 @@ export const OfficialSourceScreen: React.FC<OfficialSourceScreenProps> = ({
             ) : (
               <>
                 <p className="text-[15px] font-semibold text-[var(--yc-text)]">
-                  {debouncedQuery
+                  {debouncedQuery && !failed
                     ? `Nada com esse nome no ${sourceName}`
-                    : failed
-                      ? `Não consegui carregar o ${sourceName} agora`
-                      : `Nenhum filme ou série completo no ${sourceName}`}
+                    : 'Procurando vídeos'}
                 </p>
                 <p className="mt-1 text-[13px] yc-muted">
                   Só entram filmes e séries completos, sem vídeo curto.
@@ -266,21 +283,25 @@ export const OfficialSourceScreen: React.FC<OfficialSourceScreenProps> = ({
 
 // Navegador interno: só entra quando a pessoa escolhe uma fonte de
 // fora. Literalmente qualquer site público abre aqui dentro:
-// - site que aceita iframe abre direto (sessão/cache do navegador);
-// - site que bloqueia iframe (X-Frame-Options/CSP, ex. Mercado Play,
-//   WeTV, Tubi, YouTube) abre pelo proxy do servidor, em iframe
-//   sandbox de origem opaca, com cookies/storage guardados no
-//   servidor por usuário. Sem tela nem mensagem de bloqueio.
+// - site que aceita iframe abre direto (sessão/cache do navegador),
+//   em sandbox sem navegação da janela de cima (frame-busting não
+//   joga a pessoa para fora) e sem popup escapando do sandbox;
+// - site que bloqueia iframe, host de login que bloqueia frame ou
+//   página direta em branco/sem carregar cai sozinho para o proxy do
+//   servidor, em iframe sandbox de origem opaca, com cookies/storage
+//   guardados no servidor por usuário. Sem tela nem mensagem disso.
 // - vídeo do YouTube abre pelo embed oficial dentro da tela.
-// "Abrir site" é só um botãozinho no cabeçalho, último recurso para
-// DRM/captcha/login que o próprio site impõe.
+// "Abrir site" é só um botãozinho no cabeçalho, último recurso.
 //
-// Cabeçalho: botãozinho lateral sempre visível oculta/mostra (tela
-// cheia limpa), deslizar a mão para cima esconde e para baixo traz de
-// volta, play no vídeo esconde sozinho. Cabeçalho e conteúdo do site
-// respeitam a barra de notificação (safe-area): o site começa abaixo
-// dela e abaixo do cabeçalho visível, sem corte no topo nem
-// deslocamento para baixo; logo no mesmo tamanho da aba Buscar.
+// Voltar usa o histórico real do site (página cheia e SPA avisadas
+// pelo shim); sair só sem histórico. Recarregar recarrega a página
+// atual do site, nunca a inicial. Nova aba/popup do site proxied
+// navega na mesma tela (shim); direto, popup fica no sandbox.
+//
+// Cabeçalho: botãozinho lateral sempre visível oculta/mostra, deslizar
+// a mão para cima esconde e para baixo traz de volta, play esconde
+// sozinho. Safe-area exata: sem faixa preta extra com o cabeçalho
+// oculto e insets laterais/inferior respeitados.
 export type OfficialSiteMode = 'iframe' | 'external';
 
 export interface OfficialSiteScreenProps {
@@ -313,20 +334,65 @@ function youtubeEmbedUrl(raw: string): string | null {
 
 type BrowserEngine = 'direct' | 'proxy' | 'embed';
 
+// Hosts conhecidos que aceitam iframe direto (sessão do navegador).
+const KNOWN_IFRAME_HOSTS = [
+  'pluto.tv', 'viki.com', 'iq.com', 'kocowa.com', 'libreflix.org',
+  'bandplay.com.br', 'sesc.digital', 'culturaplay.com.br',
+];
+
+// Hosts conhecidos cujo login/frame bloqueia abrir direto: vão para o
+// proxy sozinhos, sem esperar tela branca nem mostrar aviso.
+const KNOWN_PROXY_HOSTS = [
+  'accounts.google.com', 'youtube.com', 'netflix.com', 'primevideo.com',
+  'disneyplus.com', 'max.com', 'hbomax.com', 'globoplay.globo.com',
+  'open.spotify.com', 'facebook.com', 'instagram.com', 'x.com',
+  'twitter.com', 'tv.apple.com', 'paramountplus.com', 'crunchyroll.com',
+  'twitch.tv', 'mercadolivre.com.br', 'mercadolibre.com.br', 'wetv.vip',
+  'tubitv.com', 'plex.tv', 'rakuten.tv',
+];
+
+function hostMatches(host: string, list: string[]): boolean {
+  return list.some((known) => host === known || host.endsWith(`.${known}`));
+}
+
+function initialEngine(url: string, mode: OfficialSiteMode, embedUrl: string | null): BrowserEngine {
+  if (embedUrl) return 'embed';
+  if (mode === 'external') return 'proxy';
+  try {
+    const host = new URL(url).hostname.toLowerCase().replace(/^www\./, '');
+    if (hostMatches(host, KNOWN_PROXY_HOSTS)) return 'proxy';
+  } catch { /* direto tenta e cai para o proxy sozinho */ }
+  return 'direct';
+}
+
 export const OfficialSiteScreen: React.FC<OfficialSiteScreenProps> = ({ title, url, mode = 'iframe', onBack }) => {
   const embedUrl = useMemo(() => youtubeEmbedUrl(url), [url]);
-  const [engine, setEngine] = useState<BrowserEngine>(embedUrl ? 'embed' : mode === 'external' ? 'proxy' : 'direct');
+  const [engine, setEngine] = useState<BrowserEngine>(() => initialEngine(url, mode, embedUrl));
   const [proxyUrl, setProxyUrl] = useState('');
   const [loaded, setLoaded] = useState(false);
-  const [slow, setSlow] = useState(false);
   const [headerVisible, setHeaderVisible] = useState(true);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const hideTimerRef = useRef(0);
-  const loadCountRef = useRef(0);
   const ignoreNextLoadRef = useRef(false);
   const touchYRef = useRef<number | null>(null);
   const lastScrollYRef = useRef(0);
   const currentSrcRef = useRef('');
+  const currentUrlRef = useRef(url);
+  const navStackRef = useRef<string[]>([]);
+  const navIndexRef = useRef(0);
+  const pendingBackRef = useRef(false);
+  const backsRef = useRef(0);
+  const initialHistoryLengthRef = useRef(0);
+  const proxyAttemptsRef = useRef(0);
+  const loadedRef = useRef(false);
+  loadedRef.current = loaded;
+  // Sessão de navegação desta abertura: o sessionStorage do site
+  // persiste entre as páginas dela e nasce de novo na próxima abertura.
+  const sessionId = useMemo(
+    () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [url],
+  );
 
   const host = useMemo(() => {
     try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return url; }
@@ -355,6 +421,12 @@ export const OfficialSiteScreen: React.FC<OfficialSiteScreenProps> = ({ title, u
     else showHeader();
   }, [headerVisible, hideHeader, showHeader]);
 
+  const switchToProxy = useCallback(() => {
+    initialHistoryLengthRef.current = 0;
+    setLoaded(false);
+    setEngine((current) => (current === 'embed' ? current : 'proxy'));
+  }, []);
+
   // Sem a barra de navegação do app enquanto o navegador está aberto.
   useEffect(() => {
     document.body.classList.add('yc-internal-browser-open');
@@ -363,55 +435,87 @@ export const OfficialSiteScreen: React.FC<OfficialSiteScreenProps> = ({ title, u
 
   useEffect(() => {
     setLoaded(false);
-    setSlow(false);
-    setEngine(embedUrl ? 'embed' : mode === 'external' ? 'proxy' : 'direct');
+    setEngine(initialEngine(url, mode, embedUrl));
     setProxyUrl('');
-    loadCountRef.current = 0;
+    backsRef.current = 0;
+    pendingBackRef.current = false;
+    initialHistoryLengthRef.current = 0;
+    proxyAttemptsRef.current = 0;
+    navStackRef.current = [];
+    navIndexRef.current = 0;
+    currentUrlRef.current = url;
     lastScrollYRef.current = 0;
     showHeader();
-    const timer = window.setTimeout(() => setSlow(true), 10000);
-    return () => {
-      window.clearTimeout(timer);
-      window.clearTimeout(hideTimerRef.current);
-    };
+    return () => window.clearTimeout(hideTimerRef.current);
   }, [embedUrl, mode, showHeader, url]);
 
-  // Motor proxy: monta a URL do servidor com media token. Se o token
-  // não vier (sem conta), volta ao iframe direto em vez de travar.
+  // Motor proxy: monta a URL do servidor com media token + sessão de
+  // navegação. Token falhando tenta de novo sozinho antes de desistir
+  // para o direto.
   useEffect(() => {
     if (engine !== 'proxy' || proxyUrl) return;
     let cancelled = false;
-    void fetchBrowserProxyUrl(url).then((built) => {
-      if (cancelled) return;
-      if (built) {
-        currentSrcRef.current = built;
-        setProxyUrl(built);
-      } else {
-        setEngine('direct');
-      }
-    });
-    return () => { cancelled = true; };
-  }, [engine, proxyUrl, url]);
+    let timer = 0;
+    const attempt = () => {
+      void fetchBrowserProxyUrl(url).then((built) => {
+        if (cancelled) return;
+        if (built) {
+          const hashAt = built.indexOf('#');
+          const withSession = hashAt >= 0
+            ? `${built.slice(0, hashAt)}${built.slice(0, hashAt).includes('?') ? '&' : '?'}__ycbs=${encodeURIComponent(sessionId)}${built.slice(hashAt)}`
+            : `${built}${built.includes('?') ? '&' : '?'}__ycbs=${encodeURIComponent(sessionId)}`;
+          currentSrcRef.current = withSession;
+          setProxyUrl(withSession);
+          return;
+        }
+        proxyAttemptsRef.current += 1;
+        if (proxyAttemptsRef.current < 5) {
+          timer = window.setTimeout(attempt, 3000);
+        } else {
+          setEngine('direct');
+        }
+      });
+    };
+    attempt();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [engine, proxyUrl, sessionId, url]);
 
-  // Site desconhecido abrindo direto: se o probe confirmar bloqueio
-  // de frame, troca para o proxy na hora, sem mensagem nenhuma.
+  // Site desconhecido abrindo direto: probe confirmando bloqueio de
+  // frame troca para o proxy na hora, sem mensagem nenhuma.
   useEffect(() => {
     if (engine !== 'direct' || mode === 'external') return;
-    const knownIframeHosts = [
-      'pluto.tv', 'viki.com', 'iq.com', 'kocowa.com', 'libreflix.org',
-      'bandplay.com.br', 'sesc.digital', 'culturaplay.com.br',
-    ];
-    if (knownIframeHosts.some((known) => host === known || host.endsWith(`.${known}`))) return;
+    if (hostMatches(host, KNOWN_IFRAME_HOSTS)) return;
     const controller = new AbortController();
     void fetchSiteFrameProbe(url, controller.signal).then((probe) => {
-      if (probe?.frameBlocked) {
-        setLoaded(false);
-        setSlow(false);
-        setEngine('proxy');
-      }
+      if (probe?.frameBlocked) switchToProxy();
     });
     return () => controller.abort();
-  }, [engine, host, mode, url]);
+  }, [engine, host, mode, switchToProxy, url]);
+
+  // Direto em branco/sem load útil cai para o proxy sozinho.
+  useEffect(() => {
+    if (engine !== 'direct' || loaded) return;
+    const timer = window.setTimeout(() => {
+      if (!loadedRef.current) switchToProxy();
+    }, 6000);
+    return () => window.clearTimeout(timer);
+  }, [engine, loaded, switchToProxy, url]);
+
+  // Proxy/embed sem carregar tenta de novo sozinho, espaçado, sem
+  // botão nem texto de erro.
+  useEffect(() => {
+    if (engine === 'direct' || loaded) return;
+    const timer = window.setTimeout(() => {
+      if (loadedRef.current) return;
+      try {
+        iframeRef.current?.contentWindow?.history.go(0);
+      } catch { /* próxima tentativa espaçada */ }
+    }, 12000);
+    return () => window.clearTimeout(timer);
+  }, [engine, loaded, proxyUrl, url]);
 
   // Tocar no site (inclusive no play) tira o foco para o iframe: o
   // cabeçalho some sozinho e a tela fica limpa para assistir.
@@ -423,45 +527,114 @@ export const OfficialSiteScreen: React.FC<OfficialSiteScreenProps> = ({ title, u
     return () => window.removeEventListener('blur', onWindowBlur);
   }, [scheduleHide]);
 
-  // Página proxied avisa play/rolagem pelo shim (postMessage).
+  // Página proxied avisa play, rolagem e navegação real pelo shim.
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       if (event.source !== iframeRef.current?.contentWindow) return;
-      const type = (event.data as { type?: unknown } | null)?.type;
+      const data = event.data as {
+        type?: unknown; action?: unknown; url?: unknown; navType?: unknown;
+      } | null;
+      const type = data?.type;
       if (type === 'yucine-browser-play' || type === 'yucine-browser-scroll-down') hideHeader();
       else if (type === 'yucine-browser-scroll-up') showHeader();
+      else if (type === 'yucine-browser-nav' && typeof data?.url === 'string') {
+        const navUrl = data.url;
+        const action = String(data.action || 'load');
+        const stack = navStackRef.current;
+        const index = navIndexRef.current;
+        currentUrlRef.current = navUrl;
+        if (action === 'push') {
+          navStackRef.current = [...stack.slice(0, index + 1), navUrl];
+          navIndexRef.current = index + 1;
+        } else if (action === 'replace') {
+          navStackRef.current = stack.length ? stack.map((entry, i) => (i === index ? navUrl : entry)) : [navUrl];
+        } else if (action === 'pop') {
+          if (pendingBackRef.current) {
+            pendingBackRef.current = false;
+            navIndexRef.current = Math.max(0, index - 1);
+          } else if (navUrl === stack[index - 1]) {
+            navIndexRef.current = index - 1;
+          } else if (navUrl === stack[index + 1]) {
+            navIndexRef.current = index + 1;
+          } else if (stack.length) {
+            navStackRef.current = stack.map((entry, i) => (i === index ? navUrl : entry));
+          }
+        } else {
+          // load de página cheia (o shim avisa no DOMContentLoaded e
+          // de novo no load: a segunda vez é a mesma página).
+          if (pendingBackRef.current) {
+            pendingBackRef.current = false;
+            navIndexRef.current = Math.max(0, index - 1);
+          } else if (!stack.length) {
+            navStackRef.current = [navUrl];
+            navIndexRef.current = 0;
+          } else if (navUrl === stack[index]) {
+            // mesma página (aviso duplicado ou recarregar)
+          } else if (data.navType === 'reload') {
+            navStackRef.current = stack.map((entry, i) => (i === index ? navUrl : entry));
+          } else if (navUrl === stack[index - 1]) {
+            navIndexRef.current = index - 1;
+          } else {
+            navStackRef.current = [...stack.slice(0, index + 1), navUrl];
+            navIndexRef.current = index + 1;
+          }
+        }
+      }
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
   }, [hideHeader, showHeader]);
 
   const openOutside = () => {
-    window.open(url, '_blank', 'noopener,noreferrer');
+    window.open(currentUrlRef.current || url, '_blank', 'noopener,noreferrer');
   };
 
   const frameSrc = engine === 'embed' ? (embedUrl || url) : engine === 'proxy' ? proxyUrl : url;
 
-  // Recarrega sem remontar o iframe: remontar troca o contexto de
-  // armazenamento e pode derrubar login/sessão do site.
+  // Recarrega a página atual do site, nunca a inicial: history.go(0)
+  // do iframe recarrega a entrada atual do histórico dele (proxy,
+  // direto e embed), sem remontar nem voltar para a URL de abertura.
   const reloadSite = () => {
     setLoaded(false);
-    setSlow(false);
-    loadCountRef.current = 0;
     try {
-      if (iframeRef.current && frameSrc) iframeRef.current.src = frameSrc;
-    } catch { /* mantém como está */ }
+      iframeRef.current?.contentWindow?.history.go(0);
+    } catch {
+      try {
+        if (iframeRef.current && currentSrcRef.current) {
+          iframeRef.current.src = currentSrcRef.current;
+        }
+      } catch { /* tenta de novo sozinho */ }
+    }
     showHeader();
   };
 
   const handleBack = () => {
-    // Volta dentro do site quando ele já navegou; senão sai da tela.
-    // No proxy (origem opaca) history.back do iframe continua válido.
-    if (loadCountRef.current > 1) {
+    // Volta uma página do site quando houver histórico real dele
+    // (pilha avisada pelo shim, cargas cheias ou crescimento do
+    // history do iframe); sair só sem histórico.
+    let historyDelta = 0;
+    try {
+      const length = iframeRef.current?.contentWindow?.history.length || 0;
+      if (initialHistoryLengthRef.current && length) {
+        historyDelta = length - initialHistoryLengthRef.current;
+      }
+    } catch { /* vale a pilha do shim */ }
+    const depth = Math.max(
+      navIndexRef.current,
+      historyDelta - backsRef.current,
+    );
+    if (depth > 0) {
       try {
+        pendingBackRef.current = true;
         ignoreNextLoadRef.current = true;
+        backsRef.current += 1;
         iframeRef.current?.contentWindow?.history.back();
-        loadCountRef.current -= 1;
         showHeader();
+        // Se o site não sair do lugar, o próximo voltar não fica preso.
+        window.setTimeout(() => {
+          pendingBackRef.current = false;
+          ignoreNextLoadRef.current = false;
+        }, 2500);
         return;
       } catch { /* sai da tela abaixo */ }
     }
@@ -469,15 +642,29 @@ export const OfficialSiteScreen: React.FC<OfficialSiteScreenProps> = ({ title, u
   };
 
   const handleLoad = () => {
-    if (ignoreNextLoadRef.current) {
-      ignoreNextLoadRef.current = false;
-    } else {
-      loadCountRef.current += 1;
-    }
+    ignoreNextLoadRef.current = false;
+    try {
+      const length = iframeRef.current?.contentWindow?.history.length || 0;
+      if (length && !initialHistoryLengthRef.current) {
+        initialHistoryLengthRef.current = length;
+      }
+    } catch { /* outra origem sem leitura */ }
     setLoaded(true);
-    setSlow(false);
-    // Site da mesma origem (proxy sem sandbox não acontece; direto
-    // pode): rolagem e play escondem/trazem o cabeçalho.
+    // Direto que carregou em branco (documento acessível vazio ou
+    // about:blank no lugar do site) cai para o proxy sozinho.
+    if (engine === 'direct') {
+      window.setTimeout(() => {
+        if (loadedRef.current === false) return;
+        try {
+          const frameDocument = iframeRef.current?.contentDocument;
+          if (!frameDocument) return;
+          const blank = frameDocument.URL === 'about:blank'
+            || (!frameDocument.title && (frameDocument.body?.childElementCount || 0) === 0);
+          if (blank) switchToProxy();
+        } catch { /* outra origem de verdade: página carregou */ }
+      }, 900);
+    }
+    // Site da mesma origem: rolagem e play escondem/trazem o cabeçalho.
     try {
       const frameWindow = iframeRef.current?.contentWindow;
       const frameDocument = iframeRef.current?.contentDocument;
@@ -513,9 +700,25 @@ export const OfficialSiteScreen: React.FC<OfficialSiteScreenProps> = ({ title, u
     onTouchEnd: () => { touchYRef.current = null; },
   };
 
+  // Safe-area exata do navegador: topo sem os +18px das outras telas
+  // (sem faixa preta extra com cabeçalho oculto), laterais e inferior
+  // respeitados no conteúdo, no cabeçalho e no botão lateral.
+  const frameStyle: React.CSSProperties = {
+    top: headerVisible
+      ? 'calc(var(--yc-safe-top) + 65px)'
+      : 'var(--yc-safe-top)',
+    left: 'var(--yc-safe-left)',
+    right: 'var(--yc-safe-right)',
+    bottom: 'var(--yc-safe-bottom)',
+    width: 'calc(100% - var(--yc-safe-left) - var(--yc-safe-right))',
+    height: headerVisible
+      ? 'calc(100dvh - var(--yc-safe-top) - 65px - var(--yc-safe-bottom))'
+      : 'calc(100dvh - var(--yc-safe-top) - var(--yc-safe-bottom))',
+  };
+
   return (
     <div
-      className="fixed inset-0 z-50 bg-black yc-slide-in"
+      className="yc-internal-browser fixed inset-0 z-50 bg-black yc-slide-in"
       onWheel={(event) => {
         if (event.deltaY > 8) hideHeader();
         else if (event.deltaY < -8) showHeader();
@@ -540,22 +743,21 @@ export const OfficialSiteScreen: React.FC<OfficialSiteScreenProps> = ({ title, u
           name="yucine-internal-browser"
           loading="eager"
           data-yc-browser-frame="1"
-          className="absolute inset-x-0 bottom-0 w-full border-0 bg-black transition-[top,height] duration-300"
-          style={{
-            top: headerVisible
-              ? 'calc(var(--yc-safe-top) + 65px)'
-              : 'var(--yc-safe-top)',
-            height: headerVisible
-              ? 'calc(100dvh - var(--yc-safe-top) - 65px)'
-              : 'calc(100dvh - var(--yc-safe-top))',
-          }}
+          className="absolute border-0 bg-black transition-[top,height] duration-300"
+          style={frameStyle}
           // Vídeo de verdade dentro do site: autoplay, tela cheia,
-          // DRM (encrypted-media), PiP e sensores liberados. No proxy,
-          // sandbox SEM allow-same-origin isola o site do YuCine
-          // (origem opaca); cookies/storage dele ficam no servidor.
-          {...(engine === 'proxy'
-            ? { sandbox: 'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads allow-presentation' }
-            : {})}
+          // DRM (encrypted-media), PiP e sensores liberados. Sandbox
+          // sem allow-top-navigation: frame-busting não navega a
+          // janela de cima. No proxy, sem allow-same-origin (origem
+          // opaca, cookies/storage no servidor) e sem allow-popups:
+          // popup/nova aba navega na mesma tela pelo shim. Direto,
+          // allow-same-origin + allow-popups (sem escapar do sandbox)
+          // preservam sessão e login em popup quando o site aceita.
+          sandbox={engine === 'proxy'
+            ? 'allow-scripts allow-forms allow-modals allow-downloads allow-presentation'
+            : engine === 'embed'
+              ? 'allow-scripts allow-same-origin allow-presentation'
+              : 'allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads allow-presentation'}
           allow="autoplay; fullscreen; encrypted-media; picture-in-picture; accelerometer; gyroscope; clipboard-write; web-share; payment; storage-access; identity-credentials-get; publickey-credentials-get; publickey-credentials-create; local-network-access"
           allowFullScreen
           // @ts-expect-error atributos antigos de tela cheia do Safari
@@ -568,45 +770,17 @@ export const OfficialSiteScreen: React.FC<OfficialSiteScreenProps> = ({ title, u
       ) : (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black px-6 text-center">
           <Loader2 className="h-7 w-7 animate-spin text-white/70" />
-          <p className="text-[14px] font-semibold text-white">{title}</p>
+          <p className="text-[14px] font-semibold text-white" role="status">Procurando vídeos</p>
         </div>
       )}
 
       {frameSrc && !loaded && (
         <div
-          className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex flex-col items-center justify-center gap-3 bg-black/40 px-6 text-center transition-[top] duration-300"
-          style={{ top: headerVisible ? 'calc(var(--yc-safe-top) + 65px)' : 'var(--yc-safe-top)' }}
+          className="pointer-events-none absolute z-10 flex flex-col items-center justify-center gap-3 bg-black/40 px-6 text-center transition-[top,height] duration-300"
+          style={frameStyle}
         >
           <Loader2 className="h-7 w-7 animate-spin text-white/70" />
-          <p className="text-[14px] font-semibold text-white">{title}</p>
-          {slow && (
-            <div className="pointer-events-auto flex items-center gap-2">
-              <button
-                type="button"
-                onClick={reloadSite}
-                className="flex h-11 items-center gap-2 rounded-full bg-white px-5 text-[14px] font-bold text-black active:scale-95 transition"
-              >
-                <RotateCw className="h-4 w-4" />
-                Recarregar
-              </button>
-              <button
-                type="button"
-                onClick={openOutside}
-                className="flex h-11 items-center gap-2 rounded-full bg-white/10 px-5 text-[14px] font-semibold text-white active:scale-95 transition"
-              >
-                <ExternalLink className="h-4 w-4" />
-                Abrir site
-              </button>
-              <button
-                type="button"
-                onClick={onBack}
-                className="flex h-11 items-center gap-2 rounded-full bg-white/10 px-5 text-[14px] font-semibold text-white active:scale-95 transition"
-              >
-                <X className="h-4 w-4" />
-                Sair
-              </button>
-            </div>
-          )}
+          <p className="text-[14px] font-semibold text-white" role="status">Procurando vídeos</p>
         </div>
       )}
 
@@ -615,13 +789,15 @@ export const OfficialSiteScreen: React.FC<OfficialSiteScreenProps> = ({ title, u
       <div
         aria-hidden="true"
         data-yc-browser-gesture="left"
-        className="absolute bottom-0 left-0 top-0 z-30 w-3.5 touch-none"
+        className="absolute bottom-0 top-0 z-30 w-3.5 touch-none"
+        style={{ left: 'var(--yc-safe-left)' }}
         {...gestureHandlers}
       />
       <div
         aria-hidden="true"
         data-yc-browser-gesture="right"
-        className="absolute bottom-0 right-0 top-0 z-30 w-3.5 touch-none"
+        className="absolute bottom-0 top-0 z-30 w-3.5 touch-none"
+        style={{ right: 'var(--yc-safe-right)' }}
         {...gestureHandlers}
       />
       {!headerVisible && (
@@ -642,17 +818,22 @@ export const OfficialSiteScreen: React.FC<OfficialSiteScreenProps> = ({ title, u
         aria-label={headerVisible ? 'Ocultar cabeçalho' : 'Mostrar cabeçalho'}
         data-yc-browser-header-toggle="1"
         onClick={toggleHeader}
-        className="absolute right-1.5 top-1/2 z-40 flex h-14 w-9 -translate-y-1/2 touch-none items-center justify-center rounded-full border border-white/15 bg-black/45 text-white/85 shadow-[0_2px_14px_rgba(0,0,0,0.7)] backdrop-blur-md active:scale-95 transition"
+        className="absolute top-1/2 z-40 flex h-14 w-9 -translate-y-1/2 touch-none items-center justify-center rounded-full border border-white/15 bg-black/45 text-white/85 shadow-[0_2px_14px_rgba(0,0,0,0.7)] backdrop-blur-md active:scale-95 transition"
+        style={{ right: 'calc(var(--yc-safe-right) + 6px)' }}
         {...gestureHandlers}
       >
         {headerVisible ? <ChevronUp className="h-5 w-5" /> : <ChevronDown className="h-5 w-5" />}
       </button>
 
       <header
-        className={`absolute inset-x-0 top-0 z-40 border-b border-white/10 bg-black/75 px-3 pb-2.5 backdrop-blur-xl transition-all duration-300 sm:px-5 ${
+        className={`absolute inset-x-0 top-0 z-40 border-b border-white/10 bg-black/75 pb-2.5 backdrop-blur-xl transition-all duration-300 ${
           headerVisible ? 'translate-y-0 opacity-100' : 'pointer-events-none -translate-y-full opacity-0'
         }`}
-        style={{ paddingTop: 'calc(var(--yc-safe-top) + 10px)' }}
+        style={{
+          paddingTop: 'calc(var(--yc-safe-top) + 10px)',
+          paddingLeft: 'calc(var(--yc-safe-left) + 12px)',
+          paddingRight: 'calc(var(--yc-safe-right) + 12px)',
+        }}
         onMouseEnter={showHeader}
         {...gestureHandlers}
       >
@@ -707,6 +888,7 @@ export const OfficialSiteScreen: React.FC<OfficialSiteScreenProps> = ({ title, u
     </div>
   );
 };
+
 
 export const PlutoTVScreen: React.FC<{ onBack: () => void }> = ({ onBack }) => (
   <OfficialSiteScreen title="Pluto TV" url="https://pluto.tv/br/" mode="iframe" onBack={onBack} />

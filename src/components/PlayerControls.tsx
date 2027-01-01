@@ -51,13 +51,14 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
   onToggleControls,
   extraRight,
 }) => {
+  const embedShown = visible || loading || hasError;
   const fullscreenButton = (
     <button
       type="button"
       aria-label={isFullscreen ? 'Sair da tela cheia' : 'Tela cheia'}
       aria-pressed={isFullscreen}
       onClick={onFullscreen}
-      className={`${glass} pointer-events-auto h-10 w-10`}
+      className={`${glass} ${officialEmbed && !embedShown ? 'pointer-events-none' : 'pointer-events-auto'} h-10 w-10`}
     >
       {isFullscreen ? <Minimize className="h-4.5 w-4.5" /> : <Maximize className="h-4.5 w-4.5" />}
     </button>
@@ -65,16 +66,25 @@ export const PlayerControls: React.FC<PlayerControlsProps> = ({
   const topPadding = isFullscreen ? 'calc(var(--yc-player-top) + 6px)' : 12;
 
   if (officialEmbed) {
+    // Embed clicável obedece o mesmo visible dos demais controles:
+    // some reproduzindo (auto-hide do overlay) e volta ao tocar na
+    // faixa do topo; carregando/com erro nunca some. O estado de
+    // play é do player oficial, então !playing não segura aqui.
     return (
-      <div className="pointer-events-none absolute inset-0 z-30">
+      <div
+        data-controls-visible={embedShown}
+        aria-hidden={!embedShown}
+        inert={!embedShown}
+        className={`pointer-events-none absolute inset-0 z-30 transition-opacity duration-200 ${embedShown ? 'opacity-100' : 'opacity-0'}`}
+      >
         <div className="relative flex items-start justify-between px-3" style={{ paddingTop: topPadding }}>
-          <button type="button" aria-label="Minimizar" onClick={onMinimize} className={`${glass} pointer-events-auto h-11 w-11`}>
+          <button type="button" aria-label="Minimizar" onClick={onMinimize} className={`${glass} ${embedShown ? 'pointer-events-auto' : 'pointer-events-none'} h-11 w-11`}>
             <ChevronDown className="h-5 w-5" />
           </button>
           <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)]" style={{ top: topPadding }}>
             <YuCineLogo size="md" wordmarkTone="light" />
           </div>
-          <span className="flex items-center gap-1">{extraRight}{fullscreenButton}</span>
+          <span className={`flex items-center gap-1 ${embedShown ? '' : 'pointer-events-none'}`}>{extraRight}{fullscreenButton}</span>
         </div>
       </div>
     );
