@@ -248,6 +248,7 @@ export interface UserPreferences {
   // Arquivos do Drive pessoal ocultados pela pessoa (aleatório/não
   // filme): ids do Drive, na conta, sobrevivem a reinstalar.
   hiddenDriveFiles?: string[];
+  favoriteSources?: string[];
   webSources: WebSource[];
   telegramSources: TelegramSourcePrefs;
   seriesOverrides: SeriesOverride[];
