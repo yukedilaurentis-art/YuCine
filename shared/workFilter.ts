@@ -246,6 +246,8 @@ export interface SourceWorkLike {
   youtubeVideoId?: string;
   youtubeUrl?: string;
   channelName?: string;
+  telegramKind?: string;
+  messageId?: number;
   posterSearchTitle?: string;
   description?: string;
   duration?: number;
@@ -271,6 +273,19 @@ function streamTargetExt(streamUrl?: string): string {
  * mime/extensão de não-vídeo fora; título de obra (ou série/pasta da série
  * com episódio) obrigatório. Nome editado pela pessoa sempre vale.
  */
+export const TELEGRAM_CHANNEL_MIN_DURATION_SEC = 600;
+export function isTelegramChannelItem(item?: SourceWorkLike | null): boolean {
+  return Boolean(item && (item.source === 'telegram'
+    || (item.source === 'drive' && item.telegramKind && Number(item.messageId || 0) > 0)));
+}
+export function minSourceDurationSec(item?: SourceWorkLike | null): number {
+  return isTelegramChannelItem(item) ? TELEGRAM_CHANNEL_MIN_DURATION_SEC : 120;
+}
+export function isKnownTooShortSource(item?: SourceWorkLike | null): boolean {
+  const duration = Number(item?.duration || 0);
+  return duration > 0 && duration < minSourceDurationSec(item);
+}
+
 export function isRealSourceWork(item: SourceWorkLike): boolean {
   if (!item || typeof item !== 'object') return false;
   if (item.episodes?.length) {
@@ -308,8 +323,9 @@ export function isRealSourceWork(item: SourceWorkLike): boolean {
         || namedProof;
     } catch { webInnerProof = false; }
   }
-  // Menos de 2 min conhecidos não é filme/série, de fonte nenhuma.
-  if ((item.duration || 0) > 0 && (item.duration || 0) < 120) return false;
+  // Canal do Telegram: só aparece vídeo de 10 min ou mais (duração
+  // desconhecida, ex. Drive, aparece). Outras fontes: mínimo de 2 min.
+  if (isKnownTooShortSource(item)) return false;
   const youtubeId = String(item.youtubeVideoId || '').trim();
   const youtubeProof = item.source === 'youtube'
     && /^[A-Za-z0-9_-]{11}$/.test(youtubeId)
