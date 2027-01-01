@@ -52,11 +52,16 @@ export function startPwaAutoUpdate() {
       const latest = html.match(/\/assets\/index-[^"']+\.js/)?.[0] || '';
       const current = currentBundle();
       if (!latest || !current || latest === current) return;
-      // Bundle novo publicado e esta tela ainda roda o antigo: limpa
-      // caches do aparelho, atualiza o SW e recarrega para o novo.
+      // Bundle novo publicado e esta tela ainda roda o antigo: limpa so
+      // o precache antigo, atualiza o SW e recarrega para o novo. Caches
+      // de runtime (capas/catalogo/fontes) e dados do aparelho
+      // (localStorage/IndexedDB/login) ficam intactos: nada de
+      // unregister nem de limpar storage.
       try {
         const keys = await caches.keys();
-        await Promise.all(keys.map((k) => caches.delete(k)));
+        await Promise.all(
+          keys.filter((k) => k.includes('-precache-')).map((k) => caches.delete(k)),
+        );
       } catch { /* ignore */ }
       await registration?.update().catch(() => undefined);
       reloadOnce(latest);
