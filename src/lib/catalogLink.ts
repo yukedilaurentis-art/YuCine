@@ -95,7 +95,9 @@ function aliasKey(raw: string): string {
   const cached = aliasKeyCache.get(text);
   if (cached !== undefined) return cached;
   const manual = parseManualEpisodeTitle(text);
-  const parsed = parseEpisodeMetadata(text);
+  // Explícito só: "Filme Parte 2"/"Esqueceram de Mim 2" é continuação,
+  // não episódio da obra base; o alias guarda o número/parte.
+  const parsed = parseEpisodeMetadata(text, true);
   const candidate = manual?.seriesTitle
     || parsed.seriesTitle
     || cleanSeriesName(text).title
@@ -246,7 +248,20 @@ function prepareUncached(item: VideoItem, overrides: SeriesOverride[]): Prepared
 }
 
 function tokenSet(alias: string): Set<string> {
-  return new Set(alias.split('_').filter((word) => word.length >= 2 && !TOKEN_STOPWORDS.has(word)));
+  return new Set(alias.split('_').filter((word) => (word.length >= 2 || /^\d$/.test(word)) && !TOKEN_STOPWORDS.has(word)));
+}
+
+// Continuação: alias que é o outro + número/romano/parte N. "Esqueceram
+// de Mim 2" e "Filme Parte 2" nunca vinculam no card base.
+function isSequelAlias(longer: string, shorter: string): boolean {
+  if (!longer.startsWith(`${shorter}_`)) return false;
+  const rest = longer.slice(shorter.length + 1).split('_').filter(Boolean);
+  if (rest.length === 1) return /^\d+$/.test(rest[0]) || /^[ivxlcdm]+$/.test(rest[0]);
+  if (rest.length === 2) {
+    return ['parte', 'part', 'capitulo', 'chapter', 'volume', 'vol'].includes(rest[0])
+      && (/^\d+$/.test(rest[1]) || /^[ivxlcdm]+$/.test(rest[1]));
+  }
+  return false;
 }
 
 function scorePair(catalog: Prepared, source: Prepared): number {
@@ -273,6 +288,17 @@ function scorePair(catalog: Prepared, source: Prepared): number {
   const customPosterExact = [...catalog.customPosters].some((poster) => source.posters.has(poster))
     || [...source.customPosters].some((poster) => catalog.posters.has(poster));
 
+  // Título principal de um é continuação do outro: não vincula, mesmo
+  // se algum alias secundário (pasta/raw) casar com a base. Nome/capa
+  // editados pela pessoa continuam podendo identificar a obra.
+  const catalogPrimary = aliasKey(baseTitleOf(catalogItem));
+  const sourcePrimary = aliasKey(baseTitleOf(sourceItem));
+  const sequelMismatch = Boolean(catalogPrimary && sourcePrimary
+    && catalogPrimary !== sourcePrimary
+    && (isSequelAlias(sourcePrimary, catalogPrimary)
+      || isSequelAlias(catalogPrimary, sourcePrimary)));
+  if (sequelMismatch && !customExact && !customPosterExact) return 0;
+
   let score = 0;
   if (exact.length) score = Math.max(score, channelOnlyExact ? 78 : 100);
   if (customExact) score += 45;
@@ -290,14 +316,22 @@ function scorePair(catalog: Prepared, source: Prepared): number {
         const remainder = longer.startsWith(`${shorter}_`)
           ? longer.slice(shorter.length + 1).split('_').filter(Boolean)
           : [];
-        const genericRemainder = remainder.length > 0 && remainder.every((word) =>
-          TOKEN_STOPWORDS.has(word)
-          || ['temporada', 'parte', 'capitulo', 'episodio', 'season', 'part', 'chapter', 'episode', 'volume', 'vol'].includes(word)
-          // Número pelado não entra: "Esqueceram de Mim 2" é outro filme.
-          || (remainder.length > 1 && (/^\d+$/.test(word) || /^[ivxlcdm]+$/.test(word))));
+        // Resto genérico só de temporada/episódio de série. Parte/
+        // capítulo/volume + número e número pelado são continuação:
+        // "Filme Parte 2" não casa com "Filme".
+        const seasonRemainder = remainder.length > 0
+          && catalog.kind === 'series' && source.kind === 'series'
+          && remainder.every((word) =>
+            TOKEN_STOPWORDS.has(word)
+            || ['temporada', 'episodio', 'season', 'episode'].includes(word)
+            || (remainder.length > 1 && /^\d+$/.test(word)));
+        const genericRemainder = seasonRemainder
+          || (remainder.length > 0 && remainder.every((word) => TOKEN_STOPWORDS.has(word)));
         if (genericRemainder && (shorter.split('_').length >= 2 || shorter.length >= 6)) {
           score = Math.max(score, 74);
         }
+        if (isSequelAlias(catalogAlias, sourceAlias)
+          || isSequelAlias(sourceAlias, catalogAlias)) continue;
         const a = tokenSet(catalogAlias);
         const b = tokenSet(sourceAlias);
         if (a.size >= 2 && b.size >= 2) {
@@ -318,9 +352,9 @@ function scorePair(catalog: Prepared, source: Prepared): number {
   const sameYear = [...catalog.years].some((year) => source.years.has(year));
   if (bothYears && sameYear) score += 18;
   else if (bothYears && !sameYear) {
-    // Filme de outro ano e remake: nao vincula, a nao ser que a pessoa
-    // tenha editado o nome/capa justamente para identificar a obra.
-    if (catalog.kind === 'movie' && source.kind === 'movie' && !customExact && !customPosterExact) return 0;
+    // Outro ano é remake, filme ou série de mesmo título: não vincula,
+    // a não ser que a pessoa tenha editado nome/capa para identificar.
+    if (!customExact && !customPosterExact) return 0;
     score -= customExact || customPosterExact ? 4 : 14;
   } else {
     score += 4;
