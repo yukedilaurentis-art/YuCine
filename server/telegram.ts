@@ -618,11 +618,11 @@ function extractVideoMeta(
   const rawDescription = lines.length > 1 ? lines.slice(1).join('\n').trim().slice(0, 600) : '';
   const description = isCodeJunkTitle(rawDescription) ? '' : rawDescription;
   const duration = videoAttr?.duration ? Math.round(videoAttr.duration) : 0;
-  // Nome ilegível só continua se for vídeo longo: o cliente decide com a
-  // edição/fusão manual dele; sem edição, a purga do cliente esconde.
-  if (!parsed.episodeNumber && !isWorkTitle(parsed.displayTitle) && !isWorkTitle(parsed.seriesTitle)
-    && !isWorkTitle(fileName)
-    && !(duration >= 1200 && !/\b(trailer|teaser|preview|sample|clip|anuncio|anúncio|promocao|promoção)\b/i.test(rawBase))) return null;
+  // Canal do Telegram: vídeo conhecido com menos de 10 minutos não entra.
+  // Duração desconhecida entra. Nome confuso não some do canal: aparece
+  // lá com o nome bruto e lápis para editar (catálogo só vincula pelo
+  // nome certo); a purga de lixo continua valendo fora do canal.
+  if (duration > 0 && duration < 600) return null;
   const sizeBytes = doc.size ? Number(doc.size.toString()) : 0;
   const safeKey = `tg_${channelId.replace(/[^a-zA-Z0-9_-]/g, '')}_${msg.id}`;
   const encodedToken = encodeURIComponent(mediaToken);
@@ -656,7 +656,8 @@ function extractVideoMeta(
     title: isWorkTitle(parsed.displayTitle) ? parsed.displayTitle
       : isWorkTitle(captionClean) ? captionClean
       : isWorkTitle(fileClean) ? fileClean
-      : parsed.episodeNumber ? 'Série' : 'Filme',
+      : (firstLine || fileName.replace(/\.[a-z0-9]{2,8}$/i, '')).replace(/\s+/g, ' ').slice(0, 90)
+        || (parsed.episodeNumber ? 'Série' : 'Filme'),
     rawTitle: isCodeJunkTitle(rawBase) ? (isWorkTitle(fileClean) ? fileName : '') : rawBase,
     posterSearchTitle: isWorkTitle(parsed.displayTitle) ? parsed.displayTitle : (isWorkTitle(captionClean) ? captionClean : isWorkTitle(fileClean) ? fileClean : undefined),
     description,
@@ -685,19 +686,73 @@ function extractVideoMeta(
 }
 
 // Links do Drive na mensagem: texto, link escondido no texto e preview.
-function driveLinksInMessage(msg: Api.Message): DriveLink[] {
-  const parts: string[] = [msg.message || ''];
+// Cada link guarda o título que estava junto dele: o texto clicável ou a
+// linha do nome do filme/série logo antes do link. Assim mensagem com
+// vários links ("Lucinda\n<link>\nMaria\n<link>") vincula cada arquivo
+// do Drive à obra certa do catálogo pelo nome, sem misturar vizinhos.
+function cleanLinkTitle(raw: string): string {
+  const line = String(raw || '')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/^[\s\u{1F000}-\u{1FAFF}\u2600-\u27BF\uFE0F•·\-–—*_#>]+/u, '')
+    .replace(/^(?:assistir(?: agora)?|assista|link(?: do drive)?|download|baixar|clique aqui|ver filme|ver serie|ver série)\s*[:\-–—]?\s*/i, '')
+    .replace(/[\s:\-–—]+$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!line || line.length > 120) return '';
+  if (/^(?:assistir|assista|link|download|baixar|clique aqui|dublado|legendado|completo|drive|google drive)$/i.test(line)) return '';
+  return line;
+}
+export function driveLinksInMessage(msg: Api.Message): DriveLink[] {
+  const text = msg.message || '';
+  interface Candidate { url: string; start: number; end: number; anchor: string }
+  const candidates: Candidate[] = [];
+  for (const m of text.matchAll(/https?:\/\/[^\s<>"']+/gi)) {
+    candidates.push({ url: m[0], start: m.index || 0, end: (m.index || 0) + m[0].length, anchor: '' });
+  }
   for (const e of msg.entities || []) {
-    if (e instanceof Api.MessageEntityTextUrl) parts.push(e.url);
+    if (e instanceof Api.MessageEntityTextUrl) {
+      candidates.push({ url: e.url, start: e.offset, end: e.offset + e.length, anchor: text.slice(e.offset, e.offset + e.length) });
+    }
   }
   if (msg.media instanceof Api.MessageMediaWebPage) {
     const page = msg.media.webpage as { url?: string; displayUrl?: string };
-    if (page?.url) parts.push(page.url);
-    if (page?.displayUrl) parts.push(page.displayUrl);
+    if (page?.url) candidates.push({ url: page.url, start: Number.POSITIVE_INFINITY, end: Number.POSITIVE_INFINITY, anchor: '' });
+    if (page?.displayUrl) candidates.push({ url: page.displayUrl, start: Number.POSITIVE_INFINITY, end: Number.POSITIVE_INFINITY, anchor: '' });
   }
-  const reply = (msg as { replyMarkup?: { rows?: Array<{ buttons?: Array<{ url?: string }> }> } }).replyMarkup;
-  for (const row of reply?.rows || []) for (const b of row.buttons || []) if (b.url) parts.push(b.url);
-  return extractDriveLinks(parts.join('\n'));
+  const reply = (msg as { replyMarkup?: { rows?: Array<{ buttons?: Array<{ url?: string; text?: string }> }> } }).replyMarkup;
+  for (const row of reply?.rows || []) for (const b of row.buttons || []) {
+    if (b.url) candidates.push({ url: b.url, start: Number.POSITIVE_INFINITY, end: Number.POSITIVE_INFINITY, anchor: b.text || '' });
+  }
+  candidates.sort((a, b) => a.start - b.start);
+  const out: DriveLink[] = [];
+  const byKey = new Map<string, DriveLink>();
+  let prevEnd = 0;
+  for (const candidate of candidates) {
+    const links = extractDriveLinks(candidate.url);
+    if (!links.length) continue;
+    let title = cleanLinkTitle(candidate.anchor);
+    if (!title && Number.isFinite(candidate.start)) {
+      const before = text.slice(prevEnd, candidate.start);
+      const lines = before.split(/\r?\n/).map(cleanLinkTitle).filter(Boolean);
+      // Última linha com nome antes do link; linhas só de qualidade/
+      // áudio ("1080p", "Dublado") não são o nome da obra.
+      title = [...lines].reverse().find((line) =>
+        !/^(?:\d{3,4}p|4k|hd|full\s?hd|bluray|web-?dl|dublado|legendado)(?:\s*[·|/-]\s*(?:\d{3,4}p|4k|hd|full\s?hd|bluray|web-?dl|dublado|legendado))*$/i.test(line)) || '';
+    }
+    if (Number.isFinite(candidate.end)) prevEnd = Math.max(prevEnd, candidate.end);
+    for (const link of links) {
+      const key = `${link.kind}:${link.id}`;
+      const existing = byKey.get(key);
+      if (existing) {
+        if (!existing.title && title) existing.title = title;
+        continue;
+      }
+      const entry: DriveLink = { ...link, ...(title ? { title } : {}) };
+      byKey.set(key, entry);
+      out.push(entry);
+    }
+  }
+  return out;
 }
 
 async function driveItemsInMessages(

@@ -14,6 +14,9 @@ import { hasNonVideoExtension, hasVideoExtension, isCodeJunkTitle, isRandomCodeT
 export interface DriveLink {
   kind: 'file' | 'folder';
   id: string;
+  // Título que estava junto deste link na mensagem (antes dele ou no
+  // texto clicável). Cada link guarda o seu; nunca o do vizinho.
+  title?: string;
 }
 
 const FILE_ID_RE = /^[A-Za-z0-9_-]{10,128}$/;
@@ -400,7 +403,7 @@ function driveVideoItem(args: {
     date: args.date,
     mimeType: mimeForExtension(ext),
     messageId: args.messageId,
-    telegramKind: args.telegramKind || 'channel',
+    telegramKind: args.telegramKind,
     audioType: parsed.audioType || captionParsed?.audioType || folder?.audioType,
     // Sem episódio explícito (ou pasta de episódios) não há série:
     // nada de seriesTitle/Key/temporada herdados de pasta/canal/contexto.
@@ -439,26 +442,33 @@ export async function driveItemsFromLinks(args: {
     ? (args.caption || '').split(/\r?\n/)[0]?.trim()
       .replace(/https?:\/\/\S+/g, '').trim() || ''
     : '';
-  const captionTitle = isCodeJunkTitle(rawCaptionTitle) || isRandomCodeTitle(rawCaptionTitle)
+  const singleCaptionTitle = isCodeJunkTitle(rawCaptionTitle) || isRandomCodeTitle(rawCaptionTitle)
     ? '' : rawCaptionTitle;
-  const ownCaption = singleLink ? args.caption : '';
+  // Título próprio de cada link (mensagem com vários links, cada um com
+  // o nome do filme antes dele); link único sem título próprio usa a
+  // primeira linha da caption, como antes.
+  const titleFor = (link: DriveLink): string => {
+    const own = (link.title || '').trim();
+    if (own && !isCodeJunkTitle(own) && !isRandomCodeTitle(own)) return own;
+    return singleLink ? singleCaptionTitle : '';
+  };
   const items: VideoItem[] = [];
   const seenFiles = new Set<string>();
   const q = args.query ? norm(args.query) : '';
-  const accept = (name: string) => !q || norm(name).includes(q)
-    || (captionTitle ? norm(captionTitle).includes(q) : false);
+  const accept = (name: string, title = '') => !q || norm(name).includes(q)
+    || (title ? norm(title).includes(q) : false);
 
   interface FolderArg {
     id: string; name: string; season?: number; index: number;
     mode: 'series' | 'film'; fallbackTitle?: string;
   }
-  const addFile = (fileId: string, fileName: string, useCaption: boolean, folder?: FolderArg) => {
+  const addFile = (fileId: string, fileName: string, useCaption: boolean, folder?: FolderArg, linkTitle = '') => {
     if (seenFiles.has(fileId) || items.length >= max) return;
     seenFiles.add(fileId);
     items.push(driveVideoItem({
       fileId, fileName,
-      captionTitle: useCaption ? captionTitle : '',
-      caption: useCaption ? ownCaption : '',
+      captionTitle: useCaption ? linkTitle : '',
+      caption: useCaption ? (singleLink ? args.caption : linkTitle) : '',
       channelId: args.channelId, channelName: args.channelName,
       mediaToken: args.mediaToken, date: args.date, messageId: args.messageId,
       telegramKind: args.telegramKind,
@@ -470,6 +480,7 @@ export async function driveItemsFromLinks(args: {
   };
 
   const resolveFolder = async (link: DriveLink) => {
+    const captionTitle = titleFor(link);
     // Pasta e subpastas: coleta todos os vídeos primeiro (subpastas em
     // paralelo, sem extensão só com prova) e só então decide se é pasta
     // de episódios ou filme(s) solto(s). Um vídeo só nunca vira série.
@@ -494,7 +505,7 @@ export async function driveItemsFromLinks(args: {
       for (const job of level) {
         const { entry, season, seriesName } = job;
         if (hasVideoExtension(entry.name)) {
-          if (accept(entry.name) || (seriesName && accept(seriesName))) {
+          if (accept(entry.name, captionTitle) || (seriesName && accept(seriesName, captionTitle))) {
             collected.push({ fileId: entry.id, fileName: entry.name, season, seriesName });
           }
         } else if (hasNonVideoExtension(entry.name)) {
@@ -533,7 +544,7 @@ export async function driveItemsFromLinks(args: {
         batch.forEach((job, j) => {
           if (!proofs[j]) return;
           const { entry, season, seriesName } = job;
-          if (!(accept(entry.name) || (seriesName && accept(seriesName)))) return;
+          if (!(accept(entry.name, captionTitle) || (seriesName && accept(seriesName, captionTitle)))) return;
           collected.push({
             fileId: entry.id,
             fileName: /\.[a-z0-9]{2,8}$/i.test(entry.name) ? entry.name : `${entry.name}.mp4`,
@@ -617,7 +628,7 @@ export async function driveItemsFromLinks(args: {
         indexBySeason.set(key, index + 1);
         addFile(entry.fileId, entry.fileName, false, {
           id: link.id, name: entry.seriesName, season: entry.season, index, mode: 'series',
-        });
+        }, captionTitle);
       } else {
         // Filme solto/coleção: nome do arquivo manda; nome da pasta ou
         // título do link só resgata arquivo código/genérico quando a
@@ -627,7 +638,7 @@ export async function driveItemsFromLinks(args: {
           : '';
         addFile(entry.fileId, entry.fileName, collected.length === 1, {
           id: link.id, name: '', season: entry.season, index: 0, mode: 'film', fallbackTitle,
-        });
+        }, captionTitle);
       }
     }
   };
@@ -652,11 +663,12 @@ export async function driveItemsFromLinks(args: {
       return { link, name, video, folder: !video && inner.length > 0 };
     }));
     for (const { link, name, video, folder } of resolved) {
-      if (folder) { folderLinks.push({ kind: 'folder', id: link.id }); continue; }
+      if (folder) { folderLinks.push({ kind: 'folder', id: link.id, title: link.title }); continue; }
       if (!video) continue;
+      const linkTitle = titleFor(link);
       const fileName = name && hasVideoExtension(name) ? name
-        : `${captionTitle || name || 'Filme'}.mp4`;
-      if (accept(fileName)) addFile(link.id, fileName, true);
+        : `${linkTitle || name || 'Filme'}.mp4`;
+      if (accept(fileName, linkTitle)) addFile(link.id, fileName, true, undefined, linkTitle);
     }
   }
   for (let i = 0; i < folderLinks.length && items.length < max; i += 4) {
