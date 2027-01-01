@@ -54,6 +54,11 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          // Prefixo novo do precache: na ativacao, cleanupOutdatedCaches
+          // apaga o precache antigo (prefixo workbox-precache-...) sem tocar
+          // nos caches de runtime (capas/catalogo/fontes) nem em dados do
+          // aparelho (localStorage/IndexedDB/login do Firebase).
+          cacheId: 'yucine-login-sw',
           skipWaiting: true,
           clientsClaim: true,
           cleanupOutdatedCaches: true,
@@ -62,9 +67,27 @@ export default defineConfig(() => {
           // Imagens pesadas nao usadas na abertura e copias duplicadas nao
           // entram no precache: instalar/atualizar fica bem mais leve e elas
           // baixam sob demanda se algum dia forem pedidas.
-          globIgnores: ['assets/aistudio/**', 'src/assets/**', 'assets/hls-*.js'], // hls.js só baixa se tocar HLS fora do Safari
-          navigateFallbackDenylist: [/^\/api\//],
+          // _worker.js e do Cloudflare (proxy /api e /__/auth), nao e asset
+          // do navegador: fora do precache. __/** nunca entra no precache.
+          globIgnores: ['assets/aistudio/**', 'src/assets/**', 'assets/hls-*.js', '_worker.js', '__/**'], // hls.js só baixa se tocar HLS fora do Safari
+          // Login Google (Firebase Auth no mesmo dominio): /__/auth/handler
+          // e navegacao de verdade (popup/redirect/iframe). Se o fallback
+          // de SPA responder por ela, o Safari mostra "Response served by
+          // service worker has redirections" e o login nao completa.
+          navigateFallbackDenylist: [/^\/api\//, /^\/__\/auth\//, /^\/__\/firebase\//],
           runtimeCaching: [
+            {
+              // Fetch/XHR do Firebase Auth (ex.: /__/firebase/init.json)
+              // sempre rede, nunca cache. Navegacao (mode navigate) fica
+              // fora de proposito: sem rota casando, o navegador trata o
+              // handler/redirect nativamente; responder navegacao via SW
+              // com fetch que seguiu redirect e o que gera o erro do Safari.
+              urlPattern: ({ url, request, sameOrigin }) =>
+                sameOrigin &&
+                request.mode !== 'navigate' &&
+                /^\/__\/(auth|firebase)\//.test(url.pathname),
+              handler: 'NetworkOnly',
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',
