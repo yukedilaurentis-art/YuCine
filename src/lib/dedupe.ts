@@ -1,17 +1,36 @@
-import { cleanSeriesName, normalizeSeriesKey, parseCleanMediaTitle, parseEpisodeMetadata } from '../../shared/titleParser';
+import { cleanSeriesName, normalizeSeriesKey, parseCleanMediaTitle, parseEpisodeMetadata, parseExplicitEpisodeMetadata } from '../../shared/titleParser';
 import type { SeriesOverride, VideoItem, VideoSourceOption } from '../../shared/types';
 import { cleanEpisodeLabel, episodeDisplayTitle, workDisplayTitle } from '../../shared/displayTitle';
 export { episodeDisplayTitle };
 import { officialPtTitle } from '../../shared/ptTitles';
-import { isCodeJunkTitle, isRealSourceWork, isWorkTitle } from '../../shared/workFilter';
+import { isCodeJunkTitle, isKnownTooShortSource, isRealSourceWork, isTelegramChannelItem, isWorkTitle } from '../../shared/workFilter';
 import { getCachedSeriesPoster, getCachedWebName, getCachedWebPoster, prefetchSeriesPoster, prefetchWebPoster, prettyMediaTitle } from './webPoster';
 
-// Videos conhecidos com menos de 2 minutos ficam ocultos em todo o app.
+// Canal do Telegram (vídeo do canal ou link do Drive postado nele):
+// só aparece com 10 minutos ou mais. Outras fontes: mínimo de 2 min.
 // Duracao 0 = desconhecida (ex.: Drive sem metadados) e continua aparecendo.
 export const MIN_VIDEO_DURATION_SEC = 120;
+export const TELEGRAM_CHANNEL_MIN_DURATION_SEC = 600;
 
-export function isKnownTooShortDuration(duration?: number): boolean {
-  return Number(duration) > 0 && Number(duration) < MIN_VIDEO_DURATION_SEC;
+// Copia alternativa so toca se for a mesma posicao exata (temporada e
+// episodio) do episodio escolhido. Alternativa antiga sem posicao
+// guardada continua valendo (nao da para provar que e outra), mas
+// alternativa com posicao diferente nunca entra: era assim que tocar
+// T2 EP1 carregava a fonte da T1 com o rotulo da T2.
+export function alternativeMatchesEpisode(
+  item: { seasonNumber?: number; episodeNumber?: number },
+  alt: { seasonNumber?: number; episodeNumber?: number },
+): boolean {
+  if (item.episodeNumber === undefined || alt.episodeNumber === undefined) return true;
+  return alt.episodeNumber === item.episodeNumber
+    && (alt.seasonNumber ?? 1) === (item.seasonNumber ?? 1);
+}
+
+export function isKnownTooShortDuration(
+  duration?: number,
+  item?: { source?: string; telegramKind?: string; messageId?: number } | null
+): boolean {
+  return isKnownTooShortSource({ ...(item || {}), duration });
 }
 
 // Identidade YouTube de um item recebido (Home/busca/listas/fila): o
@@ -123,10 +142,10 @@ export function isSingleLongMovie(item: VideoItem): boolean {
   if (!item || item.kindOverride === 'series') return false;
   if (item.episodes?.length) {
     const distinct = new Set(item.episodes.map((e) =>
-      e.episodeNumber ? `${e.seasonNumber || 1}x${e.episodeNumber}` : e.videoKey));
+      e.episodeNumber !== undefined ? `${e.seasonNumber ?? 1}x${e.episodeNumber}` : e.videoKey));
     return distinct.size === 1 && item.episodes.some((e) => e.duration >= 60 * 60);
   }
-  return Boolean(item.episodeNumber || item.seriesKey || item.folderName)
+  return Boolean(item.episodeNumber !== undefined || item.seriesKey || item.folderName)
     && item.duration >= 60 * 60;
 }
 
@@ -151,7 +170,7 @@ export function asSingleLongMovie(item: VideoItem): VideoItem {
 
 export function longEnoughVideo(item: VideoItem): boolean {
   if (item.episodes?.length) return item.episodes.some(longEnoughVideo);
-  return !isKnownTooShortDuration(item.duration);
+  return !isKnownTooShortDuration(item.duration, item);
 }
 
 export function isDisplayableSourceItem(item: VideoItem): boolean {
@@ -185,6 +204,9 @@ export interface WithoutTooShortOptions {
   // Home/busca/listas: obra do catalogo com duracao conhecida menor que
   // 2 minutos tambem fica fora da exibicao.
   hideShortCatalog?: boolean;
+  // Tela do canal: todos os vídeos reais do canal aparecem (mesmo nome
+  // confuso, com lápis para editar), exceto os conhecidos com <10 min.
+  channelAll?: boolean;
 }
 
 // Esconde sem apagar: serie com episodios curtos e longos mostra so os
@@ -197,28 +219,35 @@ export function withoutTooShortVideos(
 ): VideoItem[] {
   const out: VideoItem[] = [];
   for (const rawItem of items) {
-    const item = displayCopy(rawItem);
-    const alternatives = item.alternatives?.filter((alt) => !isKnownTooShortDuration(alt.duration) && isRealSourceWork({ ...item, ...alt, title: item.title, rawTitle: item.rawTitle, seriesTitle: item.seriesTitle, folderName: item.folderName, episodeNumber: item.episodeNumber }));
+    // Serie antiga salva/cacheada: temporada/episodio sao relidos do
+    // nome do arquivo/legenda/pasta aqui, na exibicao e no play, sem
+    // depender de a fonte ser buscada de novo.
+    const item = enrichEpisodeItem(displayCopy(rawItem));
+    const alternatives = item.alternatives?.filter((alt) => alternativeMatchesEpisode(item, alt) && !isKnownTooShortDuration(alt.duration, alt) && isRealSourceWork({ ...item, ...alt, title: item.title, rawTitle: item.rawTitle, seriesTitle: item.seriesTitle, folderName: item.folderName, seasonNumber: alt.seasonNumber ?? item.seasonNumber, episodeNumber: alt.episodeNumber ?? item.episodeNumber }));
     const visibleAlternative = alternatives?.[0];
     const linkedSource = item.linkedSource
-      ? withoutTooShortVideos([item.linkedSource], { requireVisibleSource: true })[0]
+      ? withoutTooShortVideos([item.linkedSource], { requireVisibleSource: true, channelAll: options.channelAll })[0]
       : undefined;
     const sourceOnlyCard = (item.videoKey || '').includes('_fonte_');
     const genuineCatalog = (item.source === 'catalog' || item.catalogOnly) && !sourceOnlyCard;
     // Card cujo nome salvo é código lixo e nenhum outro campo/fonte
     // guarda o nome real não aparece em Home/busca/fonte/detalhe/listas.
-    if (!workDisplayTitle(item) && !item.episodes?.length && !linkedSource) continue;
+    const channelItem = Boolean(options.channelAll
+      && (isTelegramChannelItem(item) || isTelegramChannelItem(linkedSource)
+        || item.episodes?.some((episode) => isTelegramChannelItem(episode))));
+    if (!channelItem && !workDisplayTitle(item) && !item.episodes?.length && !linkedSource) continue;
     // Purga de exibição: fonte que não é vídeo real de filme/série não
     // aparece em Home/busca/detalhe/listas, mesmo vinda de cache antigo.
     // Catálogo genuíno continua, só perde a fonte aleatória vinculada.
-    if (!genuineCatalog && !item.episodes?.length && !isDisplayableSourceItem(item)) continue;
-    const itemTooShort = isKnownTooShortDuration(item.duration);
+    if (!channelItem && !genuineCatalog && !item.episodes?.length && !isDisplayableSourceItem(item)) continue;
+    const itemTooShort = isKnownTooShortDuration(item.duration, item);
 
     if (item.episodes?.length) {
-      const episodes = withoutTooShortVideos(item.episodes);
+      const episodes = withoutTooShortVideos(item.episodes, options);
       if (episodes.length) {
         const title = workDisplayTitle(item) || workDisplayTitle(episodes[0])
-          || (linkedSource ? workDisplayTitle(linkedSource) : '');
+          || (linkedSource ? workDisplayTitle(linkedSource) : '')
+          || (channelItem ? item.title || episodes[0].title || 'Vídeo' : '');
         if (!title) continue;
         out.push({
           ...item,
@@ -256,7 +285,7 @@ export function withoutTooShortVideos(
     const useAlternative = itemTooShort && visibleAlternative;
     out.push({
       ...item,
-      title: workDisplayTitle(item) || (linkedSource ? workDisplayTitle(linkedSource) : item.title),
+      title: workDisplayTitle(item) || (linkedSource ? workDisplayTitle(linkedSource) : '') || item.title || 'Vídeo',
       ...(useAlternative ? {
         ...(genuineCatalog ? {} : {
           videoKey: visibleAlternative.videoKey,
@@ -323,7 +352,7 @@ export function getEpisodeOverrideTitle(videoKey: string): string | undefined {
 export function parseManualEpisodeTitle(title: string) {
   const parsed = parseEpisodeMetadata(title || '');
   if (!parsed.seriesTitle || !parsed.seriesKey || !parsed.episodeNumber) return null;
-  return { ...parsed, seasonNumber: parsed.seasonNumber || 1 };
+  return { ...parsed, seasonNumber: parsed.seasonNumber ?? 1 };
 }
 
 // "Sereia temporada 2" editado na mao: nome da serie e "Sereia", a
@@ -406,32 +435,71 @@ export function enrichEpisodeItem(item: VideoItem): VideoItem {
       ...item, ...manualPoster, kindOverride: 'series' as const, titleIsCustom: Boolean(manualTitle),
       title: name, seriesTitle: name,
       seriesKey: parsedName?.seriesKey || normalizeSeriesKey(name),
-      seasonNumber: parsedName?.seasonNumber || item.seasonNumber || 1,
-      episodeNumber: parsedName?.episodeNumber || item.episodeNumber || 1,
+      seasonNumber: parsedName?.seasonNumber ?? item.seasonNumber ?? 1,
+      episodeNumber: parsedName?.episodeNumber ?? item.episodeNumber ?? 1,
     };
   }
   if (manualTitle || manualOverride?.posterUrl) {
     // Filme editado na mao: nome e capa novos valem em todo lugar.
     return { ...item, ...manualPoster, ...(manualTitle ? { title: manualTitle, titleIsCustom: true } : {}) };
   }
+  // Serie antiga (salva, cache, snapshot de servidor anterior): a
+  // posicao e relida dos nomes que a fonte guardou. Marcador explicito
+  // no nome do arquivo/legenda (S02E01, T2 EP1, Temporada 2 Episodio 1)
+  // manda sobre temporada/episodio gravados errados; pasta de temporada
+  // ("Show Temporada 2" com arquivo "EP1.mp4") manda sobre o T1 padrao.
+  // Edicao manual acima continua mandando sobre tudo isto.
   const parsed = parseCleanMediaTitle(item.rawTitle || item.title, item.description || '');
-  const episodeNumber = item.episodeNumber || parsed.episodeNumber;
-  if (!episodeNumber) return item;
-  const seasonNumber = item.seasonNumber || parsed.seasonNumber || 1;
-  const namedTitle = parsed.seriesTitle || (item.seriesTitle && item.seriesTitle !== item.channelName ? item.seriesTitle : undefined);
+  const explicitCandidates = [item.rawTitle, item.title, item.folderName, item.description]
+    .filter((value): value is string => Boolean(value))
+    .map((value) => parseExplicitEpisodeMetadata(value));
+  const explicit = explicitCandidates.find((entry) => entry.episodeNumber !== undefined);
+  const folderClean = item.folderName ? cleanSeriesName(item.folderName) : undefined;
+  const folderSeason = folderClean?.seasonNumber;
+  const episodeNumber = explicit?.episodeNumber ?? item.episodeNumber ?? parsed.episodeNumber;
+  if (episodeNumber === undefined) {
+    // Pasta de temporada sem episodio conhecido ainda identifica a serie
+    // naquela temporada (episodio ganha numero ao agrupar).
+    if (folderSeason !== undefined && folderClean?.title && isWorkTitle(folderClean.title)) {
+      return {
+        ...item,
+        seriesTitle: folderClean.title,
+        seriesKey: normalizeSeriesKey(folderClean.title),
+        seasonNumber: folderSeason,
+      };
+    }
+    return item;
+  }
+  const seasonNumber = (explicit?.seasonExplicit ? explicit.seasonNumber : undefined)
+    ?? folderSeason
+    ?? (parsed.seasonExplicit ? parsed.seasonNumber : undefined)
+    ?? item.seasonNumber
+    ?? parsed.seasonNumber
+    ?? 1;
+  const namedTitle = explicit?.seriesTitle
+    || parsed.seriesTitle
+    || (folderClean?.title && isWorkTitle(folderClean.title) ? folderClean.title : undefined)
+    || (item.seriesTitle && item.seriesTitle !== item.channelName ? item.seriesTitle : undefined);
+  const episodeTitle = explicit?.episodeTitle || parsed.episodeTitle || item.episodeTitle;
   if (namedTitle) {
     // Varias series no mesmo canal: o nome na legenda vincula cada uma.
     return {
       ...item,
       episodeNumber,
       seasonNumber,
-      episodeTitle: item.episodeTitle || parsed.episodeTitle,
+      episodeTitle,
       seriesTitle: namedTitle,
-      seriesKey: parsed.seriesKey || (!item.seriesKey?.startsWith('canal_') ? item.seriesKey : undefined) || normalizeSeriesKey(namedTitle),
+      seriesKey: (explicit?.seriesTitle ? explicit.seriesKey : undefined)
+        || parsed.seriesKey
+        || (!item.seriesKey?.startsWith('canal_') ? item.seriesKey : undefined)
+        || normalizeSeriesKey(namedTitle),
     };
   }
-  if (item.source !== 'telegram' && item.source !== 'drive') {
-    return { ...item, episodeNumber, seasonNumber };
+  // Só canal do Telegram (ou link Drive postado nele) empresta o nome
+  // do canal como série. Drive pessoal/site: "S01E01.mkv" sem nome de
+  // série não vira episódio da série "Google Drive" junto de tudo.
+  if (!isTelegramChannelItem(item)) {
+    return { ...item, episodeNumber, seasonNumber, episodeTitle, seriesTitle: undefined, seriesKey: undefined };
   }
   // Legenda so com episodio (13x1, 13x2): identidade e canal+temporada,
   // nunca o episodio. Chave antiga canal_<id> e normalizada para ca.
@@ -439,20 +507,23 @@ export function enrichEpisodeItem(item: VideoItem): VideoItem {
     ...item,
     episodeNumber,
     seasonNumber,
-    episodeTitle: item.episodeTitle || parsed.episodeTitle,
+    episodeTitle,
     seriesTitle: item.channelName,
     seriesKey: channelSeriesKey(item.channelId),
   };
 }
 
-export function groupDuplicateVideos(items: VideoItem[], preserveTooShort = false): VideoItem[] {
+export function groupDuplicateVideos(items: VideoItem[], preserveTooShort = false, channelAll = false): VideoItem[] {
   const groups = new Map<string, VideoItem[]>();
 
   const expanded: VideoItem[] = [];
   const expand = (item: VideoItem) => {
     if (item.episodes?.length) item.episodes.forEach(expand);
-    else if ((preserveTooShort || !isKnownTooShortDuration(item.duration))
-      && isDisplayableSourceItem(item)) expanded.push(item);
+    else if ((channelAll
+        ? !isKnownTooShortDuration(item.duration, item)
+          && (isDisplayableSourceItem(item) || isTelegramChannelItem(item))
+        : (preserveTooShort || !isKnownTooShortDuration(item.duration, item))
+          && isDisplayableSourceItem(item))) expanded.push(item);
   };
   items.forEach(expand);
   for (const rawItem of expanded) {
@@ -470,11 +541,17 @@ export function groupDuplicateVideos(items: VideoItem[], preserveTooShort = fals
     // Mesmo youtubeVideoId é o mesmo vídeo mesmo com títulos
     // diferentes: agrupa pelo id antes de qualquer título/arquivo.
     const youtubeId = youtubeVideoIdOf(item);
+    // Drive com nome de obra de verdade funde com a mesma obra de outra
+    // fonte (cópias viram alternativas, um card só). Só título
+    // genérico/código fica isolado por arquivo, para arquivos
+    // diferentes com o mesmo nome lixo não virarem um card só.
+    const driveWorkTitle = item.source === 'drive'
+      && (isWorkTitle(item.seriesTitle) || isWorkTitle(item.title) || isWorkTitle(item.rawTitle));
     const key = youtubeId
       ? `youtube:${youtubeId}`
-      : item.source === 'drive'
+      : item.source === 'drive' && !driveWorkTitle
         ? `drive:${item.videoKey}`
-        : `${normalizeMediaKey(item.rawTitle || item.title, item.year)}${item.episodeNumber ? `:s${item.seasonNumber || 1}e${item.episodeNumber}` : ''}${overrideTag}`;
+        : `${normalizeMediaKey(item.seriesTitle && item.episodeNumber !== undefined ? item.seriesTitle : (item.rawTitle || item.title), item.year)}${item.episodeNumber !== undefined ? `:s${item.seasonNumber ?? 1}e${item.episodeNumber}` : ''}${overrideTag}`;
     const list = groups.get(key) || [];
     list.push(item);
     groups.set(key, list);
@@ -509,6 +586,7 @@ export function groupDuplicateVideos(items: VideoItem[], preserveTooShort = fals
         sizeBytes: v.sizeBytes,
         telegramKind: v.telegramKind,
         audioType: v.audioType, mimeType: v.mimeType,
+        seasonNumber: v.seasonNumber, episodeNumber: v.episodeNumber,
         youtubeVideoId: v.youtubeVideoId || altYoutubeId || undefined,
         youtubeUrl: v.youtubeUrl,
         officialEmbedUrl: v.officialEmbedUrl,
@@ -523,18 +601,18 @@ export function groupDuplicateVideos(items: VideoItem[], preserveTooShort = fals
       ...primary,
       posterUrl: bestPoster,
       duration: bestDuration,
-      alternatives: preserveTooShort
+      alternatives: preserveTooShort && !channelAll
         ? alternatives
-        : alternatives.filter((alt) => !isKnownTooShortDuration(alt.duration)),
+        : alternatives.filter((alt) => !isKnownTooShortDuration(alt.duration, alt)),
     });
   }
 
-  return groupSeriesVideos(output, preserveTooShort);
+  return groupSeriesVideos(output, preserveTooShort, channelAll);
 }
 
 export function episodeLabel(v: VideoItem): string {
-  // Nome bruto da fonte nunca aparece: só "Episódio N" limpo.
-  if (v.episodeNumber) return cleanEpisodeLabel(v.seasonNumber, v.episodeNumber);
+  // Nome bruto da fonte nunca aparece: só "T1 EP1" limpo.
+  if (v.episodeNumber !== undefined) return cleanEpisodeLabel(v.seasonNumber, v.episodeNumber);
   return v.title;
 }
 
@@ -594,17 +672,17 @@ function normalizeSeriesItem(item: VideoItem): VideoItem {
     folderName: item.folderName ? clean.title : item.folderName,
     year: item.year || clean.year,
     audioType: item.audioType || clean.audioType,
-    seasonNumber: item.seasonNumber || clean.seasonNumber,
+    seasonNumber: item.folderName ? (clean.seasonNumber ?? item.seasonNumber) : (item.seasonNumber ?? clean.seasonNumber),
   };
 }
 
 function sortEpisodes(items: VideoItem[]): VideoItem[] {
   return [...items].sort((a, b) => {
-    const sa = a.seasonNumber || 1;
-    const sb = b.seasonNumber || 1;
+    const sa = a.seasonNumber ?? 1;
+    const sb = b.seasonNumber ?? 1;
     if (sa !== sb) return sa - sb;
-    const ea = a.episodeNumber || 0;
-    const eb = b.episodeNumber || 0;
+    const ea = a.episodeNumber ?? 0;
+    const eb = b.episodeNumber ?? 0;
     if (ea !== eb) return ea - eb;
     return (a.date || 0) - (b.date || 0);
   });
@@ -620,7 +698,7 @@ function dedupeEpisodes(items: VideoItem[]): VideoItem[] {
     const youtubeId = youtubeVideoIdOf(item);
     const key = youtubeId
       ? `youtube:${youtubeId}`
-      : `${item.seasonNumber || 1}x${item.episodeNumber || item.videoKey}`;
+      : `${item.seasonNumber ?? 1}x${item.episodeNumber ?? item.videoKey}`;
     const list = byEpisode.get(key) || [];
     list.push(item);
     byEpisode.set(key, list);
@@ -634,6 +712,7 @@ function dedupeEpisodes(items: VideoItem[]): VideoItem[] {
     const alternatives: VideoSourceOption[] = [];
     for (const v of sorted) {
       for (const alt of v.alternatives || []) {
+        if (!alternativeMatchesEpisode(primary, alt)) continue;
         const altYoutubeId = youtubeVideoIdOf(alt);
         const altYtKey = altYoutubeId ? `youtube:${altYoutubeId}` : '';
         if (seen.has(alt.videoKey) || (altYtKey && seen.has(altYtKey))) continue;
@@ -652,6 +731,7 @@ function dedupeEpisodes(items: VideoItem[]): VideoItem[] {
           posterUrl: v.posterUrl || primary.posterUrl, streamUrl: v.streamUrl,
           duration: v.duration || primary.duration, sizeBytes: v.sizeBytes,
           telegramKind: v.telegramKind, audioType: v.audioType, mimeType: v.mimeType,
+          seasonNumber: v.seasonNumber, episodeNumber: v.episodeNumber,
           youtubeVideoId: v.youtubeVideoId || vYoutubeId || undefined,
           youtubeUrl: v.youtubeUrl,
           officialEmbedUrl: v.officialEmbedUrl,
@@ -674,7 +754,7 @@ function dedupeEpisodes(items: VideoItem[]): VideoItem[] {
 // nome limpo da serie. Canal inteiro de uma serie so (legenda so com
 // temporada/episodio) tambem e um card so, com todas as temporadas dentro,
 // sem limite. Tocar no card abre a lista de episodios ordenados.
-export function groupSeriesVideos(items: VideoItem[], preserveTooShort = false): VideoItem[] {
+export function groupSeriesVideos(items: VideoItem[], preserveTooShort = false, channelAll = false): VideoItem[] {
   interface SeriesGroup {
     key: string;
     year: string;
@@ -690,14 +770,14 @@ export function groupSeriesVideos(items: VideoItem[], preserveTooShort = false):
   const placed: Array<{ index: number; item: VideoItem }> = [];
 
   const episodePairs = (group: SeriesGroup) => new Set(
-    group.items.filter((i) => i.episodeNumber).map((i) => `${i.seasonNumber || 1}x${i.episodeNumber}`)
+    group.items.filter((i) => i.episodeNumber !== undefined).map((i) => `${i.seasonNumber ?? 1}x${i.episodeNumber}`)
   );
 
   const addCandidate = (rawItem: VideoItem, index: number) => {
     const item = normalizeSeriesItem(enrichEpisodeItem(rawItem));
     const title = canonicalSeriesTitle(item);
     const key = canonicalSeriesKey(item);
-    if (!key || title.length < 2 || (!item.episodeNumber && !item.folderName)) {
+    if (!key || title.length < 2 || (item.episodeNumber === undefined && !item.folderName)) {
       placed.push({ index, item });
       return;
     }
@@ -707,8 +787,8 @@ export function groupSeriesVideos(items: VideoItem[], preserveTooShort = false):
     let group = groups.find((g) => {
       if (g.key !== key) return false;
       if (!g.year || !item.year || g.year === item.year) return true;
-      if (!item.episodeNumber) return true;
-      return !episodePairs(g).has(`${item.seasonNumber || 1}x${item.episodeNumber}`);
+      if (item.episodeNumber === undefined) return true;
+      return !episodePairs(g).has(`${item.seasonNumber ?? 1}x${item.episodeNumber}`);
     });
     if (!group) {
       group = { key, year: item.year || '', index, items: [] };
@@ -723,8 +803,11 @@ export function groupSeriesVideos(items: VideoItem[], preserveTooShort = false):
     // recursivamente e reagrupa; episodio solto dentro nao vira serie nova.
     const flatten = (entry: VideoItem) => {
       if (entry.episodes?.length) entry.episodes.forEach(flatten);
-      else if ((preserveTooShort || !isKnownTooShortDuration(entry.duration))
-        && isDisplayableSourceItem(enrichEpisodeItem(entry))) addCandidate(entry, index);
+      else if ((channelAll
+          ? !isKnownTooShortDuration(entry.duration, entry)
+            && (isDisplayableSourceItem(enrichEpisodeItem(entry)) || isTelegramChannelItem(entry))
+          : (preserveTooShort || !isKnownTooShortDuration(entry.duration, entry))
+            && isDisplayableSourceItem(enrichEpisodeItem(entry)))) addCandidate(entry, index);
     };
     flatten(item);
   });
@@ -737,7 +820,7 @@ export function groupSeriesVideos(items: VideoItem[], preserveTooShort = false):
       ? overrideTitle : canonicalSeriesTitle(group.items[0]);
   };
   const seasonsOf = (group: SeriesGroup) =>
-    new Set(group.items.map((i) => i.seasonNumber || 1));
+    new Set(group.items.map((i) => i.seasonNumber ?? 1));
   const channelsOf = (group: SeriesGroup) =>
     new Set(group.items.map((i) => i.channelId));
   const complementarySeasons = (a: SeriesGroup, b: SeriesGroup) => {
@@ -854,14 +937,14 @@ export function groupSeriesVideos(items: VideoItem[], preserveTooShort = false):
     const sorted = sortEpisodes(group.items);
     const nextBySeason = new Map<number, number>();
     for (const ep of sorted) {
-      const season = ep.seasonNumber || 1;
-      if (ep.episodeNumber) {
+      const season = ep.seasonNumber ?? 1;
+      if (ep.episodeNumber !== undefined) {
         nextBySeason.set(season, Math.max(nextBySeason.get(season) || 0, ep.episodeNumber));
       }
     }
     const numbered = sorted.map((ep) => {
-      if (ep.episodeNumber) return ep;
-      const season = ep.seasonNumber || 1;
+      if (ep.episodeNumber !== undefined) return ep;
+      const season = ep.seasonNumber ?? 1;
       const next = (nextBySeason.get(season) || 0) + 1;
       nextBySeason.set(season, next);
       return { ...ep, seasonNumber: season, episodeNumber: next };
@@ -871,7 +954,7 @@ export function groupSeriesVideos(items: VideoItem[], preserveTooShort = false):
     // um episodio carregou nesta lista: nao sai como filme.
     // Nenhum episodio reconhecido fica solto como filme, mesmo se so um
     // carregou nesta lista (ingles S01E02/Season 1 Episode 2 inclusive).
-    const explicitSeries = episodes.some((e) => Boolean(e.episodeNumber));
+    const explicitSeries = episodes.some((e) => e.episodeNumber !== undefined);
     // Um episodio so de 1h e tanto nao e serie: e filme (salva como
     // filme), a nao ser que a pessoa tenha mudado para serie na mao.
     const singleLongMovie = episodes.length === 1 && episodes[0].duration >= 60 * 60
@@ -961,7 +1044,7 @@ export function applyAutoArt(rawItem: VideoItem): VideoItem {
   if (item.source === 'catalog') return item;
   const isSeries = item.kindOverride
     ? item.kindOverride === 'series'
-    : Boolean(item.episodes?.length || item.episodeNumber || item.seriesKey);
+    : Boolean(item.episodes?.length || item.episodeNumber !== undefined || item.seriesKey);
   const searchTitle = workDisplayTitle(item)
     || [item.posterSearchTitle, item.seriesTitle, item.title].find((candidate) => candidate && !isCodeJunkTitle(candidate)) || '';
   if (!searchTitle) return item;
