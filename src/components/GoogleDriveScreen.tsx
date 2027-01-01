@@ -18,6 +18,7 @@ import { needsTranscodeForIphone } from '../../shared/playbackFormat';
 import {
   GoogleWorkspaceAuthError,
   connectGoogleWorkspace,
+  disconnectGoogleWorkspace,
   getGoogleAccessToken,
   isDriveFolder,
   isDriveVideoFile,
@@ -248,6 +249,15 @@ export const GoogleDriveScreen: React.FC<GoogleDriveScreenProps> = ({ onBack, on
           <h1 className="min-w-0 flex-1 truncate font-display text-[16px] font-semibold text-[var(--yc-text)]">
             Google Drive
           </h1>
+          {token && (
+            <button
+              type="button"
+              onClick={() => { void disconnectGoogleWorkspace().then(() => setToken(null)); }}
+              className="flex h-9 shrink-0 items-center rounded-full yc-surface px-3 text-[12.5px] font-semibold text-[var(--yc-text)]"
+            >
+              Desconectar
+            </button>
+          )}
           {token && (
             <button
               type="button"

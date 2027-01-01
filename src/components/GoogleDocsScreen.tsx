@@ -17,6 +17,7 @@ import {
 import {
   GoogleWorkspaceAuthError,
   connectGoogleWorkspace,
+  disconnectGoogleWorkspace,
   createGoogleDoc,
   getGoogleAccessToken,
   getGoogleDoc,
@@ -287,6 +288,13 @@ export const GoogleDocsScreen: React.FC<GoogleDocsScreenProps> = ({
               >
                 <FilePlus2 className="h-4 w-4" />
                 Novo
+              </button>
+              <button
+                type="button"
+                onClick={() => { void disconnectGoogleWorkspace().then(() => setToken(null)); }}
+                className="flex h-9 shrink-0 items-center rounded-full yc-surface px-3 text-[12.5px] font-semibold text-[var(--yc-text)]"
+              >
+                Desconectar
               </button>
               <button
                 type="button"
