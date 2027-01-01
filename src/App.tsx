@@ -1644,9 +1644,32 @@ function YuCineApp() {
           setCatalogSearchingSource(true);
           try {
             const baseTerms = catalogSearchTerms(linked, overrides);
+            // Tradução é só ajuda para achar a obra: com timeout e
+            // AbortSignal ela nunca segura o "Procurando nas suas
+            // fontes" — estourou o prazo, segue com os termos base.
+            const translateTerm = async (term: string, langpair: string): Promise<string> => {
+              const controller = new AbortController();
+              const abortFromFind = () => controller.abort();
+              if (findController.signal.aborted) controller.abort();
+              else findController.signal.addEventListener('abort', abortFromFind, { once: true });
+              const timer = window.setTimeout(() => controller.abort(), 3500);
+              try {
+                const response = await fetch(
+                  `https://api.mymemory.translated.net/get?q=${encodeURIComponent(term)}&langpair=${langpair}`,
+                  { signal: controller.signal },
+                );
+                const data = await response.json().catch(() => null);
+                return data?.responseData?.translatedText || '';
+              } catch {
+                return '';
+              } finally {
+                window.clearTimeout(timer);
+                findController.signal.removeEventListener('abort', abortFromFind);
+              }
+            };
             const translated = await Promise.all(baseTerms.flatMap((term) => [
-              fetch(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(term)}&langpair=en|pt-BR`).then((r) => r.json()).then((d) => d?.responseData?.translatedText || '').catch(() => ''),
-              fetch(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(term)}&langpair=pt-BR|en`).then((r) => r.json()).then((d) => d?.responseData?.translatedText || '').catch(() => ''),
+              translateTerm(term, 'en|pt-BR'),
+              translateTerm(term, 'pt-BR|en'),
             ]));
             const terms = [...new Set([...baseTerms, ...translated.filter(Boolean)])];
             const overrideChannels = overrideChannelsForCatalog(linked, overrides)

@@ -4,7 +4,19 @@
 @layer base {
   :root {
     --yc-safe-top: env(safe-area-inset-top, 0px);
+    --yc-safe-left: env(safe-area-inset-left, 0px);
+    --yc-safe-right: env(safe-area-inset-right, 0px);
+    --yc-safe-bottom: env(safe-area-inset-bottom, 0px);
     --yc-player-top: 0px;
+  }
+  /* Navegador interno: safe-area exata, sem os +18px das outras
+     telas (nada de faixa preta extra com o cabeçalho oculto) e com
+     insets laterais/inferior respeitados. */
+  .yc-internal-browser {
+    --yc-safe-top: env(safe-area-inset-top, 0px);
+    --yc-safe-left: env(safe-area-inset-left, 0px);
+    --yc-safe-right: env(safe-area-inset-right, 0px);
+    --yc-safe-bottom: env(safe-area-inset-bottom, 0px);
   }
   /* Só no web app instalado (standalone): o topo desce um pouco para
      sair de baixo da barra de notificações/status. No navegador comum
