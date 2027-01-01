@@ -3,10 +3,41 @@ import { Readable } from 'stream';
 import { isDriveId } from './drive.js';
 import { issueInternalDriveToken } from './auth.js';
 import { streamFfmpegWithRetry } from './ffmpegRetry.js';
+import crypto from 'crypto';
+import { decryptSessionFor, encryptSessionFor, isEncryptionConfigured } from './crypto.js';
 
 interface StoredToken {
   accessToken: string;
+  refreshToken?: string;
   expiresAt: number;
+}
+
+export const GOOGLE_WORKSPACE_SCOPES = [
+  'https://www.googleapis.com/auth/drive',
+  'https://www.googleapis.com/auth/drive.activity',
+  'https://www.googleapis.com/auth/drive.activity.readonly',
+  'https://www.googleapis.com/auth/drive.appdata',
+  'https://www.googleapis.com/auth/drive.apps.readonly',
+  'https://www.googleapis.com/auth/drive.file',
+  'https://www.googleapis.com/auth/drive.install',
+  'https://www.googleapis.com/auth/drive.meet.readonly',
+  'https://www.googleapis.com/auth/drive.metadata',
+  'https://www.googleapis.com/auth/drive.metadata.readonly',
+  'https://www.googleapis.com/auth/drive.photos.readonly',
+  'https://www.googleapis.com/auth/drive.readonly',
+  'https://www.googleapis.com/auth/drive.scripts',
+  'https://www.googleapis.com/auth/documents',
+  'https://www.googleapis.com/auth/documents.readonly',
+] as const;
+
+function oauthClient(): { id: string; secret: string } | null {
+  const id = process.env.GOOGLE_OAUTH_CLIENT_ID?.trim();
+  const secret = process.env.GOOGLE_OAUTH_CLIENT_SECRET?.trim();
+  return id && secret ? { id, secret } : null;
+}
+
+export function isGoogleOAuthConfigured(): boolean {
+  return Boolean(oauthClient() && isEncryptionConfigured());
 }
 
 // Strict in-memory per-user cache of short-lived Google OAuth access tokens.
@@ -33,22 +64,209 @@ export function setUserGoogleToken(uid: string, token: string): boolean {
     return false;
   }
   pruneExpired();
-  userTokens.set(uid, { accessToken: clean, expiresAt: Date.now() + TOKEN_TTL_MS });
+  const prev = userTokens.get(uid);
+  userTokens.set(uid, {
+    accessToken: clean,
+    refreshToken: prev?.refreshToken,
+    expiresAt: Date.now() + TOKEN_TTL_MS,
+  });
   return true;
 }
 
-export function clearUserGoogleToken(uid: string): void {
+// Blob cifrado vinculado à conta: cliente guarda em
+// users/{uid}/private/googleWorkspace e devolve ao logar em qualquer
+// aparelho/reinstalação. Token em claro nunca sai daqui além do access
+// token curto para o próprio dono usar Drive/Docs.
+export function exportEncryptedGoogle(uid: string): string | null {
+  const entry = userTokens.get(uid);
+  if (!entry || !isEncryptionConfigured()) return null;
+  if (!entry.refreshToken && entry.expiresAt <= Date.now()) return null;
+  return encryptSessionFor('googleWorkspace', JSON.stringify(entry), uid);
+}
+
+async function refreshAccessToken(uid: string, entry: StoredToken): Promise<StoredToken | null> {
+  const client = oauthClient();
+  if (!client || !entry.refreshToken) return null;
+  try {
+    const res = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: client.id,
+        client_secret: client.secret,
+        refresh_token: entry.refreshToken,
+        grant_type: 'refresh_token',
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { access_token?: string; expires_in?: number };
+    if (!data.access_token) return null;
+    const next: StoredToken = {
+      accessToken: data.access_token,
+      refreshToken: entry.refreshToken,
+      expiresAt: Date.now() + Math.max(60, Number(data.expires_in || 3600) - 120) * 1000,
+    };
+    userTokens.set(uid, next);
+    return next;
+  } catch {
+    return null;
+  }
+}
+
+export async function importEncryptedGoogle(
+  uid: string,
+  envelope: string,
+): Promise<{ accessToken: string; encryptedSession: string } | null> {
+  if (!envelope || envelope.length > 8192 || !isEncryptionConfigured()) return null;
+  let entry: StoredToken;
+  try {
+    entry = JSON.parse(decryptSessionFor('googleWorkspace', envelope, uid)) as StoredToken;
+  } catch {
+    return null;
+  }
+  if (!entry || typeof entry.accessToken !== 'string') return null;
+  let current: StoredToken | null = entry.expiresAt > Date.now() + 30000 ? entry : null;
+  if (!current) current = await refreshAccessToken(uid, entry);
+  if (!current) return null;
+  userTokens.set(uid, current);
+  const blob = exportEncryptedGoogle(uid);
+  return blob ? { accessToken: current.accessToken, encryptedSession: blob } : null;
+}
+
+export async function revokeUserGoogle(uid: string): Promise<void> {
+  const entry = userTokens.get(uid);
   userTokens.delete(uid);
+  const token = entry?.refreshToken || entry?.accessToken;
+  if (!token) return;
+  try {
+    await fetch('https://oauth2.googleapis.com/revoke', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ token }),
+      signal: AbortSignal.timeout(8000),
+    });
+  } catch { /* desconectar local já vale */ }
+}
+
+// Fluxo OAuth no servidor (access_type=offline): é o único jeito de ter
+// refresh token e a conexão sobreviver além de ~1h do access token.
+const pendingGoogle = new Map<string, { blob: string; accessToken: string; at: number }>();
+
+function stateKey(): Buffer {
+  return crypto.createHash('sha256')
+    .update(process.env.TELEGRAM_SESSION_ENCRYPTION_KEY || '', 'utf8').digest();
+}
+
+export function buildGoogleOAuthUrl(uid: string, redirectUri: string): string | null {
+  const client = oauthClient();
+  if (!client || !isEncryptionConfigured()) return null;
+  const payload = Buffer.from(JSON.stringify({ uid, exp: Date.now() + 10 * 60 * 1000 }), 'utf8')
+    .toString('base64url');
+  const sig = crypto.createHmac('sha256', stateKey()).update(payload).digest('base64url');
+  const params = new URLSearchParams({
+    client_id: client.id,
+    redirect_uri: redirectUri,
+    response_type: 'code',
+    scope: GOOGLE_WORKSPACE_SCOPES.join(' '),
+    access_type: 'offline',
+    prompt: 'consent select_account',
+    include_granted_scopes: 'true',
+    state: `${payload}.${sig}`,
+  });
+  return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
+}
+
+export async function handleGoogleOAuthCallback(
+  code: string,
+  state: string,
+  redirectUri: string,
+): Promise<boolean> {
+  const client = oauthClient();
+  if (!client || !code || !state) return false;
+  const [payload, sig] = state.split('.');
+  if (!payload || !sig) return false;
+  const expected = crypto.createHmac('sha256', stateKey()).update(payload).digest('base64url');
+  if (sig.length !== expected.length
+    || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return false;
+  let uid = '';
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as
+      { uid?: string; exp?: number };
+    if (!parsed.uid || !parsed.exp || parsed.exp < Date.now()) return false;
+    uid = parsed.uid;
+  } catch {
+    return false;
+  }
+  try {
+    const res = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: client.id,
+        client_secret: client.secret,
+        code,
+        grant_type: 'authorization_code',
+        redirect_uri: redirectUri,
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) return false;
+    const data = (await res.json()) as {
+      access_token?: string; refresh_token?: string; expires_in?: number;
+    };
+    if (!data.access_token) return false;
+    const prev = userTokens.get(uid);
+    userTokens.set(uid, {
+      accessToken: data.access_token,
+      refreshToken: data.refresh_token || prev?.refreshToken,
+      expiresAt: Date.now() + Math.max(60, Number(data.expires_in || 3600) - 120) * 1000,
+    });
+    const blob = exportEncryptedGoogle(uid);
+    if (!blob) return false;
+    pendingGoogle.set(uid, { blob, accessToken: data.access_token, at: Date.now() });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function takePendingGoogle(uid: string):
+  { encryptedSession: string; accessToken: string } | null {
+  const pending = pendingGoogle.get(uid);
+  if (!pending) return null;
+  pendingGoogle.delete(uid);
+  if (Date.now() - pending.at > 10 * 60 * 1000) return null;
+  return { encryptedSession: pending.blob, accessToken: pending.accessToken };
+}
+
+export function clearUserGoogleToken(uid: string): void {
+  // 401 do Google = access vencido, não desconexão: mantém refresh.
+  const entry = userTokens.get(uid);
+  if (!entry) return;
+  if (entry.refreshToken) {
+    entry.expiresAt = 0;
+    void refreshAccessToken(uid, entry);
+  } else {
+    userTokens.delete(uid);
+  }
 }
 
 export function getUserGoogleToken(uid: string): string | null {
   const entry = userTokens.get(uid);
   if (!entry) return null;
   if (entry.expiresAt <= Date.now()) {
-    userTokens.delete(uid);
+    // Access vencido não desconecta: refresh (se houver) renova na
+    // restauração; apagar aqui era o "volto e desconectou".
+    if (entry.refreshToken) void refreshAccessToken(uid, entry);
     return null;
   }
   return entry.accessToken;
+}
+
+export function hasUserGoogleConnection(uid: string): boolean {
+  const entry = userTokens.get(uid);
+  return Boolean(entry && (entry.refreshToken || entry.expiresAt > Date.now()));
 }
 
 function isTrustedGoogleImageUrl(raw: string): boolean {

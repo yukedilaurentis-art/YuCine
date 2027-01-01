@@ -4,7 +4,7 @@ import path from 'path';
 import tls from 'tls';
 import type { IncomingMessage } from 'http';
 import type { Request, Response } from 'express';
-import { decryptSession, encryptSession, isEncryptionConfigured } from './crypto.js';
+import { decryptSession, decryptSessionFor, encryptSession, encryptSessionFor, isEncryptionConfigured } from './crypto.js';
 import {
   parsePublicUrl,
   readBodyCapped,
@@ -285,6 +285,79 @@ function schedulePersistBrowserUser(uid: string): void {
   }, 500);
   timer.unref?.();
   persistTimers.set(uid, timer);
+}
+
+// Blob cifrado da sessão do navegador vinculado à conta: cliente guarda
+// em users/{uid}/private/browser e devolve ao logar (sobrevive a restart
+// do Railway, sair do app e reinstalar; só desconectar apaga).
+export function exportEncryptedBrowserSession(uid: string): string | null {
+  if (!UID_SAFE_RE.test(uid) || !isEncryptionConfigured()) return null;
+  hydrateBrowserUser(uid);
+  const now = Date.now();
+  const jar = cookieJars.get(uid);
+  const cookies: Array<[string, JarCookie]> = jar
+    ? [...jar.entries()].filter(([, c]) => c.expiresAt > now).slice(-MAX_COOKIES_PER_USER)
+    : [];
+  const prefix = `${uid}|`;
+  const storage: Array<[string, { data: string; updatedAt: number }]> = [];
+  for (const [k, v] of storageJars.entries()) {
+    if (k.startsWith(prefix)) storage.push([k, v]);
+  }
+  if (!cookies.length && !storage.length) return null;
+  let blob = encryptSessionFor('browser', JSON.stringify({ cookies, storage }), uid);
+  // Teto do documento Firestore: poda storage maior até caber.
+  while (blob.length > 850000 && storage.length) {
+    storage.sort((a, b) => a[1].data.length - b[1].data.length);
+    storage.pop();
+    blob = encryptSessionFor('browser', JSON.stringify({ cookies, storage }), uid);
+  }
+  return blob.length <= 900000 ? blob : null;
+}
+
+export function importEncryptedBrowserSession(uid: string, envelope: string): boolean {
+  if (!UID_SAFE_RE.test(uid) || !envelope || envelope.length > 900000
+    || !isEncryptionConfigured()) return false;
+  try {
+    const decoded = JSON.parse(decryptSessionFor('browser', envelope, uid)) as {
+      cookies?: Array<[string, JarCookie]>;
+      storage?: Array<[string, { data: string; updatedAt: number }]>;
+    };
+    const now = Date.now();
+    if (Array.isArray(decoded.cookies)) {
+      const jar = jarFor(uid);
+      for (const [k, c] of decoded.cookies) {
+        if (k && c && c.expiresAt > now) jar.set(k, c);
+      }
+    }
+    if (Array.isArray(decoded.storage)) {
+      for (const [k, v] of decoded.storage) {
+        if (k && k.startsWith(`${uid}|`) && v && typeof v.data === 'string'
+          && v.data.length <= MAX_STORAGE_BYTES) {
+          storageJars.set(k, v);
+        }
+      }
+    }
+    loadedUids.add(uid);
+    schedulePersistBrowserUser(uid);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function clearBrowserSession(uid: string): void {
+  cookieJars.delete(uid);
+  const prefix = `${uid}|`;
+  for (const k of [...storageJars.keys()]) {
+    if (k.startsWith(prefix)) storageJars.delete(k);
+  }
+  try {
+    const all = readEncryptedBrowserFile();
+    if (all[uid]) {
+      delete all[uid];
+      fs.writeFileSync(BROWSER_STORE_PATH, JSON.stringify(all), { encoding: 'utf8', mode: 0o600 });
+    }
+  } catch { /* memória já limpa */ }
 }
 
 function jarFor(uid: string): Map<string, JarCookie> {
