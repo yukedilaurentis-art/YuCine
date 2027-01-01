@@ -9,7 +9,7 @@
 import type { MediaKind, SeriesOverride, VideoItem } from '../../shared/types';
 import { normalizeMediaKey } from './dedupe';
 import { cleanWorkTitle } from '../../shared/titleParser';
-import { cleanPtOverview, franchiseMembers, franchiseSearchTerms, looksPortuguese, normalizeTitleKey, officialPtTitle, originalTitleForPt, sameOfficialTitle, titleAliases } from '../../shared/ptTitles';
+import { cleanPtOverview, franchiseMembers, franchiseSearchTerms, looksPortuguese, normalizeTitleKey, officialPtTitle, originalTitleForPt, registerPtTitleAlias, sameOfficialTitle, titleAliases } from '../../shared/ptTitles';
 
 export interface CatalogEpisode {
   season: number;
@@ -140,15 +140,30 @@ function applyCatalogOverride(item: VideoItem): VideoItem {
 
 export function localizeCatalogItem(item: VideoItem): VideoItem {
   if (item.titleIsCustom) return { ...item, overview: cleanPtOverview(item.overview || '', item.title, item.rawTitle || item.posterSearchTitle || '') || undefined };
-  const original = item.rawTitle || item.posterSearchTitle || originalTitleForPt(item.title) || item.title;
-  const title = officialPtTitle(item.title);
+  // Metadado PT salvo com original no título e brasileiro em outro
+  // campo: o brasileiro vira o título, o original fica interno.
+  const ptField = [item.rawTitle, item.posterSearchTitle, item.seriesTitle]
+    .find((value) => value && value !== item.title && looksPortuguese(value));
+  const swapped = item.titleLanguage === 'pt' && !looksPortuguese(item.title) && ptField
+    ? { ...item, title: ptField, rawTitle: item.title, posterSearchTitle: item.title }
+    : item;
+  const original = swapped.rawTitle || swapped.posterSearchTitle || originalTitleForPt(swapped.title) || swapped.title;
+  const title = officialPtTitle(swapped.title);
+  const titleLanguage = swapped.titleLanguage === 'pt' || title !== swapped.title
+    ? 'pt' as const : 'original' as const;
+  // Par PT/original de metadado existente ensina o resto do app:
+  // cópia em inglês em outra fileira/tela mostra o título brasileiro
+  // e a fonte com nome original vincula pelo alias.
+  if (titleLanguage === 'pt' && original && original !== title) {
+    registerPtTitleAlias(original, title);
+  }
   return {
-    ...item,
+    ...swapped,
     title,
-    titleLanguage: item.titleLanguage === 'pt' || title !== item.title ? 'pt' : 'original',
-    rawTitle: original && original !== title ? original : item.rawTitle,
+    titleLanguage,
+    rawTitle: original && original !== title ? original : swapped.rawTitle,
     posterSearchTitle: original || title,
-    overview: cleanPtOverview(item.overview || '', title, original) || undefined,
+    overview: cleanPtOverview(swapped.overview || '', title, original) || undefined,
   };
 }
 
@@ -228,7 +243,8 @@ async function fetchAppleChart(kind: MediaKind, country = 'br'): Promise<VideoIt
     .filter((r) => r.name && r.artworkUrl100)
     .map((r, index) => catalogItem({
       popularity: Math.max(25, (country === 'br' ? 115 : 88) - index * 2),
-      titleLanguage: country === 'br' && (looksPortuguese(r.name || '') || officialPtTitle(r.name || '') !== (r.name || '')) ? 'pt' : 'original',
+      // Loja BR/PT é fonte PT existente: o nome dela é o de lançamento em português.
+      titleLanguage: country === 'br' || country === 'pt' ? 'pt' : 'original',
       videoKey: `catalog_${kind}_apple_${r.id || normalizeMediaKey(r.name || '', yearOf(r.releaseDate))}`,
       title: r.name || '',
       catalogKind: kind,
@@ -342,6 +358,15 @@ export function genreMatches(item: VideoItem, genreId: string): boolean {
   return def.terms.some((term) => genre.includes(term));
 }
 
+// ID estável da fonte do catálogo (Apple/iTunes/TMDB/Wikidata/TVmaze/
+// AniList): cópia PT da loja BR e cópia EN da loja US têm o mesmo ID e
+// são a mesma obra, mesmo sem palavra em comum entre os títulos.
+export function catalogExternalId(item: VideoItem): string {
+  const match = (item.videoKey || '')
+    .match(/^catalog_(movie|series)_(apple|itunes|tmdb|wikidata|tvmaze|anilist)_([A-Za-z0-9]+)$/);
+  return match ? `${match[1]}:${match[2]}:${match[3]}` : '';
+}
+
 function dedupeCatalog(items: VideoItem[]): VideoItem[] {
   // Mesma obra de vários lugares/países vira um card só e o metadado
   // PT-BR vence: título brasileiro oficial, sinopse em português,
@@ -359,12 +384,14 @@ function dedupeCatalog(items: VideoItem[]): VideoItem[] {
     || Number(Boolean(b.year)) - Number(Boolean(a.year))
     || Number(Boolean(b.posterUrl)) - Number(Boolean(a.posterUrl))
     || (b.popularity || 0) - (a.popularity || 0));
-  const groups: Array<{ item: VideoItem; aliases: Set<string> }> = [];
+  const groups: Array<{ item: VideoItem; aliases: Set<string>; externalIds: Set<string> }> = [];
   for (const item of ordered) {
     if (!item.title) continue;
     const aliases = aliasKeys(item);
+    const externalId = catalogExternalId(item);
     const group = groups.find((candidate) =>
-      candidate.item.catalogKind === item.catalogKind
+      (externalId && candidate.externalIds.has(externalId))
+      || candidate.item.catalogKind === item.catalogKind
       && aliases.some((alias) => candidate.aliases.has(alias))
       && (!candidate.item.year || !item.year || candidate.item.year === item.year
         // Par oficial PT/original conhecido é a mesma obra mesmo se uma
@@ -372,13 +399,19 @@ function dedupeCatalog(items: VideoItem[]): VideoItem[] {
         || officialPtTitle(candidate.item.title) === officialPtTitle(item.title)
           && (candidate.item.titleLanguage === 'pt' || item.titleLanguage === 'pt')));
     if (!group) {
-      groups.push({ item: localizeCatalogItem(item), aliases: new Set(aliases) });
+      groups.push({
+        item: localizeCatalogItem(item),
+        aliases: new Set(aliases),
+        externalIds: new Set(externalId ? [externalId] : []),
+      });
       continue;
     }
     aliases.forEach((alias) => group.aliases.add(alias));
+    if (externalId) group.externalIds.add(externalId);
     const current = group.item;
     const ptItem = isPt(current) ? current : isPt(item) ? item : null;
-    const original = [current.rawTitle, item.rawTitle, current.posterSearchTitle, item.posterSearchTitle]
+    const original = [current.rawTitle, item.rawTitle, current.posterSearchTitle, item.posterSearchTitle,
+      isPt(current) ? item.title : current.title]
       .find((title) => title && normalizeTitleKey(title) !== normalizeTitleKey(ptItem?.title || current.title));
     group.item = localizeCatalogItem({
       ...current,
@@ -624,6 +657,9 @@ function tmdbItem(entry: TmdbEntry, kind: MediaKind, listBonus = 0, requirePoste
   return catalogItem({
     videoKey: `catalog_${kind}_tmdb_${entry.id || normalizeMediaKey(rawTitle, yearOf(dateText))}`,
     title: officialPtTitle(displayTitle),
+    // Cache TMDB é localizado: título exibido diferente do original é
+    // o título brasileiro, e o par ensina o resto do app.
+    titleLanguage: displayTitle !== rawTitle || looksPortuguese(displayTitle) ? 'pt' : 'original',
     rawTitle,
     posterSearchTitle: rawTitle,
     catalogKind: kind,
@@ -1035,7 +1071,7 @@ function itunesItem(result: ItunesResult, kind: MediaKind, popularity = 0, count
   return catalogItem({
     videoKey: `catalog_${kind}_itunes_${result.collectionId || result.trackId || normalizeMediaKey(name, yearOf(result.releaseDate))}`,
     title: name,
-    titleLanguage: country === 'BR' && (looksPortuguese(name) || officialPtTitle(name) !== name) ? 'pt' : 'original',
+    titleLanguage: country === 'BR' || country === 'PT' ? 'pt' : 'original',
     catalogKind: kind,
     posterUrl: artwork(result.artworkUrl100 || ''),
     year: yearOf(result.releaseDate),
@@ -1338,6 +1374,32 @@ async function searchWikidataCatalog(query: string, signal?: AbortSignal): Promi
   return [...items, ...franchise, ...related];
 }
 
+// Rótulos PT/original da entidade Wikidata da página Wikipedia: é o
+// par que liga "Lucinda aos olhos do pai" a "Lucinda in the Eyes of
+// the Father" sem inventar tradução. Só rótulos, em lote, com cache.
+const wikidataLabelCache = new Map<string, { pt: string; en: string }>();
+async function fetchWikidataLabels(ids: string[], signal?: AbortSignal): Promise<Map<string, { pt: string; en: string }>> {
+  const missing = [...new Set(ids.filter((id) => /^Q\d+$/.test(id) && !wikidataLabelCache.has(id)))];
+  for (let i = 0; i < missing.length; i += 50) {
+    const chunk = missing.slice(i, i + 50);
+    const params = new URLSearchParams({
+      action: 'wbgetentities', ids: chunk.join('|'),
+      props: 'labels', languages: 'pt-br|pt|en',
+      format: 'json', origin: '*',
+    });
+    const data = await fetchJson(`https://www.wikidata.org/w/api.php?${params.toString()}`, 5000, signal) as
+      { entities?: Record<string, WikidataEntity> } | null;
+    for (const id of chunk) {
+      const labels = data?.entities?.[id]?.labels || {};
+      wikidataLabelCache.set(id, {
+        pt: labels['pt-br']?.value || labels.pt?.value || '',
+        en: labels.en?.value || '',
+      });
+    }
+  }
+  return wikidataLabelCache;
+}
+
 // Wikipedia pt/en com a palavra do tipo na busca: duas páginas de
 // resultados, capa e sinopse. Sequência cujo título brasileiro não
 // compartilha palavra com a busca entra quando a sinopse/categoria
@@ -1376,7 +1438,7 @@ async function searchWikipediaCatalog(query: string, kind: MediaKind, lang: stri
   const pages = [...first, ...second];
   const queryKey = normalizeMediaKey(query, '');
   const franchiseKeys = franchiseSearchTerms(query).map((term) => normalizeMediaKey(term, ''));
-  return pages
+  const keptPages = pages
     .filter((page) => {
       if (!page.title) return false;
       const rawPageTitle = page.title || '';
@@ -1396,23 +1458,36 @@ async function searchWikipediaCatalog(query: string, kind: MediaKind, lang: stri
       const qWords = queryKey.split('_').filter((w) => w.length >= 2);
       const tWords = new Set(titleKey.split('_'));
       const common = qWords.filter((w) => tWords.has(w)).length;
+      // Busca em inglês achando a página PT (ou o contrário): título
+      // brasileiro compartilha só o nome próprio ("Lucinda...") e o
+      // resto muda de idioma. Com entidade Wikidata, o par PT/original
+      // confirma depois; sem isso a página PT caía fora do filtro.
+      const distinctiveCommon = qWords.filter((w) => w.length >= 4 && tWords.has(w)).length;
       return titleKey.includes(queryKey)
         || common >= Math.max(1, Math.ceil(qWords.length / 2))
+        || (distinctiveCommon >= 1 && Boolean(page.pageprops?.wikibase_item))
         || extractKey.includes(queryKey)
         || categoryKeys.some((category) => category.includes(queryKey));
-    })
-    .map((page, index) => {
-      const rawTitle = (page.title || '').replace(/\s*\([^)]*\)\s*$/, '').trim();
+    });
+  const labels = await fetchWikidataLabels(
+    keptPages.map((page) => page.pageprops?.wikibase_item || ''), signal);
+  return keptPages.map((page, index) => {
+      const pageTitle = (page.title || '').replace(/\s*\([^)]*\)\s*$/, '').trim();
       const year = yearOf(page.title) || yearOf((page.extract || '').slice(0, 300));
       const qid = page.pageprops?.wikibase_item;
+      const pair = qid ? labels.get(qid) : undefined;
+      // Título brasileiro da entidade manda em qualquer idioma da
+      // Wikipedia; original fica guardado para vincular a fonte.
+      const ptTitle = pair?.pt || (lang === 'pt' ? pageTitle : '');
+      const originalTitle = pair?.en || originalTitleForPt(ptTitle || pageTitle) || pageTitle;
       return catalogItem({
         videoKey: qid
           ? `catalog_${kind}_wikidata_${qid}`
-          : `catalog_${kind}_wikipedia_${lang}_${normalizeMediaKey(rawTitle, year)}`,
-        title: rawTitle,
-        rawTitle: lang === 'pt' ? originalTitleForPt(rawTitle) || rawTitle : rawTitle,
-        posterSearchTitle: lang === 'pt' ? originalTitleForPt(rawTitle) || rawTitle : rawTitle,
-        titleLanguage: lang === 'pt' ? 'pt' : 'original',
+          : `catalog_${kind}_wikipedia_${lang}_${normalizeMediaKey(pageTitle, year)}`,
+        title: ptTitle || pageTitle,
+        rawTitle: originalTitle,
+        posterSearchTitle: originalTitle,
+        titleLanguage: ptTitle ? 'pt' : 'original',
         catalogKind: kind,
         posterUrl: page.thumbnail?.source || '',
         year,
@@ -1486,10 +1561,10 @@ export function mergeCatalogSearchResults(items: VideoItem[]): VideoItem[] {
       .flatMap((title) => titleAliases(title as string))
       .map((title) => normalizeTitleKey(title))
       .filter(Boolean))];
-    const qid = (item.videoKey || '').match(/wikidata_(Q\d+)$/)?.[1];
+    const externalId = catalogExternalId(item);
     const group = groups.find((candidate) => {
       const first = candidate.items[0];
-      if (qid && candidate.items.some((entry) => (entry.videoKey || '').endsWith(`wikidata_${qid}`))) return true;
+      if (externalId && candidate.items.some((entry) => catalogExternalId(entry) === externalId)) return true;
       return (first.catalogKind || 'movie') === (item.catalogKind || 'movie')
         && aliases.some((alias) => candidate.aliases.has(alias))
         && (!first.year || !item.year || first.year === item.year
@@ -1513,6 +1588,7 @@ export function mergeCatalogSearchResults(items: VideoItem[]): VideoItem[] {
     const primary = sorted[0];
     const original = sorted.find((item) => item.rawTitle && normalizeTitleKey(item.rawTitle) !== normalizeTitleKey(primary.title))?.rawTitle
       || sorted.find((item) => item.posterSearchTitle && normalizeTitleKey(item.posterSearchTitle) !== normalizeTitleKey(primary.title))?.posterSearchTitle
+      || sorted.find((item) => item.titleLanguage !== 'pt' && normalizeTitleKey(item.title) !== normalizeTitleKey(primary.title))?.title
       || originalTitleForPt(primary.title)
       || primary.rawTitle
       || primary.posterSearchTitle;
@@ -1822,11 +1898,30 @@ export async function enrichCatalogItem(item: VideoItem): Promise<VideoItem> {
   const wikiPtMatch = wikiPt.find(strictMatch)
     || wikiPt.find((c) => c.catalogKind === kind && (!item.year || !c.year || Math.abs(Number(c.year) - Number(item.year)) <= 1)
       && terms.some((term) => sameOfficialTitle(term, c.title)));
+  // iTunes BR procurado pelo nome original devolve o título brasileiro
+  // ("Lucinda in the Eyes of the Father" -> "Lucinda aos olhos do
+  // pai"): nome próprio em comum + ano compatível adota só o título PT
+  // (capa/trailer continuam exigindo casamento estrito acima).
+  const distinctiveWords = (text: string) => new Set(normalizeTitleKey(text).split(' ')
+    .filter((word) => word.length >= 4 && !['the', 'and', 'with', 'from', 'filme', 'serie'].includes(word)));
+  const termWords = new Set(terms.flatMap((term) => [...distinctiveWords(term)]));
+  const itunesPtMatch = !wikiPtMatch && !match ? found.find((candidate) =>
+    candidate.catalogKind === kind
+    && candidate.titleLanguage === 'pt'
+    && looksPortuguese(candidate.title)
+    && (!item.year || !candidate.year || Math.abs(Number(candidate.year) - Number(item.year)) <= 1)
+    && [...distinctiveWords(candidate.title)].some((word) => termWords.has(word))) : undefined;
   // Título: metadado brasileiro oficial (Wikipedia PT/iTunes BR/mapa
-  // conhecido). Nunca tradução literal do nome.
+  // conhecido). Nunca tradução literal do nome. Sem metadado PT, o
+  // título fica original e marcado como original, sem fingir PT.
+  const ptCandidateTitle = wikiPtMatch?.title
+    || itunesPtMatch?.title
+    || (match?.titleLanguage === 'pt' ? match.title : '');
   const ptTitle = item.titleIsCustom
     ? item.title
-    : officialPtTitle(cleanWorkTitle(wikiPtMatch?.title || match?.title || item.title) || item.title);
+    : officialPtTitle(cleanWorkTitle(ptCandidateTitle || item.title) || item.title);
+  const hasPtTitle = Boolean(ptCandidateTitle) || ptTitle !== item.title
+    || (item.titleLanguage === 'pt' && looksPortuguese(ptTitle));
   const original = item.rawTitle || item.posterSearchTitle || originalTitleForPt(ptTitle) || item.title;
   const overviewCandidates = [wikiPtMatch?.overview, match?.overview, item.overview, wiki?.overview]
     .filter(Boolean) as string[];
@@ -1835,7 +1930,7 @@ export async function enrichCatalogItem(item: VideoItem): Promise<VideoItem> {
   return localizeCatalogItem({
     ...item,
     title: ptTitle,
-    titleLanguage: 'pt',
+    titleLanguage: item.titleIsCustom ? item.titleLanguage : hasPtTitle ? 'pt' : 'original',
     rawTitle: original,
     posterSearchTitle: original,
     trailerUrl: usableTrailer || match?.trailerUrl || defaultTrailer,

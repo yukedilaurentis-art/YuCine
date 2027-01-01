@@ -12,9 +12,9 @@
 // nome original continua guardado para casar com a fonte.
 import { cleanSeriesName, parseCleanMediaTitle, parseEpisodeMetadata } from '../../shared/titleParser';
 import type { MediaKind, SeriesOverride, VideoItem } from '../../shared/types';
-import { cleanPtOverview, officialPtTitle, titleAliases } from '../../shared/ptTitles';
-import { asSingleLongMovie, getAllSeriesOverrides, isDisplayableSourceItem, isSingleLongMovie, normalizeMediaKey, parseManualEpisodeTitle, seriesBaseTitle } from './dedupe';
-import { isCodeJunkTitle, isWorkTitle } from '../../shared/workFilter';
+import { cleanPtOverview, looksPortuguese, officialPtTitle, registerPtTitleAlias, titleAliases } from '../../shared/ptTitles';
+import { alternativeMatchesEpisode, asSingleLongMovie, enrichEpisodeItem, getAllSeriesOverrides, isDisplayableSourceItem, isSingleLongMovie, normalizeMediaKey, parseManualEpisodeTitle, seriesBaseTitle } from './dedupe';
+import { isCodeJunkTitle, isKnownTooShortSource, isWorkTitle } from '../../shared/workFilter';
 import { cleanWorkTitle } from '../../shared/titleParser';
 
 export function mediaKindOf(item: VideoItem): MediaKind {
@@ -22,7 +22,7 @@ export function mediaKindOf(item: VideoItem): MediaKind {
   // Um vídeo só de 1h e tanto é filme, mesmo vindo de pasta/episódio.
   if (item.source !== 'catalog' && isSingleLongMovie(item)) return 'movie';
   if (item.catalogKind) return item.catalogKind;
-  if (item.episodes?.length || item.episodeNumber || item.seriesKey || item.isNovelinha) return 'series';
+  if (item.episodes?.length || item.episodeNumber !== undefined || item.seriesKey || item.isNovelinha) return 'series';
   return 'movie';
 }
 
@@ -64,7 +64,7 @@ function baseTitleOf(item: VideoItem): string {
 
 function hasSpecificSourceIdentity(item: VideoItem, overrides: SeriesOverride[]): boolean {
   if (isDisplayableSourceItem(item)) return true;
-  if (item.duration && item.duration < 120) return false;
+  if (isKnownTooShortSource(item)) return false;
   return overridesFor(item, overrides).some((override) =>
     Boolean(override.title && !isCodeJunkTitle(override.title) && isWorkTitle(cleanWorkTitle(override.title))));
 }
@@ -344,22 +344,39 @@ function scorePair(catalog: Prepared, source: Prepared): number {
   }
 
   if (score <= 0) return 0;
+  // Nome idêntico vincula mesmo com tipo/ano divergentes no metadado:
+  // catálogo diz série e a fonte é um filme longo só (ou o contrário),
+  // ano da legenda é o da temporada/upload e não o da estreia. Era isso
+  // que deixava fonte Telegram/Drive com o mesmo nome fora do card.
+  // A divergência só penaliza: se outra cópia casa ano e tipo certos,
+  // ela ganha a fonte na competição (remake certo vence). Nome só do
+  // canal continua fraco e não passa por cima de tipo/ano.
+  const exactName = exact.length > 0 && !channelOnlyExact;
+  const exactPrimary = Boolean(catalogPrimary && catalogPrimary === sourcePrimary && !channelOnlyExact);
   const kindMismatch = catalog.kind !== source.kind;
-  if (kindMismatch && !customExact && !customPosterExact) return 0;
+  if (kindMismatch && !customExact && !customPosterExact && !exactName) return 0;
   if (kindMismatch) score -= 18;
 
   const bothYears = catalog.years.size > 0 && source.years.size > 0;
   const sameYear = [...catalog.years].some((year) => source.years.has(year));
   if (bothYears && sameYear) score += 18;
   else if (bothYears && !sameYear) {
-    // Outro ano é remake, filme ou série de mesmo título: não vincula,
-    // a não ser que a pessoa tenha editado nome/capa para identificar.
-    if (!customExact && !customPosterExact) return 0;
-    score -= customExact || customPosterExact ? 4 : 14;
+    // Ano próximo (estreia/temporada/upload) ou série com temporada de
+    // outro ano: nome idêntico vincula. Ano muito distante de filme é
+    // remake de mesmo nome e continua fora.
+    const yearDiff = Math.min(...[...catalog.years].flatMap((catalogYear) =>
+      [...source.years].map((sourceYear) => Math.abs(Number(catalogYear) - Number(sourceYear)))));
+    const exactYearOk = exactName
+      && (yearDiff <= 2 || catalog.kind === 'series' || source.kind === 'series');
+    if (!customExact && !customPosterExact && !exactYearOk) return 0;
+    score -= customExact || customPosterExact ? 4 : exactPrimary ? 12 : 20;
   } else {
     score += 4;
   }
   if (catalog.kind === 'series' && source.kind === 'series' && sourceItem.episodes?.length) score += 8;
+  // Cópia com título brasileiro vence a cópia em inglês como card da
+  // obra: o nome exibido nasce em português em qualquer tela.
+  if (catalogItem.titleLanguage === 'pt') score += 6;
   return score;
 }
 
@@ -437,11 +454,81 @@ function assignSources(catalogs: VideoItem[], sources: VideoItem[], overrides: S
       bySource.set(sourceIndexAt, catalogIndex);
     }
   }
+  // A mesma obra chega em cópias (Apple BR em português, TVmaze em
+  // inglês, Wikidata, gênero...). A fonte entra em TODAS as cópias da
+  // obra vencedora, não só na cópia que ganhou a competição: era isso
+  // que deixava o card principal/resto sem fonte mesmo com nome
+  // idêntico, enquanto outra cópia escondida ficava com ela. Cópia de
+  // outro ano que não casa com o ano da fonte (remake) fica fora.
+  const externalIdOf = (item: VideoItem): string => {
+    const match = (item.videoKey || '')
+      .match(/^catalog_(movie|series)_(apple|itunes|tmdb|wikidata|tvmaze|anilist)_([A-Za-z0-9]+)$/);
+    return match ? `${match[1]}:${match[2]}:${match[3]}` : '';
+  };
+  const duplicateOfWinner = (winner: Prepared, candidate: Prepared): boolean => {
+    // Mesmo ID estável (Apple BR PT x Apple US EN) é a mesma obra mesmo
+    // sem palavra em comum entre os títulos.
+    const sameExternalId = Boolean(externalIdOf(winner.item))
+      && externalIdOf(winner.item) === externalIdOf(candidate.item);
+    const sharedAlias = [...candidate.aliases].some((alias) => winner.aliases.has(alias));
+    if (!sharedAlias && !sameExternalId) return false;
+    const winnerPrimary = aliasKey(baseTitleOf(winner.item));
+    const candidatePrimary = aliasKey(baseTitleOf(candidate.item));
+    const samePrimary = Boolean(winnerPrimary && winnerPrimary === candidatePrimary);
+    if (candidate.kind !== winner.kind && !samePrimary) return false;
+    const yearCompatible = (a: Set<string>, b: Set<string>) =>
+      !a.size || !b.size || [...a].some((year) => b.has(year));
+    // Cópia do mesmo ano da vencedora (ou sem ano) é a mesma obra;
+    // cópia de outro ano é remake e só ganha fonte própria.
+    return yearCompatible(candidate.years, winner.years);
+  };
   const byCatalog = new Map<number, number[]>();
-  for (const [sourceIndexAt, catalogIndex] of bySource) {
+  const addToCatalog = (catalogIndex: number, sourceIndexAt: number) => {
     const list = byCatalog.get(catalogIndex) || [];
-    list.push(sourceIndexAt);
+    if (!list.includes(sourceIndexAt)) list.push(sourceIndexAt);
     byCatalog.set(catalogIndex, list);
+  };
+  // Índice de cópias por alias/ID externo: cópia PT que não casou com a
+  // fonte EN pelo nome ainda recebe a fonte por ser a mesma obra da
+  // cópia vencedora, sem varrer o catálogo inteiro por fonte.
+  const catalogIndexByAlias = new Map<string, Set<number>>();
+  preparedCatalogs.forEach((prepared, index) => {
+    const keys = [...prepared.aliases].map((alias) => `alias:${alias}`);
+    const externalId = externalIdOf(prepared.item);
+    if (externalId) keys.push(`external:${externalId}`);
+    for (const key of keys) {
+      const set = catalogIndexByAlias.get(key) || new Set<number>();
+      set.add(index);
+      catalogIndexByAlias.set(key, set);
+    }
+  });
+  for (const [sourceIndexAt, catalogIndex] of bySource) {
+    addToCatalog(catalogIndex, sourceIndexAt);
+    const winner = preparedCatalogs[catalogIndex];
+    const candidateIndexes = new Set<number>();
+    for (const alias of winner.aliases) {
+      catalogIndexByAlias.get(`alias:${alias}`)?.forEach((index) => candidateIndexes.add(index));
+    }
+    const winnerExternalId = externalIdOf(winner.item);
+    if (winnerExternalId) {
+      catalogIndexByAlias.get(`external:${winnerExternalId}`)
+        ?.forEach((index) => candidateIndexes.add(index));
+    }
+    for (const candidateIndex of candidateIndexes) {
+      if (candidateIndex === catalogIndex) continue;
+      const candidate = preparedCatalogs[candidateIndex];
+      if (!duplicateOfWinner(winner, candidate)) continue;
+      // Cópias PT/EN da mesma obra ensinam o par na hora: a cópia EN
+      // já nasce com título brasileiro nesta mesma passada.
+      const ptSide = [winner.item, candidate.item]
+        .find((item) => item.titleLanguage === 'pt' || looksPortuguese(item.title));
+      const originalSide = [winner.item, candidate.item]
+        .find((item) => item !== ptSide && !looksPortuguese(item.title));
+      if (ptSide && originalSide && !ptSide.titleIsCustom && !originalSide.titleIsCustom) {
+        registerPtTitleAlias(cleanWorkTitle(originalSide.title) || originalSide.title, ptSide.title);
+      }
+      addToCatalog(candidateIndex, sourceIndexAt);
+    }
   }
   return { byCatalog, bySource };
 }
@@ -459,6 +546,7 @@ function alternativeOf(item: VideoItem, primary: VideoItem) {
     sizeBytes: item.sizeBytes,
     telegramKind: item.telegramKind,
     audioType: item.audioType, mimeType: item.mimeType,
+    seasonNumber: item.seasonNumber, episodeNumber: item.episodeNumber,
     youtubeVideoId: item.youtubeVideoId,
     youtubeUrl: item.youtubeUrl,
     officialEmbedUrl: item.officialEmbedUrl,
@@ -472,7 +560,12 @@ function alternativeOf(item: VideoItem, primary: VideoItem) {
 export function mergeSourceCards(sources: VideoItem[]): VideoItem | null {
   const list = sources.filter(Boolean).map(asSingleLongMovie).filter(isDisplayableSourceItem);
   if (!list.length) return null;
-  if (list.length === 1) return list[0];
+  if (list.length === 1) {
+    const only = list[0];
+    return only.episodes?.length
+      ? { ...only, episodes: only.episodes.map((episode) => enrichEpisodeItem(episode)) }
+      : enrichEpisodeItem(only);
+  }
   const kind = list.some((item) => mediaKindOf(item) === 'series') ? 'series' : 'movie';
   const primary = [...list].sort((a, b) =>
     Number(Boolean(b.titleIsCustom)) - Number(Boolean(a.titleIsCustom))
@@ -509,11 +602,14 @@ export function mergeSourceCards(sources: VideoItem[]): VideoItem | null {
     };
   }
 
-  const rawEpisodes = list.flatMap((item) => item.episodes?.length ? item.episodes : [item]);
+  // Serie antiga: posicao relida do nome antes de juntar, para copia
+  // da T2 gravada como T1 nao cair no grupo da T1 e tocar no lugar dela.
+  const rawEpisodes = list.flatMap((item) => item.episodes?.length ? item.episodes : [item])
+    .map((episode) => enrichEpisodeItem(episode));
   const byEpisode = new Map<string, VideoItem[]>();
   for (const episode of rawEpisodes) {
-    const key = episode.episodeNumber
-      ? `${episode.seasonNumber || 1}x${episode.episodeNumber}`
+    const key = episode.episodeNumber !== undefined
+      ? `${episode.seasonNumber ?? 1}x${episode.episodeNumber}`
       : `video:${episode.videoKey}`;
     const group = byEpisode.get(key) || [];
     group.push(episode);
@@ -528,6 +624,7 @@ export function mergeSourceCards(sources: VideoItem[]): VideoItem | null {
     const alternatives = [];
     for (const item of sorted) {
       for (const alt of item.alternatives || []) {
+        if (!alternativeMatchesEpisode(first, alt)) continue;
         const identity = alt.youtubeVideoId
           || (alt.officialEmbedUrl ? alt.officialEmbedUrl.split('?')[0] : '')
           || alt.videoKey;
@@ -540,8 +637,8 @@ export function mergeSourceCards(sources: VideoItem[]): VideoItem | null {
     }
     return { ...first, alternatives };
   }).sort((a, b) =>
-    (a.seasonNumber || 1) - (b.seasonNumber || 1)
-    || (a.episodeNumber || 0) - (b.episodeNumber || 0)
+    (a.seasonNumber ?? 1) - (b.seasonNumber ?? 1)
+    || (a.episodeNumber ?? 0) - (b.episodeNumber ?? 0)
     || (a.date || 0) - (b.date || 0));
 
   return {
@@ -629,17 +726,25 @@ export function linkCatalogCard(
   if (!merged) {
     return { ...withOverrides, catalogKey, hasSource: false, linkedSource: undefined };
   }
+  // Fonte com episódios manda no tipo: catálogo chamando de filme não
+  // pode esconder os episódios da série vinculada pelo mesmo nome.
   const kind = withOverrides.kindOverride
     || (merged.kindOverride && merged.kindOverride !== withOverrides.catalogKind ? merged.kindOverride : undefined)
+    || (merged.episodes?.length ? 'series' as const : undefined)
     || withOverrides.catalogKind
     || mediaKindOf(merged);
+  // Título brasileiro de qualquer lado vence o original: metadado PT do
+  // catálogo ou nome em português da própria fonte Telegram/Drive
+  // (fonte não traz titleLanguage, então vale o nome parecer PT).
+  const catalogPtTitle = withOverrides.titleLanguage === 'pt' || looksPortuguese(withOverrides.title);
+  const mergedPtTitle = merged.titleLanguage === 'pt' || looksPortuguese(merged.title);
   const rawTitle = withOverrides.titleIsCustom
     ? withOverrides.title
     : merged.titleIsCustom
       ? merged.title
-      : withOverrides.titleLanguage === 'pt'
+      : catalogPtTitle
         ? withOverrides.title
-        : merged.titleLanguage === 'pt'
+        : mergedPtTitle
           ? merged.title
           : withOverrides.title;
   const specificRawTitle = rawTitle && !isCodeJunkTitle(rawTitle) ? rawTitle
@@ -648,6 +753,20 @@ export function linkCatalogCard(
   const title = (withOverrides.titleIsCustom || merged.titleIsCustom) && !isCodeJunkTitle(specificRawTitle)
     ? specificRawTitle
     : officialPtTitle(cleanWorkTitle(specificRawTitle) || specificRawTitle);
+  // Vínculo confirmado entre nome PT e nome original ensina o par:
+  // cópia em inglês em outra tela passa a mostrar/vincular em PT.
+  if (!withOverrides.titleIsCustom && !merged.titleIsCustom && looksPortuguese(title)) {
+    for (const original of [merged.title, merged.seriesTitle, withOverrides.title, withOverrides.rawTitle]) {
+      const clean = cleanWorkTitle(original || '');
+      if (clean && clean !== title && !looksPortuguese(clean) && isWorkTitle(clean)) {
+        registerPtTitleAlias(clean, title);
+        break;
+      }
+    }
+  }
+  const titleLanguage = looksPortuguese(title) || catalogPtTitle || mergedPtTitle
+    ? 'pt' as const
+    : withOverrides.titleLanguage;
   const posterUrl = withOverrides.posterIsCustom
     ? withOverrides.posterUrl
     : merged.posterIsCustom
@@ -668,7 +787,7 @@ export function linkCatalogCard(
     : undefined;
   const linkedSource = kind === 'series' && episodes
     ? { ...merged, title, seriesTitle: title, posterUrl, posterIsCustom, episodes }
-    : merged;
+    : merged.titleIsCustom ? merged : { ...merged, title, titleLanguage };
   return {
     ...withOverrides,
     catalogKey,
@@ -678,6 +797,7 @@ export function linkCatalogCard(
     hasSource: true,
     linkedSource,
     title,
+    titleLanguage,
     titleIsCustom: Boolean(withOverrides.titleIsCustom || merged.titleIsCustom),
     posterUrl,
     posterIsCustom,
@@ -798,6 +918,12 @@ export function findSourceForCatalog(
 
 export function sameWork(a: VideoItem, b: VideoItem, overrides: SeriesOverride[] = getAllSeriesOverrides()): boolean {
   if (a.videoKey && a.videoKey === b.videoKey) return true;
+  const externalId = (item: VideoItem) => {
+    const match = (item.videoKey || '')
+      .match(/^catalog_(movie|series)_(apple|itunes|tmdb|wikidata|tvmaze|anilist)_([A-Za-z0-9]+)$/);
+    return match ? `${match[1]}:${match[2]}:${match[3]}` : '';
+  };
+  if (externalId(a) && externalId(a) === externalId(b)) return true;
   const aCatalogKey = a.catalogKey || (a.source === 'catalog' ? canonicalCatalogKey(a) : '');
   const bCatalogKey = b.catalogKey || (b.source === 'catalog' ? canonicalCatalogKey(b) : '');
   if (aCatalogKey && bCatalogKey && aCatalogKey === bCatalogKey) return true;
@@ -827,6 +953,11 @@ export function catalogSearchTerms(item: VideoItem, overrides: SeriesOverride[] 
   add(item.posterSearchTitle);
   add(item.rawTitle);
   add(item.seriesTitle);
+  // Nome que a fonte usa (PT ou original) também procura: título
+  // brasileiro no catálogo acha a fonte com nome em inglês e o contrário.
+  add(item.linkedSource?.title);
+  add(item.linkedSource?.rawTitle);
+  add(item.linkedSource?.seriesTitle);
   for (const override of overridesFor(item, overrides)) add(override.title);
   return [...terms];
 }
