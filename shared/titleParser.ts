@@ -63,7 +63,25 @@ const NOISE_TOKENS = new Set([
   'youtube', 'yt', 'inteiro', 'inteira', 'full',
   'tamanho', 'size', 'parteunica',
 ]);
+// Palavra que também é título de verdade (Free Guy, Full Metal Jacket,
+// Drive, The Final Destination): só é ruído quando está na cauda de
+// release (fim depois de título, ou seguida de qualidade/ano/ruído forte).
+const AMBIGUOUS_NOISE_TOKENS = new Set([
+  'free', 'full', 'drive', 'final', 'extended', 'uncut', 'oficial',
+  'official', 'completo', 'completa', 'completos', 'completas', 'online',
+  'gratis', 'filme', 'movie', 'video', 'media', 'stream', 'streaming',
+  'player', 'link', 'links', 'arquivo', 'file', 'backup', 'copia',
+  'qualidade', 'quality', 'inteiro', 'inteira', 'nacional', 'portugues',
+  'ingles', 'english', 'espanhol', 'spanish', 'assistir', 'assista',
+  'baixar', 'download',
+]);
 const VIDEO_EXT_NOISE_RE = /\.(mp4|mkv|avi|mov|webm|m4v|ts|m2ts|mts|m2v|mpg|mpeg|mp4v|ogv|3gp|3gpp|3g2|flv|wmv|asf|divx|vob|rm|rmvb|f4v|qt|m3u8|mpd|srt|ass|vtt)$/i;
+
+function isWorkTitleSafe(text: string): boolean {
+  const clean = String(text || '').trim();
+  return clean.length >= 2 && /[a-zA-ZÀ-ÿ]{2,}/.test(clean)
+    && !isCodeJunkTitle(clean) && !isRandomCodeTitle(clean);
+}
 
 function plainKey(text: string): string {
   return text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
@@ -128,14 +146,45 @@ function cleanWorkTitleUncached(rawTitle: string): string {
   // DUAL-GRUPO") e corta tudo, inclusive o grupo aleatório no fim.
   const rawTokens = text.split(/[\s|•★☆►▸]+/).filter(Boolean);
   const kept: string[] = [];
-  for (const token of rawTokens) {
+  const tokenInfo = rawTokens.map((token) => {
     const bare = token.replace(/^[-–—:;,]+|[-–—:;,]+$/g, '');
-    if (!bare) continue;
     const key = plainKey(bare).replace(/ /g, '');
-    const isYear = /^(19|20)\d{2}$/.test(bare);
-    const isNoise = NOISE_TOKENS.has(key) || /^\d{3,4}p$/i.test(bare)
-      || /^\d+(?:[.,]\d+)?(?:gb|mb|kb)$/i.test(bare)
-      || /^(?:5|7)[.,]1$/.test(bare);
+    return {
+      bare, key,
+      isYear: /^(19|20)\d{2}$/.test(bare),
+      isNoise: NOISE_TOKENS.has(key) || /^\d{3,4}p$/i.test(bare)
+        || /^\d+(?:[.,]\d+)?(?:gb|mb|kb)$/i.test(bare)
+        || /^(?:5|7)[.,]1$/.test(bare),
+      ambiguous: AMBIGUOUS_NOISE_TOKENS.has(key),
+    };
+  }).filter((info) => info.bare);
+  for (let i = 0; i < tokenInfo.length; i++) {
+    const { bare, isYear, isNoise, ambiguous } = tokenInfo[i];
+    if (isNoise && ambiguous) {
+      // Título legítimo: palavra ambígua seguida de palavra de verdade
+      // (Free Guy, Full Metal, The Final Girls) ou sozinha (Drive) fica.
+      // Cauda de release ("Sereia Free", "Sereia Drive 1080p",
+      // "Sereia Completo Dublado") continua saindo e corta o resto.
+      const next = tokenInfo[i + 1];
+      const nextIsTitleWord = Boolean(next && !next.isNoise && !next.isYear
+        && /[a-zA-ZÀ-ÿ]{2,}/.test(next.bare));
+      const onlyArticleBefore = kept.every((word) =>
+        /^(o|a|os|as|um|uma|the)$/i.test(plainKey(word)));
+      const hasLaterTitleWord = tokenInfo.slice(i + 1).some((info) =>
+        !info.isNoise && !info.isYear && /[a-zA-ZÀ-ÿ]{2,}/.test(info.bare));
+      if ((!next || !hasLaterTitleWord) && (!kept.length || onlyArticleBefore)) {
+        // Palavra ambígua sozinha antes de ano/ruído é o título: "Drive
+        // (2011) Dublado" é Drive, não ano solto.
+        kept.push(bare);
+        continue;
+      }
+      if (nextIsTitleWord) {
+        kept.push(bare);
+        continue;
+      }
+      if (kept.length) break;
+      continue;
+    }
     if (isNoise) {
       if (kept.length) break;
       continue;
@@ -277,7 +326,7 @@ function cleanSeriesNameUncached(rawName: string): CleanSeriesName {
     || (allYears.length > 1 ? allYears[allYears.length - 1] : allYears[0] || '');
   if (yearCandidate) {
     const y = Number.parseInt(yearCandidate, 10);
-    if (y >= 1900 && y <= 2029) year = String(y);
+    if (y >= 1900 && y <= 2035) year = String(y);
   }
 
   text = cleanWorkTitle(
@@ -377,12 +426,11 @@ function parseEpisodeMetadataUncached(rawText: string, explicitOnly = false): {
     }
   }
 
-  // Ep 01, EP.02, Episódio 03, Capítulo 04, Cap 5 (Parte 6 só no modo
-  // legenda: em arquivo individual "Parte 2" costuma ser filme).
+  // Ep 01, EP.02, Episódio 03, Capítulo 04, Cap 5. "Parte 2" nunca é
+  // episódio: é continuação de filme ("Filme Parte 2" é outra obra).
   if (!episodeNumber) {
-    const epMatch = source.match(explicitOnly
-      ? /(?:^|[\s[\]():|\-–—#])(?:ep(?:is[oó]dio)?|cap(?:[ií]tulo)?)\.?\s*[-:#]?\s*0*(\d{1,5})\b/i
-      : /(?:^|[\s[\]():|\-–—#])(?:ep(?:is[oó]dio)?|cap(?:[ií]tulo)?|parte?|part)\.?\s*[-:#]?\s*0*(\d{1,5})\b/i);
+    const epMatch = source.match(
+      /(?:^|[\s[\]():|\-–—#])(?:ep(?:is[oó]dio)?|cap(?:[ií]tulo)?)\.?\s*[-:#]?\s*0*(\d{1,5})\b/i);
     if (epMatch) {
       episodeNumber = Number.parseInt(epMatch[1], 10);
       matchedToken = epMatch[0];
@@ -485,7 +533,7 @@ function parseCleanMediaTitleUncached(
     const candidate = paren[paren.length - 1]
       || (all.length > 1 ? all[all.length - 1] : all[0] || '');
     const y = Number.parseInt(candidate, 10);
-    return y >= 1900 && y <= 2029 ? String(y) : '';
+    return y >= 1900 && y <= 2035 ? String(y) : '';
   };
   year = pickYear(rawText) || pickYear(String(context || ''));
   // Episódio: nome da obra é o da série limpo, nunca o marcador nem a
@@ -525,13 +573,24 @@ function parseCleanMediaTitleUncached(
     .replace(/[^a-z0-9]+/g, ' ')
     .trim()}_${year}`;
 
+  // "Sereia Temporada 2" sem episódio é série na temporada 2, não filme:
+  // temporada explícita no nome identifica a série mesmo sem episódio.
+  const seasonOnlySeries = !namedEpisode.episodeNumber
+    && seasonOnly.seasonNumber && seasonOnly.title
+    && isWorkTitleSafe(seasonOnly.title)
+    ? {
+        seriesTitle: seasonOnly.title,
+        seriesKey: normalizeSeriesKey(seasonOnly.title),
+        seasonNumber: seasonOnly.seasonNumber,
+      }
+    : {};
   return {
     cleanTitle,
     year,
     displayTitle,
     audioType,
     canonicalKey,
-    ...(namedEpisode.episodeNumber ? namedEpisode : {}),
+    ...(namedEpisode.episodeNumber ? namedEpisode : seasonOnlySeries),
   };
 }
 

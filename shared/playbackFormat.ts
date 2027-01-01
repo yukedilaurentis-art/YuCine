@@ -8,6 +8,29 @@ export const INCOMPATIBLE_EXT_RE =
 const INCOMPATIBLE_MIME_RE =
   /(matroska|msvideo|x-msvideo|x-flv|x-ms-wmv|x-ms-asf|mp2t|video\/mpeg|video\/ogg|3gpp|dash\+xml|realmedia|quicktime)/i;
 
+// Codec dentro do parâmetro codecs= do mime: o container pode ser
+// MP4/WebM/MOV "tocável" e mesmo assim o iPhone recusar o codec
+// (AV1, HEVC, VP9, Dolby AC-3/E-AC-3). Descartar o parâmetro fazia o
+// player tentar direto, falhar no primeiro frame e só então recuperar;
+// a decisão de converter tem que sair daqui, antes de tocar.
+const INCOMPATIBLE_CODEC_RE =
+  /(^|[^a-z0-9])(av01|av1|hvc1|hev1|hevc|h265|x265|vp9|vp09|ac-3|ac3|ec-3|eac3)([^a-z0-9]|$)/i;
+
+export function mimeCodecs(mimeType?: string): string {
+  const mime = String(mimeType || '');
+  const match = mime.match(/codecs\s*=\s*(?:"([^"]*)"|'([^']*)'|([^;]+))/i);
+  return (match?.[1] || match?.[2] || match?.[3] || '').trim().toLowerCase();
+}
+
+export function hasIncompatibleCodec(mimeType?: string): boolean {
+  const codecs = mimeCodecs(mimeType);
+  if (codecs) return INCOMPATIBLE_CODEC_RE.test(codecs);
+  // Mime sem parâmetro, mas com o codec escrito no próprio tipo
+  // (ex.: "video/mp4; av01" ou tipo solto "hvc1"): não ignorar.
+  const rest = String(mimeType || '').split(';').slice(1).join(';').toLowerCase();
+  return Boolean(rest) && INCOMPATIBLE_CODEC_RE.test(rest);
+}
+
 export function playbackExtension(nameOrUrl?: string): string {
   const raw = String(nameOrUrl || '');
   let path = raw;
@@ -24,8 +47,12 @@ export function needsTranscodeForIphone(args: {
   mimeType?: string;
   fileName?: string;
 }): boolean {
-  const mime = String(args.mimeType || '').split(';')[0].trim().toLowerCase();
+  const fullMime = String(args.mimeType || '').trim().toLowerCase();
+  const mime = fullMime.split(';')[0].trim();
   if (mime.includes('dash+xml')) return true;
+  // Codec incompatível vence o container: MP4/WebM/MOV com av01,
+  // hvc1/hevc, vp9 ou ac-3 converte antes do primeiro frame.
+  if (hasIncompatibleCodec(fullMime)) return true;
   // MOV/QuickTime o iPhone toca; o resto da lista, não.
   if (mime && mime !== 'video/quicktime' && INCOMPATIBLE_MIME_RE.test(mime)) return true;
   const ext = playbackExtension(args.fileName) || playbackExtension(args.url);

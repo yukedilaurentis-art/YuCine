@@ -185,6 +185,8 @@ export function isWorkTitle(rawTitle?: string): boolean {
   if (/^(seg|segment|chunk|fragment|part|init|index|master|playlist|variant|audio|video|subtitles?|thumb|poster)[-_ ]?\d*$/i.test(title)) return false;
   if (/^\d{3,4}p$/i.test(title)) return false;
   const plain = title.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  // Título legítimo de uma palavra que também é ruído genérico.
+  if (/^drive(?:\s+(?:19|20)\d{2})?$/.test(plain.trim())) return true;
   // Anúncio/clipe/aula/live/etc. pode até ser vídeo, mas não é filme/série.
   if (/\b(trailer|teaser|preview|sample|clip|clipe|cena\s+excluida|bastidores|making\s+of|entrevista|live|ao\s+vivo|aula|curso|tutorial|podcast|noticia|noticias|review|analise|unboxing|gameplay|react|vlog|shorts?|reels?|stories|anuncio|comunicado|aviso|promocao|sorteio|venda|vendas|acesse|clique|entre\s+no\s+grupo|link\s+na\s+bio)\b/.test(plain)) return false;
   if (/^(video|vídeo|filme|serie|série|episodio|episódio|capitulo|capítulo|parte|temporada|season|episode)\s*[-#:]?\s*\d*$/i.test(title)) return false;
@@ -295,8 +297,13 @@ export function isRealSourceWork(item: SourceWorkLike): boolean {
       if (named) {
         try { namedProof = VIDEO_EXT_RE.test(decodeURIComponent(named[1]).split(/[?#]/)[0]); } catch { namedProof = false; }
       }
+      // Endpoint interno provável sem extensão (/watch/abc123, /v/id,
+      // /player?id=, /get_video) não é barrado aqui: quem cria o item
+      // só o cria depois da prova leve ou de contexto forte de player
+      // (server/webSource), e título de obra continua obrigatório abaixo.
       webInnerProof = VIDEO_EXT_RE.test(innerUrl.pathname)
-        || /\/(?:hls|dash|manifest|playlist|stream)\/[^/]+$/i.test(innerUrl.pathname)
+        || /\/(?:hls|dash|manifest|playlist|stream|watch|v|video|videos|play|playback|embed)\/[^/]+$/i.test(innerUrl.pathname)
+        || /\/(?:get[_-]?video|videoplayback|player|watch|play|embed)\/?$/i.test(innerUrl.pathname)
         || /(?:^|[?&])(?:format|type|output|ext)=(?:m3u8|mpd|mp4|webm|mov|mkv|hls|dash)\b/i.test(innerUrl.search)
         || namedProof;
     } catch { webInnerProof = false; }
