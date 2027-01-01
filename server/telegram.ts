@@ -6,7 +6,7 @@ import { StringSession } from 'telegram/sessions/index.js';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import { cleanWorkTitle, parseCleanMediaTitle } from '../shared/titleParser.js';
+import { cleanWorkTitle, parseCleanMediaTitle, parseExplicitEpisodeMetadata } from '../shared/titleParser.js';
 import { mimeForExtension, needsTranscodeForIphone, playbackExtension } from '../shared/playbackFormat.js';
 import type { ChannelItem, TelegramSourceKind, TelegramSourcePrefs, TelegramStatus, VideoItem } from '../shared/types.js';
 import { DEFAULT_TELEGRAM_SOURCES } from '../shared/types.js';
@@ -612,7 +612,24 @@ function extractVideoMeta(
   const rawBase = isWorkTitle(captionClean) ? firstLine
     : isWorkTitle(fileClean) ? fileName
     : firstLine.length >= 2 ? firstLine : fileName;
-  const parsed = parseCleanMediaTitle(rawBase, `${rawCaption} ${fileName}`);
+  const parsedCaption = parseCleanMediaTitle(rawBase, `${rawCaption} ${fileName}`);
+  // Marcador explicito do arquivo (Show.S02E01.mkv, Show T2 EP1) manda
+  // sobre a legenda: legenda generica/errada ("Temporada 1") nao troca
+  // a temporada do episodio que realmente vai tocar. Sem marcador no
+  // arquivo, vale a legenda inteira como antes.
+  const explicitFile = parseExplicitEpisodeMetadata(fileName);
+  const parsed = explicitFile.episodeNumber !== undefined
+    ? {
+        ...parsedCaption,
+        seriesTitle: explicitFile.seriesTitle || parsedCaption.seriesTitle,
+        seriesKey: explicitFile.seriesKey || parsedCaption.seriesKey,
+        seasonNumber: explicitFile.seasonExplicit
+          ? explicitFile.seasonNumber
+          : parsedCaption.seasonExplicit ? parsedCaption.seasonNumber : explicitFile.seasonNumber,
+        episodeNumber: explicitFile.episodeNumber,
+        episodeTitle: explicitFile.episodeTitle || parsedCaption.episodeTitle,
+      }
+    : parsedCaption;
 
   const lines = rawCaption.split(/\r?\n/);
   const rawDescription = lines.length > 1 ? lines.slice(1).join('\n').trim().slice(0, 600) : '';
@@ -635,7 +652,7 @@ function extractVideoMeta(
     `${channelName} ${rawCaption}`
   );
   const isNovelinha = Boolean(
-    parsed.episodeNumber && (novelinhaChannelHint || (duration > 0 && duration <= 900))
+    parsed.episodeNumber !== undefined && (novelinhaChannelHint || (duration > 0 && duration <= 900))
   );
 
   if (uid && sizeBytes > 0) {
@@ -657,8 +674,12 @@ function extractVideoMeta(
       : isWorkTitle(captionClean) ? captionClean
       : isWorkTitle(fileClean) ? fileClean
       : (firstLine || fileName.replace(/\.[a-z0-9]{2,8}$/i, '')).replace(/\s+/g, ' ').slice(0, 90)
-        || (parsed.episodeNumber ? 'Série' : 'Filme'),
-    rawTitle: isCodeJunkTitle(rawBase) ? (isWorkTitle(fileClean) ? fileName : '') : rawBase,
+        || (parsed.episodeNumber !== undefined ? 'Série' : 'Filme'),
+    // Nome guardado preserva o marcador do arquivo para serie antiga
+    // reler T2 EP1 sem depender da legenda de novo.
+    rawTitle: explicitFile.episodeNumber !== undefined && !isCodeJunkTitle(fileName)
+      ? fileName
+      : isCodeJunkTitle(rawBase) ? (isWorkTitle(fileClean) ? fileName : '') : rawBase,
     posterSearchTitle: isWorkTitle(parsed.displayTitle) ? parsed.displayTitle : (isWorkTitle(captionClean) ? captionClean : isWorkTitle(fileClean) ? fileClean : undefined),
     description,
     channelId,
@@ -676,8 +697,8 @@ function extractVideoMeta(
     audioType: parsed.audioType,
     // Legenda so "13x1"/"Temporada 13 Ep 1": vincula a serie do canal.
     // O nome inicial e o do canal; a pessoa renomeia/troca a capa no app.
-    seriesTitle: (isCodeJunkTitle(parsed.seriesTitle || '') ? undefined : parsed.seriesTitle) || (parsed.episodeNumber && !isCodeJunkTitle(firstLine) && !isCodeJunkTitle(fileName) ? channelName : undefined),
-    seriesKey: parsed.seriesKey || (parsed.episodeNumber ? `canal_${channelId.replace(/[^a-zA-Z0-9_-]/g, '_')}` : undefined),
+    seriesTitle: (isCodeJunkTitle(parsed.seriesTitle || '') ? undefined : parsed.seriesTitle) || (parsed.episodeNumber !== undefined && !isCodeJunkTitle(firstLine) && !isCodeJunkTitle(fileName) ? channelName : undefined),
+    seriesKey: parsed.seriesKey || (parsed.episodeNumber !== undefined ? `canal_${channelId.replace(/[^a-zA-Z0-9_-]/g, '_')}` : undefined),
     seasonNumber: parsed.seasonNumber,
     episodeNumber: parsed.episodeNumber,
     episodeTitle: parsed.episodeTitle,

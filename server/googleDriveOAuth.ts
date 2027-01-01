@@ -49,7 +49,9 @@ const MAX_TOKENS = 500;
 function pruneExpired(): void {
   const now = Date.now();
   for (const [uid, entry] of userTokens) {
-    if (entry.expiresAt <= now) userTokens.delete(uid);
+    // Access vencido com refresh NÃO é desconexão: apagar aqui matava
+    // a conexão vinculada à conta na próxima sincronização.
+    if (entry.expiresAt <= now && !entry.refreshToken) userTokens.delete(uid);
   }
   while (userTokens.size > MAX_TOKENS) {
     const oldest = userTokens.keys().next().value;
@@ -77,6 +79,10 @@ export function setUserGoogleToken(uid: string, token: string): boolean {
 // users/{uid}/private/googleWorkspace e devolve ao logar em qualquer
 // aparelho/reinstalação. Token em claro nunca sai daqui além do access
 // token curto para o próprio dono usar Drive/Docs.
+export function hasGoogleRefreshToken(uid: string): boolean {
+  return Boolean(userTokens.get(uid)?.refreshToken);
+}
+
 export function exportEncryptedGoogle(uid: string): string | null {
   const entry = userTokens.get(uid);
   if (!entry || !isEncryptionConfigured()) return null;
@@ -84,7 +90,18 @@ export function exportEncryptedGoogle(uid: string): string | null {
   return encryptSessionFor('googleWorkspace', JSON.stringify(entry), uid);
 }
 
-async function refreshAccessToken(uid: string, entry: StoredToken): Promise<StoredToken | null> {
+const refreshInFlight = new Map<string, Promise<StoredToken | null>>();
+
+function refreshAccessToken(uid: string, entry: StoredToken): Promise<StoredToken | null> {
+  const existing = refreshInFlight.get(uid);
+  if (existing) return existing;
+  const promise = refreshAccessTokenFresh(uid, entry)
+    .finally(() => refreshInFlight.delete(uid));
+  refreshInFlight.set(uid, promise);
+  return promise;
+}
+
+async function refreshAccessTokenFresh(uid: string, entry: StoredToken): Promise<StoredToken | null> {
   const client = oauthClient();
   if (!client || !entry.refreshToken) return null;
   try {
@@ -117,7 +134,7 @@ async function refreshAccessToken(uid: string, entry: StoredToken): Promise<Stor
 export async function importEncryptedGoogle(
   uid: string,
   envelope: string,
-): Promise<{ accessToken: string; encryptedSession: string } | null> {
+): Promise<{ accessToken: string; encryptedSession: string; hasRefreshToken: boolean } | null> {
   if (!envelope || envelope.length > 8192 || !isEncryptionConfigured()) return null;
   let entry: StoredToken;
   try {
@@ -131,7 +148,11 @@ export async function importEncryptedGoogle(
   if (!current) return null;
   userTokens.set(uid, current);
   const blob = exportEncryptedGoogle(uid);
-  return blob ? { accessToken: current.accessToken, encryptedSession: blob } : null;
+  return blob ? {
+    accessToken: current.accessToken,
+    encryptedSession: blob,
+    hasRefreshToken: Boolean(current.refreshToken),
+  } : null;
 }
 
 export async function revokeUserGoogle(uid: string): Promise<void> {
@@ -151,7 +172,9 @@ export async function revokeUserGoogle(uid: string): Promise<void> {
 
 // Fluxo OAuth no servidor (access_type=offline): é o único jeito de ter
 // refresh token e a conexão sobreviver além de ~1h do access token.
-const pendingGoogle = new Map<string, { blob: string; accessToken: string; at: number }>();
+const pendingGoogle = new Map<string, {
+  blob: string; accessToken: string; hasRefreshToken: boolean; at: number;
+}>();
 
 function stateKey(): Buffer {
   return crypto.createHash('sha256')
@@ -224,7 +247,12 @@ export async function handleGoogleOAuthCallback(
     });
     const blob = exportEncryptedGoogle(uid);
     if (!blob) return false;
-    pendingGoogle.set(uid, { blob, accessToken: data.access_token, at: Date.now() });
+    pendingGoogle.set(uid, {
+      blob,
+      accessToken: data.access_token,
+      hasRefreshToken: Boolean(data.refresh_token || prev?.refreshToken),
+      at: Date.now(),
+    });
     return true;
   } catch {
     return false;
@@ -232,12 +260,16 @@ export async function handleGoogleOAuthCallback(
 }
 
 export function takePendingGoogle(uid: string):
-  { encryptedSession: string; accessToken: string } | null {
+  { encryptedSession: string; accessToken: string; hasRefreshToken: boolean } | null {
   const pending = pendingGoogle.get(uid);
   if (!pending) return null;
   pendingGoogle.delete(uid);
   if (Date.now() - pending.at > 10 * 60 * 1000) return null;
-  return { encryptedSession: pending.blob, accessToken: pending.accessToken };
+  return {
+    encryptedSession: pending.blob,
+    accessToken: pending.accessToken,
+    hasRefreshToken: pending.hasRefreshToken,
+  };
 }
 
 export function clearUserGoogleToken(uid: string): void {
@@ -264,6 +296,40 @@ export function getUserGoogleToken(uid: string): string | null {
   return entry.accessToken;
 }
 
+// Access vencido com refresh renova AQUI e espera: devolver 401 na
+// hora fazia o player tentar de novo com o mesmo token morto.
+export async function ensureUserGoogleToken(
+  uid: string,
+  forceRefresh = false,
+): Promise<string | null> {
+  const entry = userTokens.get(uid);
+  if (!entry) return null;
+  if (!forceRefresh && entry.expiresAt > Date.now() + 30_000) {
+    return entry.accessToken;
+  }
+  if (!entry.refreshToken) {
+    return entry.expiresAt > Date.now() ? entry.accessToken : null;
+  }
+  const next = await refreshAccessToken(uid, entry);
+  return next?.accessToken || null;
+}
+
+// Timeout só até os cabeçalhos: AbortSignal.timeout no fetch inteiro
+// aborta o corpo no meio do filme (30s e o vídeo morria).
+async function fetchWithHeaderTimeout(
+  url: string,
+  headers: Record<string, string>,
+  timeoutMs = 30_000,
+): Promise<Awaited<ReturnType<typeof fetch>>> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { headers, redirect: 'follow', signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function hasUserGoogleConnection(uid: string): boolean {
   const entry = userTokens.get(uid);
   return Boolean(entry && (entry.refreshToken || entry.expiresAt > Date.now()));
@@ -287,19 +353,23 @@ export async function proxyOAuthDrivePoster(req: Request, res: Response, uid: st
     res.status(400).end();
     return;
   }
-  const token = getUserGoogleToken(uid);
+  let token = await ensureUserGoogleToken(uid);
   if (!token) {
     res.status(401).end();
     return;
   }
   try {
-    const metaRes = await fetch(
-      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=thumbnailLink&supportsAllDrives=true`,
-      {
-        headers: { Authorization: `Bearer ${token}` },
-        signal: AbortSignal.timeout(8000),
+    const metaUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=thumbnailLink&supportsAllDrives=true`;
+    let metaRes = await fetchWithHeaderTimeout(metaUrl, { Authorization: `Bearer ${token}` }, 8000);
+    if (metaRes.status === 401) {
+      await metaRes.body?.cancel().catch(() => undefined);
+      token = await ensureUserGoogleToken(uid, true);
+      if (!token) {
+        res.status(401).end();
+        return;
       }
-    );
+      metaRes = await fetchWithHeaderTimeout(metaUrl, { Authorization: `Bearer ${token}` }, 8000);
+    }
     if (metaRes.status === 401) {
       clearUserGoogleToken(uid);
       res.status(401).end();
@@ -340,28 +410,31 @@ export async function streamOAuthDriveVideo(req: Request, res: Response, uid: st
     res.status(400).json({ error: 'Arquivo inválido.' });
     return;
   }
-  const token = getUserGoogleToken(uid);
+  let token = await ensureUserGoogleToken(uid);
   if (!token) {
     res.status(401).json({ error: 'Conecte sua conta Google.' });
     return;
   }
 
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${token}`,
-  };
-  if (typeof req.headers.range === 'string' && req.headers.range.trim()) {
-    headers.Range = req.headers.range.trim();
-  }
+  const range = typeof req.headers.range === 'string' && req.headers.range.trim()
+    ? req.headers.range.trim() : '';
+  const mediaUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`;
+  const fetchMedia = (accessToken: string) => fetchWithHeaderTimeout(mediaUrl, {
+    Authorization: `Bearer ${accessToken}`,
+    ...(range ? { Range: range } : {}),
+  });
 
   try {
-    const upstream = await fetch(
-      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&supportsAllDrives=true`,
-      {
-        headers,
-        redirect: 'follow',
-        signal: AbortSignal.timeout(30000),
+    let upstream = await fetchMedia(token);
+    if (upstream.status === 401) {
+      await upstream.body?.cancel().catch(() => undefined);
+      token = await ensureUserGoogleToken(uid, true);
+      if (!token) {
+        res.status(401).json({ error: 'Conexão com o Google expirada.' });
+        return;
       }
-    );
+      upstream = await fetchMedia(token);
+    }
     if (upstream.status === 401) {
       clearUserGoogleToken(uid);
       res.status(401).json({ error: 'Conexão com o Google expirada.' });
@@ -416,7 +489,7 @@ export async function transcodeOAuthDriveVideo(
     res.status(400).json({ error: 'Arquivo inválido.' });
     return;
   }
-  if (!getUserGoogleToken(uid)) {
+  if (!(await ensureUserGoogleToken(uid))) {
     res.status(401).json({ error: 'Conecte sua conta Google.' });
     return;
   }

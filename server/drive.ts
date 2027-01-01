@@ -167,17 +167,34 @@ export async function getDriveFileName(fileId: string): Promise<string> {
 // Usado para ler o PDF da fonte e para provar que um arquivo sem
 // extensão é vídeo de verdade antes de ele aparecer no app.
 const driveDownloadUrlCache = new Map<string, { url: string; at: number }>();
+
+// Timeout só até os cabeçalhos. AbortSignal.timeout no fetch inteiro
+// aborta o corpo no meio: vídeo do Drive morria aos 30s de stream e
+// PDF grande aos 60s, mesmo com a rede perfeita.
+async function fetchDriveHeaders(
+  url: string,
+  headers: Record<string, string>,
+  timeoutMs: number,
+): Promise<Awaited<ReturnType<typeof fetch>>> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      headers: { 'User-Agent': UA, ...headers },
+      redirect: 'follow',
+      signal: ctrl.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
 async function fetchDriveDownload(fileId: string, headers: Record<string, string>, timeoutMs = 20000): Promise<Awaited<ReturnType<typeof fetch>> | null> {
   // URL confirmada fica em cache: cada Range do player não renegocia a
   // página de confirmação do Drive antes de começar a tocar.
   const cachedUrl = driveDownloadUrlCache.get(fileId);
   if (cachedUrl && Date.now() - cachedUrl.at < 30 * 60 * 1000) {
     try {
-      const upstream = await fetch(cachedUrl.url, {
-        headers: { 'User-Agent': UA, ...headers },
-        redirect: 'follow',
-        signal: AbortSignal.timeout(timeoutMs),
-      });
+      const upstream = await fetchDriveHeaders(cachedUrl.url, headers, timeoutMs);
       if (!(upstream.headers.get('content-type') || '').includes('text/html')) return upstream;
       await upstream.body?.cancel().catch(() => undefined);
     } catch { /* renegocia abaixo */ }
@@ -185,11 +202,7 @@ async function fetchDriveDownload(fileId: string, headers: Record<string, string
   }
   const first = `https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}&confirm=t`;
   try {
-    let upstream = await fetch(first, {
-      headers: { 'User-Agent': UA, ...headers },
-      redirect: 'follow',
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    let upstream = await fetchDriveHeaders(first, headers, timeoutMs);
     const type = upstream.headers.get('content-type') || '';
     if (!type.includes('text/html')) {
       if (upstream.url.includes('drive.usercontent.google.com')) {
@@ -197,17 +210,20 @@ async function fetchDriveDownload(fileId: string, headers: Record<string, string
       }
       return upstream;
     }
-    const html = await upstream.text();
+    const html = await Promise.race([
+      upstream.text(),
+      new Promise<string>((resolve) => setTimeout(() => resolve(''), timeoutMs)),
+    ]);
+    if (!html) {
+      await upstream.body?.cancel().catch(() => undefined);
+      return null;
+    }
     const confirm = html.match(/confirm=([A-Za-z0-9_-]+)/)?.[1]
       || html.match(/name="confirm" value="([^"]+)"/)?.[1];
     const uuid = html.match(/name="uuid" value="([^"]+)"/)?.[1];
     if (!confirm) return null;
     const url = `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=${encodeURIComponent(confirm)}${uuid ? `&uuid=${encodeURIComponent(uuid)}` : ''}`;
-    upstream = await fetch(url, {
-      headers: { 'User-Agent': UA, ...headers },
-      redirect: 'follow',
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    upstream = await fetchDriveHeaders(url, headers, timeoutMs);
     if ((upstream.headers.get('content-type') || '').includes('text/html')) {
       await upstream.body?.cancel().catch(() => undefined);
       return null;
@@ -331,17 +347,26 @@ function driveVideoItem(args: {
     `${args.captionTitle}\n${args.caption === args.captionTitle ? '' : args.caption}`,
   );
   const explicitFolder = parseExplicitEpisodeMetadata(args.folderFallbackTitle || args.folderName || '');
-  const explicit = explicitFile.episodeNumber ? explicitFile
-    : explicitCaption.episodeNumber ? explicitCaption
-    : explicitFolder.episodeNumber ? explicitFolder : {};
+  const explicit = explicitFile.episodeNumber !== undefined ? explicitFile
+    : explicitCaption.episodeNumber !== undefined ? explicitCaption
+    : explicitFolder.episodeNumber !== undefined ? explicitFolder : {};
   const bareMatch = args.fileName.replace(VIDEO_EXT_RE, '')
     .match(/(?:^|[\s._\-–—#])0*(\d{1,4})\s*$/);
   const bareNumber = bareMatch ? Number.parseInt(bareMatch[1], 10) : undefined;
   const bareEpisode = bareNumber && bareNumber <= 400
     && !(bareNumber >= 1900 && bareNumber <= 2099) ? bareNumber : undefined;
   const episodeNumber = folderSeries
-    ? explicit.episodeNumber || bareEpisode || (args.folderIndex || 0) + 1
+    ? explicit.episodeNumber ?? bareEpisode ?? (args.folderIndex || 0) + 1
     : explicit.episodeNumber;
+  // Temporada exata: marcador do arquivo (S02E01/T2 EP1) manda sobre a
+  // pasta; arquivo so com EP1 herda a temporada da pasta; legenda do
+  // link so entra se arquivo e pasta nao dizem a temporada.
+  const seasonNumber = episodeNumber !== undefined
+    ? (explicitFile.seasonExplicit ? explicitFile.seasonNumber : undefined)
+      ?? (folderSeries ? args.folderSeason ?? folder?.season : undefined)
+      ?? (explicit.seasonExplicit ? explicit.seasonNumber : undefined)
+      ?? 1
+    : undefined;
 
   const rawBase = (fileIsWork ? args.fileName
     : captionIsWork ? args.captionTitle
@@ -354,23 +379,23 @@ function driveVideoItem(args: {
     ? parseCleanMediaTitle(args.captionTitle, '', { explicitEpisodeOnly: true, ignoreContext: true })
     : null;
   // "Sereia Temporada 2" sem episódio: série temporada 2 mesmo assim.
-  const seasonOnlySeries = !episodeNumber && parsed.seriesTitle && parsed.seasonNumber
+  const seasonOnlySeries = episodeNumber === undefined && parsed.seriesTitle && parsed.seasonNumber !== undefined
     ? cleanWorkTitle(parsed.seriesTitle) : '';
-  const seriesTitle = episodeNumber
+  const seriesTitle = episodeNumber !== undefined
     ? (folderSeries ? folderTitle
       : cleanWorkTitle(explicit.seriesTitle || '')
         || (captionIsWork && captionClean !== cleanWorkTitle(`Episódio ${episodeNumber}`) ? captionClean : '')
         || (fileIsWork && !explicitFile.seriesTitle ? '' : fileClean))
     : seasonOnlySeries;
   const cleanSeriesTitle = seriesTitle && isWorkTitle(seriesTitle) ? seriesTitle : '';
-  const title = cleanSeriesTitle && episodeNumber ? cleanSeriesTitle
+  const title = cleanSeriesTitle && episodeNumber !== undefined ? cleanSeriesTitle
     : isWorkTitle(parsed.displayTitle) ? parsed.displayTitle
     : captionIsWork ? captionClean
     : fileIsWork ? fileClean
     : fallbackIsWork ? fallbackClean
-    : episodeNumber ? 'Série' : 'Filme';
+    : episodeNumber !== undefined ? 'Série' : 'Filme';
   const fileNameIsCode = isCodeJunkTitle(args.fileName) || isRandomCodeTitle(args.fileName);
-  const rawTitle = !fileNameIsCode && (fileIsWork || explicitFile.episodeNumber)
+  const rawTitle = !fileNameIsCode && (fileIsWork || explicitFile.episodeNumber !== undefined)
     ? args.fileName
     : captionIsWork ? args.captionTitle
     : fallbackIsWork ? args.folderFallbackTitle || ''
@@ -407,15 +432,16 @@ function driveVideoItem(args: {
     audioType: parsed.audioType || captionParsed?.audioType || folder?.audioType,
     // Sem episódio explícito (ou pasta de episódios) não há série:
     // nada de seriesTitle/Key/temporada herdados de pasta/canal/contexto.
-    seriesTitle: cleanSeriesTitle && (episodeNumber || seasonOnlySeries) ? cleanSeriesTitle : undefined,
-    seriesKey: cleanSeriesTitle && (episodeNumber || seasonOnlySeries) ? normalizeSeriesKey(cleanSeriesTitle) : undefined,
-    seasonNumber: episodeNumber
-      ? (folderSeries ? args.folderSeason || folder?.season || explicit.seasonNumber || 1
-        : explicit.seasonNumber || 1)
+    seriesTitle: cleanSeriesTitle && (episodeNumber !== undefined || seasonOnlySeries) ? cleanSeriesTitle : undefined,
+    seriesKey: cleanSeriesTitle && (episodeNumber !== undefined || seasonOnlySeries) ? normalizeSeriesKey(cleanSeriesTitle) : undefined,
+    seasonNumber: episodeNumber !== undefined
+      ? seasonNumber
       : seasonOnlySeries ? parsed.seasonNumber : undefined,
     episodeNumber,
-    episodeTitle: episodeNumber ? explicit.episodeTitle || parsed.episodeTitle : undefined,
-    folderName: folderSeries ? folderTitle : undefined,
+    episodeTitle: episodeNumber !== undefined ? explicit.episodeTitle || parsed.episodeTitle : undefined,
+    // Pasta guardada com a temporada no nome ("Show Temporada 2") para
+    // serie antiga reler a posicao certa sem buscar a fonte de novo.
+    folderName: folderSeries ? (args.folderName || folderTitle) : undefined,
     isNovelinha: false,
     documentLink: args.documentLink || undefined,
   };
@@ -534,7 +560,7 @@ export async function driveItemsFromLinks(args: {
         const nextSeries = subGeneric ? job.seriesName
           : (!job.seriesName || (genericRoot && job.depth === 0) ? job.entry.name : job.seriesName);
         queue.push(...inner.map((e) => ({
-          entry: e, depth: job.depth + 1, season: sub.season || job.season, seriesName: nextSeries,
+          entry: e, depth: job.depth + 1, season: sub.season ?? job.season, seriesName: nextSeries,
         })));
       }
       const toProbe = unknown.filter((job) => !listedIds.has(job.entry.id));
@@ -561,7 +587,7 @@ export async function driveItemsFromLinks(args: {
     // subpasta de temporada não arrastar a coleção inteira.
     const episodeNumberOf = (fileName: string): number | undefined => {
       const explicit = parseExplicitEpisodeMetadata(fileName).episodeNumber;
-      if (explicit) return explicit;
+      if (explicit !== undefined) return explicit;
       const bare = fileName.replace(VIDEO_EXT_RE, '')
         .match(/(?:^|[\s._\-–—#])0*(\d{1,4})\s*$/);
       const n = bare ? Number.parseInt(bare[1], 10) : NaN;
@@ -572,14 +598,18 @@ export async function driveItemsFromLinks(args: {
       a.localeCompare(b, 'pt-BR', { numeric: true, sensitivity: 'base' });
     // Episódios ordenados por temporada, número e nome natural
     // ("Episódio 2" antes de "Episódio 10"), nunca na ordem da listagem.
+    const seasonOf = (entry: Collected): number => {
+      const explicit = parseExplicitEpisodeMetadata(entry.fileName);
+      return (explicit.seasonExplicit ? explicit.seasonNumber : undefined) ?? entry.season ?? 1;
+    };
     collected.sort((a, b) =>
       natural(cleanFolderSeriesName(a.seriesName).title, cleanFolderSeriesName(b.seriesName).title)
-      || (a.season || 1) - (b.season || 1)
+      || seasonOf(a) - seasonOf(b)
       || (episodeNumberOf(a.fileName) ?? Number.MAX_SAFE_INTEGER)
         - (episodeNumberOf(b.fileName) ?? Number.MAX_SAFE_INTEGER)
       || natural(a.fileName, b.fileName));
     const groupKeyOf = (entry: Collected) =>
-      `${normalizeSeriesKey(entry.seriesName)}:${entry.season || 1}`;
+      `${normalizeSeriesKey(entry.seriesName)}:${seasonOf(entry)}`;
     const groups = new Map<string, Collected[]>();
     for (const entry of collected) {
       const key = groupKeyOf(entry);
@@ -591,7 +621,7 @@ export async function driveItemsFromLinks(args: {
     for (const [key, list] of groups) {
       const seriesClean = cleanFolderSeriesName(list[0].seriesName);
       if (!isWorkTitle(seriesClean.title)) continue;
-      const seasonMarked = Boolean(seriesClean.season || list[0].season)
+      const seasonMarked = seriesClean.season !== undefined || list[0].season !== undefined
         || /\b(?:temporada|season)\b/i.test(`${list[0].seriesName} ${captionTitle}`);
       const seriesKey = normalizeSeriesKey(seriesClean.title);
       let evidence = 0;
@@ -605,12 +635,12 @@ export async function driveItemsFromLinks(args: {
           && (normalizeSeriesKey(fileClean) === seriesKey
             || normalizeSeriesKey(explicit.seriesTitle || '') === seriesKey
             || normalizeSeriesKey(fileClean).startsWith(`${seriesKey}_`));
-        if (explicit.episodeNumber || genericName || sameBase) evidence += 1;
+        if (explicit.episodeNumber !== undefined || genericName || sameBase) evidence += 1;
       }
       const explicitAny = list.some((entry) =>
-        parseExplicitEpisodeMetadata(entry.fileName).episodeNumber)
-        || parseExplicitEpisodeMetadata(rootName).episodeNumber
-        || parseExplicitEpisodeMetadata(captionTitle).episodeNumber;
+        parseExplicitEpisodeMetadata(entry.fileName).episodeNumber !== undefined)
+        || parseExplicitEpisodeMetadata(rootName).episodeNumber !== undefined
+        || parseExplicitEpisodeMetadata(captionTitle).episodeNumber !== undefined;
       // Um vídeo só nunca é série de um episódio, salvo episódio explícito
       // ou temporada marcada no nome ("Sereia Temporada 2").
       if (list.length === 1) {
