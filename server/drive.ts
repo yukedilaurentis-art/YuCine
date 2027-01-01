@@ -350,12 +350,15 @@ function driveVideoItem(args: {
   const captionParsed = captionIsWork
     ? parseCleanMediaTitle(args.captionTitle, '', { explicitEpisodeOnly: true, ignoreContext: true })
     : null;
+  // "Sereia Temporada 2" sem episódio: série temporada 2 mesmo assim.
+  const seasonOnlySeries = !episodeNumber && parsed.seriesTitle && parsed.seasonNumber
+    ? cleanWorkTitle(parsed.seriesTitle) : '';
   const seriesTitle = episodeNumber
     ? (folderSeries ? folderTitle
       : cleanWorkTitle(explicit.seriesTitle || '')
         || (captionIsWork && captionClean !== cleanWorkTitle(`Episódio ${episodeNumber}`) ? captionClean : '')
         || (fileIsWork && !explicitFile.seriesTitle ? '' : fileClean))
-    : '';
+    : seasonOnlySeries;
   const cleanSeriesTitle = seriesTitle && isWorkTitle(seriesTitle) ? seriesTitle : '';
   const title = cleanSeriesTitle && episodeNumber ? cleanSeriesTitle
     : isWorkTitle(parsed.displayTitle) ? parsed.displayTitle
@@ -401,12 +404,12 @@ function driveVideoItem(args: {
     audioType: parsed.audioType || captionParsed?.audioType || folder?.audioType,
     // Sem episódio explícito (ou pasta de episódios) não há série:
     // nada de seriesTitle/Key/temporada herdados de pasta/canal/contexto.
-    seriesTitle: episodeNumber && cleanSeriesTitle ? cleanSeriesTitle : undefined,
-    seriesKey: episodeNumber && cleanSeriesTitle ? normalizeSeriesKey(cleanSeriesTitle) : undefined,
+    seriesTitle: cleanSeriesTitle && (episodeNumber || seasonOnlySeries) ? cleanSeriesTitle : undefined,
+    seriesKey: cleanSeriesTitle && (episodeNumber || seasonOnlySeries) ? normalizeSeriesKey(cleanSeriesTitle) : undefined,
     seasonNumber: episodeNumber
       ? (folderSeries ? args.folderSeason || folder?.season || explicit.seasonNumber || 1
         : explicit.seasonNumber || 1)
-      : undefined,
+      : seasonOnlySeries ? parsed.seasonNumber : undefined,
     episodeNumber,
     episodeTitle: episodeNumber ? explicit.episodeTitle || parsed.episodeTitle : undefined,
     folderName: folderSeries ? folderTitle : undefined,
@@ -540,30 +543,84 @@ export async function driveItemsFromLinks(args: {
       }
     }
     if (!collected.length) return;
-    const seriesNameWork = collected.some((entry) =>
-      isWorkTitle(cleanFolderSeriesName(entry.seriesName).title));
-    const explicitAny = collected.some((entry) =>
-      parseExplicitEpisodeMetadata(entry.fileName).episodeNumber)
-      || parseExplicitEpisodeMetadata(rootName).episodeNumber
-      || parseExplicitEpisodeMetadata(captionTitle).episodeNumber;
-    // Pasta de episódios continua série; pasta com um vídeo só é filme
-    // (a menos que o episódio esteja explícito no nome/título dele);
-    // pasta genérica/coleção sem nome de série são filmes individuais.
-    const seriesFolder = seriesNameWork
-      && (collected.length > 1 || Boolean(explicitAny));
+    // Pasta coleção com filmes nomeados diferentes não vira série de
+    // episódios: série só com evidência (marcador de episódio, nome
+    // genérico/numerado, mesmo título-base da pasta ou temporada no
+    // nome da pasta/caption). Decisão por grupo série+temporada, para
+    // subpasta de temporada não arrastar a coleção inteira.
+    const episodeNumberOf = (fileName: string): number | undefined => {
+      const explicit = parseExplicitEpisodeMetadata(fileName).episodeNumber;
+      if (explicit) return explicit;
+      const bare = fileName.replace(VIDEO_EXT_RE, '')
+        .match(/(?:^|[\s._\-–—#])0*(\d{1,4})\s*$/);
+      const n = bare ? Number.parseInt(bare[1], 10) : NaN;
+      return Number.isFinite(n) && n > 0 && n <= 400 && !(n >= 1900 && n <= 2099)
+        ? n : undefined;
+    };
+    const natural = (a: string, b: string) =>
+      a.localeCompare(b, 'pt-BR', { numeric: true, sensitivity: 'base' });
+    // Episódios ordenados por temporada, número e nome natural
+    // ("Episódio 2" antes de "Episódio 10"), nunca na ordem da listagem.
+    collected.sort((a, b) =>
+      natural(cleanFolderSeriesName(a.seriesName).title, cleanFolderSeriesName(b.seriesName).title)
+      || (a.season || 1) - (b.season || 1)
+      || (episodeNumberOf(a.fileName) ?? Number.MAX_SAFE_INTEGER)
+        - (episodeNumberOf(b.fileName) ?? Number.MAX_SAFE_INTEGER)
+      || natural(a.fileName, b.fileName));
+    const groupKeyOf = (entry: Collected) =>
+      `${normalizeSeriesKey(entry.seriesName)}:${entry.season || 1}`;
+    const groups = new Map<string, Collected[]>();
+    for (const entry of collected) {
+      const key = groupKeyOf(entry);
+      const list = groups.get(key) || [];
+      list.push(entry);
+      groups.set(key, list);
+    }
+    const seriesGroups = new Set<string>();
+    for (const [key, list] of groups) {
+      const seriesClean = cleanFolderSeriesName(list[0].seriesName);
+      if (!isWorkTitle(seriesClean.title)) continue;
+      const seasonMarked = Boolean(seriesClean.season || list[0].season)
+        || /\b(?:temporada|season)\b/i.test(`${list[0].seriesName} ${captionTitle}`);
+      const seriesKey = normalizeSeriesKey(seriesClean.title);
+      let evidence = 0;
+      for (const entry of list) {
+        const explicit = parseExplicitEpisodeMetadata(entry.fileName);
+        const fileClean = cleanWorkTitle(entry.fileName);
+        const genericName = !isWorkTitle(fileClean)
+          || /^(?:episodio|episode|capitulo|parte|part|ep|cap)\s*\d*$/i.test(
+            fileClean.normalize('NFD').replace(/[\u0300-\u036f]/g, ''));
+        const sameBase = Boolean(seriesKey)
+          && (normalizeSeriesKey(fileClean) === seriesKey
+            || normalizeSeriesKey(explicit.seriesTitle || '') === seriesKey
+            || normalizeSeriesKey(fileClean).startsWith(`${seriesKey}_`));
+        if (explicit.episodeNumber || genericName || sameBase) evidence += 1;
+      }
+      const explicitAny = list.some((entry) =>
+        parseExplicitEpisodeMetadata(entry.fileName).episodeNumber)
+        || parseExplicitEpisodeMetadata(rootName).episodeNumber
+        || parseExplicitEpisodeMetadata(captionTitle).episodeNumber;
+      // Um vídeo só nunca é série de um episódio, salvo episódio explícito
+      // ou temporada marcada no nome ("Sereia Temporada 2").
+      if (list.length === 1) {
+        if (explicitAny || seasonMarked) seriesGroups.add(key);
+      } else if (seasonMarked || evidence >= Math.ceil(list.length / 2)) {
+        seriesGroups.add(key);
+      }
+    }
     const indexBySeason = new Map<string, number>();
     for (const entry of collected) {
       if (items.length >= max) break;
-      if (seriesFolder) {
-        const indexKey = `${normalizeSeriesKey(entry.seriesName)}:${entry.season || 1}`;
-        const index = indexBySeason.get(indexKey) || 0;
-        indexBySeason.set(indexKey, index + 1);
+      const key = groupKeyOf(entry);
+      if (seriesGroups.has(key)) {
+        const index = indexBySeason.get(key) || 0;
+        indexBySeason.set(key, index + 1);
         addFile(entry.fileId, entry.fileName, false, {
           id: link.id, name: entry.seriesName, season: entry.season, index, mode: 'series',
         });
       } else {
-        // Filme solto: nome do arquivo manda; nome da pasta/título do
-        // link só resgata arquivo com nome código/genérico quando a
+        // Filme solto/coleção: nome do arquivo manda; nome da pasta ou
+        // título do link só resgata arquivo código/genérico quando a
         // pasta tem um vídeo só (aí o título é daquele filme).
         const fallbackTitle = collected.length === 1
           ? (rootName && !genericRoot ? rootName : captionTitle)
@@ -665,13 +722,32 @@ export async function proxyDrivePoster(req: Request, res: Response, fileId: stri
 const driveHeadCache = new Map<string, { data: Buffer; total: number; type: string; at: number }>();
 const DRIVE_HEAD_BYTES = 2 * 1024 * 1024;
 
+export interface DriveRange { start: number; end: number; suffix?: number }
+/** Range HTTP, inclusive sufixo "bytes=-500" (últimos 500 bytes). */
+export function parseDriveRange(range: string, total = 0): DriveRange | null {
+  const match = /^bytes=(\d*)-(\d*)$/.exec(String(range || '').trim());
+  if (!match || (!match[1] && !match[2])) return null;
+  if (!match[1]) {
+    const suffix = Number(match[2]);
+    if (!Number.isFinite(suffix) || suffix <= 0) return null;
+    return total > 0
+      ? { start: Math.max(0, total - suffix), end: total - 1, suffix }
+      : { start: 0, end: Number.POSITIVE_INFINITY, suffix };
+  }
+  const start = Number(match[1]);
+  const end = match[2] ? Number(match[2]) : Number.POSITIVE_INFINITY;
+  if (!Number.isFinite(start) || start < 0 || end < start) return null;
+  return { start, end: total > 0 ? Math.min(end, total - 1) : end };
+}
+
 export async function streamDriveVideo(req: Request, res: Response, fileId: string): Promise<void> {
   const range = typeof req.headers.range === 'string' ? req.headers.range : '';
-  const rangeMatch = /bytes=(\d+)-(\d*)/.exec(range);
-  const rangeStart = rangeMatch ? Number(rangeMatch[1]) : 0;
-  const rangeEnd = rangeMatch && rangeMatch[2] ? Number(rangeMatch[2]) : Number.POSITIVE_INFINITY;
+  const parsedRange = parseDriveRange(range);
+  const rangeStart = parsedRange && !parsedRange.suffix ? parsedRange.start : 0;
+  const rangeEnd = parsedRange && !parsedRange.suffix
+    ? parsedRange.end : Number.POSITIVE_INFINITY;
   const head = driveHeadCache.get(fileId);
-  if (head && Date.now() - head.at < 30 * 60 * 1000
+  if (head && Date.now() - head.at < 30 * 60 * 1000 && !parsedRange?.suffix
     && rangeStart < head.data.length && req.method !== 'HEAD') {
     const end = Math.min(rangeEnd, head.data.length - 1, head.total - 1);
     if (end >= rangeStart) {
@@ -701,6 +777,38 @@ export async function streamDriveVideo(req: Request, res: Response, fileId: stri
       return;
     }
     const contentType = type.startsWith('video/') ? type : 'video/mp4';
+    // Sufixo bytes=-N: se o Drive ignorou o Range e mandou 200 com o
+    // arquivo inteiro, entrega só os últimos N bytes com 206 correto,
+    // em vez de servir o começo como se fosse o fim.
+    if (parsedRange?.suffix && upstream.status === 200 && upstream.body
+      && req.method !== 'HEAD') {
+      const total = Number(upstream.headers.get('content-length')) || 0;
+      if (total > 0) {
+        const start = Math.max(0, total - parsedRange.suffix);
+        res.status(206);
+        res.setHeader('Content-Type', contentType);
+        res.setHeader('Accept-Ranges', 'bytes');
+        res.setHeader('Content-Range', `bytes ${start}-${total - 1}/${total}`);
+        res.setHeader('Content-Length', String(total - start));
+        res.setHeader('Cache-Control', 'private, max-age=1800');
+        res.setHeader('X-Accel-Buffering', 'no');
+        let skipped = 0;
+        const body = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);
+        res.on('close', () => { if (!res.writableFinished) body.destroy(); });
+        body.on('error', () => { if (!res.writableEnded) res.end(); });
+        body.on('data', (chunk: Buffer) => {
+          if (skipped + chunk.length <= start) { skipped += chunk.length; return; }
+          const piece = skipped < start ? chunk.subarray(start - skipped) : chunk;
+          skipped += chunk.length;
+          if (!res.write(piece)) {
+            body.pause();
+            res.once('drain', () => body.resume());
+          }
+        });
+        body.on('end', () => { if (!res.writableEnded) res.end(); });
+        return;
+      }
+    }
     res.status(upstream.status === 206 ? 206 : 200);
     res.setHeader('Content-Type', contentType);
     res.setHeader('Accept-Ranges', 'bytes');
@@ -718,7 +826,7 @@ export async function streamDriveVideo(req: Request, res: Response, fileId: stri
     const contentRange = upstream.headers.get('content-range') || '';
     const total = Number(contentRange.split('/')[1])
       || Number(upstream.headers.get('content-length')) || 0;
-    const capture = rangeStart === 0 && total > 0;
+    const capture = !parsedRange?.suffix && rangeStart === 0 && total > 0;
     const captured: Buffer[] = [];
     let capturedBytes = 0;
     const body = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);

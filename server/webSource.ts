@@ -5,6 +5,7 @@ import http from 'http';
 import https from 'https';
 import net from 'net';
 import zlib from 'zlib';
+import { Readable } from 'stream';
 import type { Request, Response } from 'express';
 import { cleanWorkTitle, normalizeSeriesKey, parseCleanMediaTitle, parseExplicitEpisodeMetadata } from '../shared/titleParser.js';
 import { mimeForExtension, needsTranscodeForIphone, playbackExtension } from '../shared/playbackFormat.js';
@@ -65,6 +66,9 @@ export interface VideoCandidate {
   context?: string;
   documentLink?: boolean;
   provenVideo?: boolean;
+  // Endpoint provável sem extensão: só vira item depois da prova leve
+  // (probeWebStream) ou se outro contexto forte provar o mesmo URL.
+  needsProbe?: boolean;
   officialPageUrl?: string;
   // Só página oficial titulada (login/DRM/protegido): sem stream, o
   // cliente abre o site; nunca fingir reprodução dentro do YuCine.
@@ -482,33 +486,98 @@ function baseHeaders(url: URL, accept: string, refererRaw = '', originRaw = ''):
 // Cookies públicos que o próprio player entrega ao abrir (sessão do
 // player, sem login da pessoa): ficam só na memória do servidor, nunca
 // vão para o cliente nem para a URL.
-const playerCookieCache = new Map<string, { cookie: string; expiresAt: number }>();
-function cookieHeaderFrom(headers: http.IncomingHttpHeaders): string {
+interface PlayerCookie {
+  name: string; value: string;
+  domain: string; hostOnly: boolean;
+  path: string; secure: boolean; expiresAt: number;
+}
+const playerCookieCache: PlayerCookie[] = [];
+function cookiePathMatches(cookiePath: string, requestPath: string): boolean {
+  if (requestPath === cookiePath) return true;
+  if (!requestPath.startsWith(cookiePath)) return false;
+  return cookiePath.endsWith('/') || requestPath[cookiePath.length] === '/';
+}
+export function rememberPlayerCookies(targetUrl: string, refererUrl: string, headers: http.IncomingHttpHeaders) {
+  void refererUrl;
   const raw = headers['set-cookie'];
   const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
-  return list.map((entry) => String(entry).split(';')[0].trim())
-    .filter((pair) => /^[^=\s]+=[^;]*$/.test(pair))
-    .join('; ');
-}
-function rememberPlayerCookies(targetUrl: string, refererUrl: string, headers: http.IncomingHttpHeaders) {
-  const cookie = cookieHeaderFrom(headers);
-  if (!cookie) return;
-  try {
-    const key = `${canonicalUrlKey(parsePublicUrl(targetUrl))}|${refererUrl}`;
-    if (playerCookieCache.size > 500) playerCookieCache.clear();
-    playerCookieCache.set(key, { cookie, expiresAt: Date.now() + 30 * 60_000 });
-  } catch { /* fora */ }
-}
-function playerCookiesFor(targetUrl: string, refererUrl: string): string {
-  try {
-    const key = `${canonicalUrlKey(parsePublicUrl(targetUrl))}|${refererUrl}`;
-    const entry = playerCookieCache.get(key);
-    if (!entry || entry.expiresAt < Date.now()) {
-      playerCookieCache.delete(key);
-      return '';
+  if (!list.length) return;
+  let responseUrl: URL;
+  try { responseUrl = parsePublicUrl(targetUrl); } catch { return; }
+  const responseHost = responseUrl.hostname.toLowerCase().replace(/\.$/, '');
+  for (const entry of list) {
+    const parts = String(entry).split(';').map((part) => part.trim());
+    const pair = parts[0] || '';
+    const eq = pair.indexOf('=');
+    if (eq <= 0) continue;
+    const name = pair.slice(0, eq).trim();
+    const value = pair.slice(eq + 1).trim();
+    if (!name || /[\s;=]/.test(name)) continue;
+    const attrs = new Map<string, string>();
+    for (const part of parts.slice(1)) {
+      const at = part.indexOf('=');
+      if (at > 0) attrs.set(part.slice(0, at).trim().toLowerCase(), part.slice(at + 1).trim());
+      else if (part) attrs.set(part.toLowerCase(), '');
     }
-    return entry.cookie;
-  } catch { return ''; }
+    // Domain só vale se for o host da resposta ou pai dele; cookie de
+    // um host nunca é guardado para outro host.
+    let domain = responseHost;
+    let hostOnly = true;
+    const domainAttr = (attrs.get('domain') || '').toLowerCase().replace(/^\./, '').replace(/\.$/, '');
+    if (domainAttr) {
+      if (responseHost !== domainAttr && !responseHost.endsWith(`.${domainAttr}`)) continue;
+      domain = domainAttr;
+      hostOnly = false;
+    }
+    let path = attrs.get('path') || '';
+    if (!path.startsWith('/')) {
+      const dir = responseUrl.pathname.slice(0, responseUrl.pathname.lastIndexOf('/') + 1);
+      path = dir || '/';
+    }
+    let expiresAt = Date.now() + 30 * 60_000;
+    const maxAge = Number(attrs.get('max-age'));
+    if (Number.isFinite(maxAge) && attrs.has('max-age')) {
+      expiresAt = Date.now() + maxAge * 1000;
+    } else if (attrs.get('expires')) {
+      const parsed = Date.parse(attrs.get('expires') || '');
+      if (Number.isFinite(parsed)) expiresAt = parsed;
+    }
+    const existing = playerCookieCache.findIndex((cookie) =>
+      cookie.name === name && cookie.domain === domain && cookie.path === path);
+    if (existing >= 0) playerCookieCache.splice(existing, 1);
+    if (expiresAt <= Date.now()) continue;
+    playerCookieCache.push({
+      name, value, domain, hostOnly, path,
+      secure: attrs.has('secure'), expiresAt,
+    });
+  }
+  const now = Date.now();
+  for (let k = playerCookieCache.length - 1; k >= 0; k--) {
+    if (playerCookieCache[k].expiresAt <= now) playerCookieCache.splice(k, 1);
+  }
+  if (playerCookieCache.length > 500) {
+    playerCookieCache.splice(0, playerCookieCache.length - 500);
+  }
+}
+export function playerCookiesFor(targetUrl: string, refererUrl: string): string {
+  void refererUrl;
+  let target: URL;
+  try { target = parsePublicUrl(targetUrl); } catch { return ''; }
+  const host = target.hostname.toLowerCase().replace(/\.$/, '');
+  const now = Date.now();
+  const pairs: string[] = [];
+  for (let k = playerCookieCache.length - 1; k >= 0; k--) {
+    const cookie = playerCookieCache[k];
+    if (cookie.expiresAt <= now) { playerCookieCache.splice(k, 1); continue; }
+    const hostMatches = cookie.hostOnly
+      ? host === cookie.domain
+      : host === cookie.domain || host.endsWith(`.${cookie.domain}`);
+    if (!hostMatches) continue;
+    if (cookie.secure && target.protocol !== 'https:') continue;
+    if (!cookiePathMatches(cookie.path, target.pathname || '/')) continue;
+    pairs.unshift(`${cookie.name}=${cookie.value}`);
+  }
+  return pairs.join('; ');
 }
 
 /** Le o corpo com teto de bytes (descomprimindo), sem estourar memoria. */
@@ -608,12 +677,11 @@ export function isVideoUrl(url: URL): boolean {
     || /\/(?:hls|dash)\/[^/]+$/i.test(url.pathname);
 }
 
-export function isLikelyVideoEndpoint(url: URL): boolean {
+/** Endpoint com nome inequívoco de stream/manifesto (contexto forte). */
+export function isStrongVideoEndpoint(url: URL): boolean {
   if (hasNonVideoExtension(url.pathname)) return false;
   if (isVideoUrl(url)) return true;
   const path = url.pathname.toLowerCase();
-  // Só endpoint com prova de stream/manifesto. /file/, /download/, /media/
-  // genéricos eram a porta de entrada de arquivo aleatório.
   if (/\/(?:hls|dash|manifest|playlist|stream)\/[^/]+$/.test(path)) return true;
   if (/(?:^|[?&])(?:format|type|output|ext)=(?:m3u8|mpd|mp4|webm|mov|mkv|hls|dash)\b/i.test(url.search)) return true;
   const named = /[?&](?:file|video|stream|source|manifest|hls|dash|playurl|video_?url)=([^&]+)/i.exec(url.search);
@@ -621,6 +689,32 @@ export function isLikelyVideoEndpoint(url: URL): boolean {
     try { return VIDEO_EXT_RE.test(decodeURIComponent(named[1]).split(/[?#]/)[0]); } catch { return false; }
   }
   return false;
+}
+
+/**
+ * Endpoint sem extensão que pode ser vídeo/manifesto (/watch/abc123,
+ * /v/id, /player?id=, /get_video): entra para prova leve, não é
+ * descartado antes nem vira item sem provar (ver needsProbe).
+ */
+export function isLikelyVideoEndpoint(url: URL): boolean {
+  if (hasNonVideoExtension(url.pathname)) return false;
+  if (isStrongVideoEndpoint(url)) return true;
+  const path = url.pathname.toLowerCase();
+  if (/\/(?:watch|v|video|videos|play|playback|embed)\/[^/]+$/.test(path)) return true;
+  if (/\/(?:get[_-]?video|videoplayback)\/?$/.test(path)) return true;
+  if (/\/(?:player|watch|play|embed)\/?$/.test(path)
+    && /[?&](?:id|v|video|file|vid|media)=[^&]+/i.test(url.search)) return true;
+  return false;
+}
+
+/** Fareja manifesto pelo conteúdo, mesmo text/plain/octet-stream sem extensão. */
+export function sniffManifestKind(text: string): 'hls' | 'dash' | null {
+  const head = String(text || '').replace(/^\uFEFF/, '').slice(0, 8192);
+  if (head.trimStart().startsWith('#EXTM3U')) return 'hls';
+  const trimmed = head.trimStart();
+  if ((trimmed.startsWith('<?xml') || trimmed.startsWith('<MPD'))
+    && /<MPD[\s>]/i.test(head)) return 'dash';
+  return null;
 }
 
 /** Chave de dedupe: ignora fragmento, porta padrao, ordem e rastreadores. */
@@ -668,7 +762,7 @@ export function extractPageMeta(html: string, pageUrl: string): PageMeta {
   };
 }
 
-const GENERIC_TITLES = /^(assistir|assista|play|ver agora|ver|abrir|download|baixar|clique aqui|video|vídeo|filme|episodio|episódio|player|stream|watch|now playing|▶|►)$/i;
+const GENERIC_TITLES = /^(assistir|assista|play|ver agora|ver|abrir|download|baixar|clique aqui|video|vídeo|filme|episodio|episódio|player|stream|watch|drive|google drive|now playing|▶|►)$/i;
 // Rótulo de opção de servidor ("Servidor 1", "Opção 2 - Dublado", "HD")
 // não é nome da obra: vale o título antes do player.
 const GENERIC_SERVER_LABEL = /^(?:servidor|server|op[cç][aã]o|option|fonte|source|player|link|qualidade|quality|assistir|watch|play)(?:\s*[-–—:#]?\s*\d+)?(?:\s*[-–—|]\s*(?:dublado|legendado|dual|hd|full\s*hd|4k|720p|1080p))*$/i;
@@ -813,6 +907,7 @@ export function extractVideoCandidates(
     force = false,
     context = '',
     atIndex = -1,
+    needsProbe = false,
   ) => {
     if (out.length >= WEB_SOURCE_LIMITS.maxCandidatesPerPage) return;
     const url = resolveUrl(rawUrl, base);
@@ -821,8 +916,9 @@ export function extractVideoCandidates(
     // candidato de stream/proxy de site.
     if (isYouTubeHost(url.hostname)) return;
     if (hasNonVideoExtension(url.pathname)) return;
-    const provenVideo = force || kind === 'video';
-    if (!provenVideo && !isVideoUrl(url)) return;
+    const provenVideo = !needsProbe && (force || kind === 'video');
+    if (!provenVideo && !needsProbe && !isVideoUrl(url)) return;
+    if (needsProbe && !isLikelyVideoEndpoint(url)) return;
     // force só vem de type="video/..." declarado ou endpoint já provado;
     // tag <video>/<source> também é prova, mesmo endpoint sem extensão.
     try { parsePublicUrl(url.toString()); } catch { return; }
@@ -849,7 +945,7 @@ export function extractVideoCandidates(
     const key = canonicalUrlKey(url);
     const existing = seen.get(key);
     if (existing) {
-      if (provenVideo) existing.provenVideo = true;
+      if (provenVideo) { existing.provenVideo = true; existing.needsProbe = undefined; }
       if ((!usableTitle(existing.title) && chosenTitle)) existing.title = chosenTitle;
       if (!existing.posterUrl && posterUrl) existing.posterUrl = posterUrl;
       if (!existing.refererUrl && inherited.refererUrl) existing.refererUrl = inherited.refererUrl;
@@ -870,6 +966,7 @@ export function extractVideoCandidates(
       kind,
       context: cleanContext,
       provenVideo: provenVideo || undefined,
+      needsProbe: needsProbe && !provenVideo ? true : undefined,
       officialPageUrl: cleanOfficialPageUrl(inherited.officialPageUrl || inherited.originUrl || pageUrl) || undefined,
       serverIndex: inherited.serverIndex,
       refererUrl: inherited.refererUrl || pageUrl,
@@ -914,13 +1011,24 @@ export function extractVideoCandidates(
       const poster = imgTag ? attr(imgTag, 'src') || attr(imgTag, 'data-src') : '';
       const linkTitle = title || cleanText(inner) || (imgTag ? attr(imgTag, 'alt') : '');
       const resolved = resolveUrl(href, base);
-      push(href, linkTitle, poster, 'link', typedVideo || Boolean(resolved && isLikelyVideoEndpoint(resolved) && /assistir|play|video|stream|download|baixar/i.test(`${linkTitle} ${href}`)), '', at);
+      const strongLink = typedVideo || Boolean(resolved && isStrongVideoEndpoint(resolved)
+        && /assistir|play|video|stream|download|baixar/i.test(`${linkTitle} ${href}`));
+      const probableLink = Boolean(resolved && !strongLink && isLikelyVideoEndpoint(resolved));
+      push(href, linkTitle, poster, 'link', strongLink, '', at, probableLink);
     } else if (name === 'iframe' || name === 'embed') {
       const src = attr(tag, 'src') || attr(tag, 'data-src');
-      if (src) push(src, title, '', 'iframe', typedVideo, '', at);
+      if (src) {
+        const resolved = resolveUrl(src, base);
+        push(src, title, '', 'iframe', typedVideo, '', at,
+          Boolean(resolved && !typedVideo && isLikelyVideoEndpoint(resolved)));
+      }
     } else if (name === 'object') {
       const data = attr(tag, 'data');
-      if (data) push(data, title, '', 'iframe', typedVideo, '', at);
+      if (data) {
+        const resolved = resolveUrl(data, base);
+        push(data, title, '', 'iframe', typedVideo, '', at,
+          Boolean(resolved && !typedVideo && isLikelyVideoEndpoint(resolved)));
+      }
     } else if (name === 'link' || name === 'enclosure') {
       const href = attr(tag, 'href') || attr(tag, 'url');
       if (href) push(href, title, '', 'link', typedVideo, '', at);
@@ -935,9 +1043,11 @@ export function extractVideoCandidates(
       const resolved = resolveUrl(value, base);
       if (!resolved) continue;
       const attrName = am[1].toLowerCase();
-      const force = typedVideo || /(video|file|stream|hls|dash|manifest|source|play|media)/.test(attrName) && isLikelyVideoEndpoint(resolved);
-      if (isVideoUrl(resolved) || force) {
-        push(value, title, attr(tag, 'poster') || attr(tag, 'data-poster'), 'raw', force, '', at);
+      const playerAttr = /(video|file|stream|hls|dash|manifest|source|play|media)/.test(attrName);
+      const force = typedVideo || (playerAttr && isStrongVideoEndpoint(resolved));
+      const probable = playerAttr && !force && isLikelyVideoEndpoint(resolved);
+      if (isVideoUrl(resolved) || force || probable) {
+        push(value, title, attr(tag, 'poster') || attr(tag, 'data-poster'), 'raw', force, '', at, probable);
       }
     }
     const srcset = attr(tag, 'srcset');
@@ -962,10 +1072,11 @@ export function extractVideoCandidates(
       const resolved = resolveUrl(value, base);
       if (!resolved) continue;
       const attrName = am[1].toLowerCase();
-      const force = /(video|file|stream|hls|dash|manifest|source|play|media)/.test(attrName)
-        && isLikelyVideoEndpoint(resolved);
-      if (isVideoUrl(resolved) || force) {
-        push(value, title, attr(tag, 'poster') || attr(tag, 'data-poster'), 'raw', force, '', at);
+      const playerAttr = /(video|file|stream|hls|dash|manifest|source|play|media)/.test(attrName);
+      const force = playerAttr && isStrongVideoEndpoint(resolved);
+      const probable = playerAttr && !force && isLikelyVideoEndpoint(resolved);
+      if (isVideoUrl(resolved) || force || probable) {
+        push(value, title, attr(tag, 'poster') || attr(tag, 'data-poster'), 'raw', force, '', at, probable);
       }
     }
   }
@@ -1023,13 +1134,15 @@ export function extractVideoCandidates(
   }
   // Chaves de player (JW/Video.js/Plyr/Clappr/Shaka/dash.js/JSON-LD/API):
   // file/sources/src/manifestUri/contentUrl/embedUrl, mesmo sem extensão.
-  const keyedRe = /"(?:file|src|url|source|manifest|manifestUri|manifestUrl|stream|streamUrl|videoUrl|playUrl|contentUrl|embedUrl|hls|dash)"\s*:\s*"([^"]{4,8192})"/gi;
+  const keyedRe = /"(file|src|url|source|manifest|manifestUri|manifestUrl|stream|streamUrl|videoUrl|playUrl|contentUrl|embedUrl|hls|dash)"\s*:\s*"([^"]{4,8192})"/gi;
   for (const m of unescaped.matchAll(keyedRe)) {
-    const raw = m[1].replace(/[),.;]+$/, '');
+    const raw = m[2].replace(/[),.;]+$/, '');
     const resolved = resolveUrl(raw.startsWith('//') ? `https:${raw}` : raw, base);
     if (!resolved || (!isVideoUrl(resolved) && !isLikelyVideoEndpoint(resolved))) continue;
     const near = nearby(m.index || 0, m[0].length);
-    push(resolved.toString(), near.title, near.poster, 'raw', true, near.context, Math.min(m.index || 0, text.length));
+    const strongKey = /^(?:file|manifest|manifestUri|manifestUrl|stream|streamUrl|videoUrl|playUrl|contentUrl|hls|dash)$/i.test(m[1]);
+    const probable = !strongKey && !isStrongVideoEndpoint(resolved);
+    push(resolved.toString(), near.title, near.poster, 'raw', !probable, near.context, Math.min(m.index || 0, text.length), probable);
   }
   // Atribuições JS comuns: source = "...", file: '...', manifestUri = `...`.
   const assignedRe = /(?:\b(?:var|let|const)\s+|\bwindow\.|[{,]\s*)(?:file|source|src|manifestUri|manifestUrl|streamUrl|videoUrl|playUrl|hlsUrl|dashUrl)\s*[:=]\s*["'`]([^"'`]{4,8192})["'`]/gi;
@@ -1498,6 +1611,7 @@ interface FoundVideo {
   context?: string;
   documentLink?: boolean;
   provenVideo?: boolean;
+  needsProbe?: boolean;
   officialPageUrl?: string;
   officialOnly?: boolean;
   serverIndex?: number;
@@ -1970,7 +2084,7 @@ async function resolvePlayerApiCalls(calls: PlayerApiCall[], deadline: number): 
           refererUrl: finalUrl, originUrl: call.refererUrl,
           officialPageUrl: cleanOfficialPageUrl(call.refererUrl) || undefined,
         });
-        for (const candidate of candidates) rememberPlayerCookies(candidate.url, finalUrl, res.headers);
+        rememberPlayerCookies(finalUrl, call.refererUrl, res.headers);
         results.push({
           finalUrl, meta: { title: call.title, siteName: '', posterUrl: call.posterUrl },
           candidates,
@@ -2076,6 +2190,25 @@ async function fetchPage(
     const { buffer } = await readBodyCapped(res, 512 * 1024 * 1024, deadline);
     const fileTitle = decodeURIComponent(res.url.pathname.split('/').filter(Boolean).pop() || '')
       .replace(/\.[a-z0-9]{2,8}$/i, '').replace(/[-_.+]+/g, ' ').trim();
+    // Manifesto sem extensão servido como octet-stream/texto: o
+    // conteúdo prova, o endpoint é o vídeo.
+    if (sniffManifestKind(decodeText(buffer.subarray(0, 8192), contentType))) {
+      return {
+        finalUrl,
+        meta: { title: usableTitle(inherited?.title || ''), siteName: '', posterUrl: inherited?.posterUrl || '' },
+        candidates: [{
+          url: finalUrl,
+          title: usableTitle(inherited?.title || '') || fileTitle,
+          posterUrl: inherited?.posterUrl || '', pageUrl: finalUrl, kind: 'video',
+          context: usableTitle(inherited?.title || ''), documentLink: true, provenVideo: true,
+          officialPageUrl: cleanOfficialPageUrl(inherited?.officialPageUrl || inheritedReferer || '') || undefined,
+          serverIndex: inherited?.serverIndex,
+          refererUrl: url, originUrl: inheritedReferer || undefined,
+        }],
+        links: [], playerLinks: [], scripts: [], feeds: [], drive: [],
+        directVideo: finalUrl,
+      };
+    }
     if (isPdfBuffer(buffer)) return pdfPageResult(buffer, finalUrl, fileTitle);
     const generic = genericDocumentPageResult(buffer, finalUrl, fileTitle);
     if (generic.drive.length || generic.candidates.length || generic.links.length || generic.playerLinks.length) {
@@ -2129,6 +2262,23 @@ async function fetchPage(
     return pdfPageResult(buffer, finalUrl, fileTitle);
   }
   const html = decodeText(buffer, contentType);
+  if (sniffManifestKind(html)) {
+    return {
+      finalUrl,
+      meta: { title: usableTitle(inherited?.title || ''), siteName: '', posterUrl: inherited?.posterUrl || '' },
+      candidates: [{
+        url: finalUrl,
+        title: usableTitle(inherited?.title || '') || prettifyFileName(res.url),
+        posterUrl: inherited?.posterUrl || '', pageUrl: finalUrl, kind: 'video',
+        context: usableTitle(inherited?.title || ''), documentLink: true, provenVideo: true,
+        officialPageUrl: cleanOfficialPageUrl(inherited?.officialPageUrl || inheritedReferer || '') || undefined,
+        serverIndex: inherited?.serverIndex,
+        refererUrl: url, originUrl: inheritedReferer || undefined,
+      }],
+      links: [], playerLinks: [], scripts: [], feeds: [], drive: [],
+      directVideo: finalUrl,
+    };
+  }
   const resources = extractDeepResources(html, finalUrl);
   const meta = extractPageMeta(html, finalUrl);
   const challengePage = /(?:captcha|verifique que voc|não sou um robô|nao sou um robo|just a moment|attention required)/i
@@ -2180,7 +2330,7 @@ async function fetchPage(
     scripts: resources.scripts,
     feeds: resources.feeds,
   };
-  for (const candidate of page.candidates) rememberPlayerCookies(candidate.url, finalUrl, res.headers);
+  rememberPlayerCookies(finalUrl, inheritedReferer, res.headers);
   // API pública declarada pelo player/servidor: resolve na hora, com o
   // nome da obra e a página que embutiu como Referer.
   let withApis = page;
@@ -2395,7 +2545,9 @@ function itemFromFoundVideo(
   const title = isWorkTitle(parsed.displayTitle) ? parsed.displayTitle
     : isWorkTitle(cleanTitle) ? cleanTitle
     : parsed.episodeNumber ? 'Série' : 'Filme';
-  const seriesTitle = parsed.episodeNumber && parsed.seriesTitle
+  // Episódio explícito ou "Sereia Temporada 2" sem episódio: série.
+  const seriesTitle = parsed.seriesTitle
+    && (parsed.episodeNumber || parsed.seasonNumber)
     && isWorkTitle(cleanWorkTitle(parsed.seriesTitle))
     ? cleanWorkTitle(parsed.seriesTitle) : undefined;
   const rawTitle = isCodeJunkTitle(video.title) || isRandomCodeTitle(video.title)
@@ -2423,7 +2575,7 @@ function itemFromFoundVideo(
     audioType: parsed.audioType,
     seriesTitle,
     seriesKey: seriesTitle ? parsed.seriesKey : undefined,
-    seasonNumber: parsed.episodeNumber ? parsed.seasonNumber : undefined,
+    seasonNumber: seriesTitle ? parsed.seasonNumber : undefined,
     episodeNumber: parsed.episodeNumber,
     episodeTitle: parsed.episodeNumber ? parsed.episodeTitle : undefined,
     isNovelinha: false,
@@ -2448,6 +2600,7 @@ function foundFromCandidate(candidate: VideoCandidate, pageTitle = '', order = 0
     context: usableTitle(title),
     documentLink: candidate.documentLink,
     provenVideo: candidate.officialOnly ? false : candidate.provenVideo,
+    needsProbe: candidate.needsProbe || undefined,
     officialPageUrl: cleanOfficialPageUrl(
       candidate.officialPageUrl || candidate.originUrl || candidate.pageUrl || '',
     ) || undefined,
@@ -2514,7 +2667,7 @@ export async function probeWebStream(
     try {
       const cookie = playerCookiesFor(target.toString(), refererUrl);
       const isManifestUrl = /\.(?:m3u8|mpd)$/i.test(target.pathname);
-      const res = await fetchPublic(target.toString(), {
+      let res = await fetchPublic(target.toString(), {
         method: 'GET',
         headers: {
           ...baseHeaders(target, '*/*', refererUrl, originUrl),
@@ -2524,6 +2677,20 @@ export async function probeWebStream(
         timeoutMs,
         deadline,
       });
+      if (res.status === 416 && !isManifestUrl) {
+        // Servidor que não aceita Range no manifesto/endpoint: prova
+        // de novo sem Range em vez de descartar o candidato.
+        res.body.destroy();
+        res = await fetchPublic(target.toString(), {
+          method: 'GET',
+          headers: {
+            ...baseHeaders(target, '*/*', refererUrl, originUrl),
+            ...(cookie ? { Cookie: cookie } : {}),
+          },
+          timeoutMs,
+          deadline,
+        });
+      }
       rememberPlayerCookies(res.url.toString(), refererUrl, res.headers);
       if (res.status !== 200 && res.status !== 206) {
         res.body.destroy();
@@ -2536,10 +2703,11 @@ export async function probeWebStream(
       const type = String(res.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
       const { buffer } = await readBodyCapped(res, 512 * 1024, deadline);
       const text = buffer.toString('utf8', 0, Math.min(buffer.length, 512 * 1024));
+      const sniffed = sniffManifestKind(text);
       const isHls = res.url.pathname.toLowerCase().endsWith('.m3u8')
-        || type.includes('mpegurl') || text.trimStart().startsWith('#EXTM3U');
+        || type.includes('mpegurl') || sniffed === 'hls';
       const isDash = res.url.pathname.toLowerCase().endsWith('.mpd')
-        || type.includes('dash+xml') || /<MPD[\s>]/i.test(text.slice(0, 4096));
+        || type.includes('dash+xml') || sniffed === 'dash';
       if (isHls || isDash) {
         if (isHls && !text.trimStart().startsWith('#EXTM3U')) return { valid: false, reason: 'manifest' };
         if (isDash && !/<MPD[\s>]/i.test(text)) return { valid: false, reason: 'manifest' };
@@ -2681,6 +2849,26 @@ export function groupWebServerAlternatives(items: VideoItem[]): VideoItem[] {
   return order.map((key) => groups.get(key)!).filter(Boolean);
 }
 
+// Prova leve de endpoint provável: só entra como item se responder
+// vídeo/manifesto de verdade. HTML/login/JSON fica fora (anti-lixo),
+// sem travar quem coletou; resultado entra no snapshot da fonte.
+const candidateProbeAttempted = new Map<string, number>();
+function scheduleCandidateProbe(rawUrl: string, candidate: VideoCandidate, pageTitle = ''): void {
+  const key = `${driveIndexKey(rawUrl)}|${canonicalUrlKey(new URL(candidate.url))}`;
+  const attemptedAt = candidateProbeAttempted.get(key) || 0;
+  if (Date.now() - attemptedAt < 5 * 60_000) return;
+  candidateProbeAttempted.set(key, Date.now());
+  if (candidateProbeAttempted.size > 4000) candidateProbeAttempted.clear();
+  void probeWebStream(candidate.url, candidate.refererUrl || '', candidate.originUrl || '', 4000)
+    .then((probe) => {
+      if (!probe.valid) return;
+      collectWebCandidates(rawUrl, [{
+        ...candidate, needsProbe: undefined, provenVideo: true,
+      }], pageTitle);
+    })
+    .catch(() => undefined);
+}
+
 export function collectWebCandidates(
   rawUrl: string,
   candidates: VideoCandidate[],
@@ -2694,6 +2882,10 @@ export function collectWebCandidates(
   }
   for (const candidate of candidates) {
     if (!candidate.officialOnly && hasNonVideoExtension(new URL(candidate.url).pathname)) continue;
+    if (candidate.needsProbe && !candidate.provenVideo) {
+      scheduleCandidateProbe(rawUrl, candidate, pageTitle);
+      continue;
+    }
     const item = itemFromFoundVideo(foundFromCandidate(candidate, pageTitle), sourceId, channelName);
     if (!isRealSourceWork(item)) continue;
     // Título da página/site repetido em vídeo solto é contexto aleatório,
@@ -2992,7 +3184,8 @@ function titledDriveItem(item: VideoItem, entry: DriveIndexEntry, host: string):
     // Arquivo individual sem episódio explícito no nome não é série,
     // mesmo que item antigo tenha herdado episódio de contexto/pasta.
     const explicit = parseExplicitEpisodeMetadata(item.rawTitle || item.title || '');
-    const stripSeries = entry.kind === 'file' && !explicit.episodeNumber;
+    const stripSeries = entry.kind === 'file' && !explicit.episodeNumber
+      && !(item.seriesTitle && item.seasonNumber); // "Sereia Temporada 2" é série
     return {
       ...item,
       title,
@@ -3019,17 +3212,20 @@ function titledDriveItem(item: VideoItem, entry: DriveIndexEntry, host: string):
   // Pasta de episódios: item já vem episódio da pasta. Arquivo: episódio
   // só explícito no título deste link ou no nome deste arquivo.
   const episodeNumber = isFolder ? item.episodeNumber : explicit.episodeNumber;
+  const seasonOnlyTitle = !episodeNumber && parsed.seriesTitle && parsed.seasonNumber
+    && isWorkTitle(cleanWorkTitle(parsed.seriesTitle))
+    ? cleanWorkTitle(parsed.seriesTitle) : undefined;
   const seriesTitle = episodeNumber
     ? (isFolder && item.seriesTitle && isWorkTitle(cleanWorkTitle(item.seriesTitle))
       ? cleanWorkTitle(item.seriesTitle)
       : explicit.seriesTitle && isWorkTitle(cleanWorkTitle(explicit.seriesTitle))
         ? cleanWorkTitle(explicit.seriesTitle)
         : isWorkTitle(contextClean) ? contextClean : undefined)
-    : undefined;
+    : seasonOnlyTitle;
   const genericItemTitle = !item.title || item.title === host || item.seriesTitle === host
     || !isWorkTitle(itemTitleClean)
     || /^(video|vídeo|arquivo|file|download|filme|série|serie)$/i.test(item.title);
-  const title = seriesTitle && episodeNumber ? seriesTitle
+  const title = seriesTitle && (episodeNumber || seasonOnlyTitle) ? seriesTitle
     : genericItemTitle && isWorkTitle(parsed.displayTitle) ? parsed.displayTitle
     : genericItemTitle && isWorkTitle(contextClean) ? contextClean
     : isWorkTitle(itemTitleClean) ? itemTitleClean
@@ -3050,7 +3246,7 @@ function titledDriveItem(item: VideoItem, entry: DriveIndexEntry, host: string):
     seasonNumber: episodeNumber
       ? (isFolder ? item.seasonNumber || explicit.seasonNumber || 1
         : explicit.seasonNumber || 1)
-      : undefined,
+      : seasonOnlyTitle ? parsed.seasonNumber : undefined,
     episodeNumber,
     episodeTitle: episodeNumber ? explicit.episodeTitle || item.episodeTitle : undefined,
     folderName: isFolder && episodeNumber && item.folderName
@@ -3204,7 +3400,10 @@ export async function scanWebSource(rawUrl: string, quick = false, mediaToken = 
       if ((!title || title === pageMeta.siteName) && !candidate.documentLink) continue;
       const existing = found.get(key);
       if (existing) {
-        if (candidate.provenVideo && !candidate.officialOnly) existing.provenVideo = true;
+        if (candidate.provenVideo && !candidate.officialOnly) {
+          existing.provenVideo = true;
+          existing.needsProbe = undefined;
+        }
         if (!usableTitle(existing.title) && title) existing.title = title;
         if (!existing.posterUrl && candidate.posterUrl) existing.posterUrl = candidate.posterUrl;
         if (!existing.context && title) existing.context = title;
@@ -3219,6 +3418,7 @@ export async function scanWebSource(rawUrl: string, quick = false, mediaToken = 
         url: candidate.url, title: title || fileTitle, posterUrl: candidate.posterUrl,
         order: order++, context: usableTitle(title), documentLink: candidate.documentLink,
         provenVideo: candidate.officialOnly ? false : candidate.provenVideo,
+        needsProbe: candidate.needsProbe || undefined,
         officialPageUrl: cleanOfficialPageUrl(
           candidate.officialPageUrl || candidate.originUrl || candidate.pageUrl || '',
         ) || undefined,
@@ -3232,6 +3432,21 @@ export async function scanWebSource(rawUrl: string, quick = false, mediaToken = 
   // Servidor 1/2 da mesma obra: prova em paralelo e ordena válido
   // primeiro; inválido fica alternativa, curto/DRM/login sai se há válido.
   const probeFoundGroups = async () => {
+    // Endpoint provável: prova leve antes de virar item, mesmo sozinho.
+    const pending = [...found.values()].filter((video) => video.needsProbe && !video.officialOnly);
+    for (let i = 0; i < pending.length; i += 8) {
+      await Promise.all(pending.slice(i, i + 8).map(async (video) => {
+        const probe = await probeWebStream(
+          video.url, video.refererUrl || '', video.originUrl || '', 3000,
+        ).catch(() => ({ valid: false } as StreamProbeResult));
+        if (probe.valid) {
+          video.provenVideo = true;
+          video.needsProbe = undefined;
+        } else {
+          found.delete(canonicalUrlKey(new URL(video.url)));
+        }
+      }));
+    }
     const groups = new Map<string, FoundVideo[]>();
     for (const video of found.values()) {
       if (video.officialOnly) continue;
@@ -3286,6 +3501,7 @@ export async function scanWebSource(rawUrl: string, quick = false, mediaToken = 
   if (isProtectedRootUrl(finalRootUrl)) {
     // Protegido (Pluto/Mercado Play/login): só a página oficial
     // titulada, sem crawl, seeds, sitemap ou stream.
+    await probeFoundGroups();
     collectPage(finalRootUrl, rootPage);
     return sourceFromFound(finalRootUrl, rootPage, found, [], true);
   }
@@ -3312,6 +3528,7 @@ export async function scanWebSource(rawUrl: string, quick = false, mediaToken = 
     await probeFoundGroups();
   }
   if (quick || rootPage.document) {
+    await probeFoundGroups();
     void startDriveIndex(finalRootUrl, rootPage);
     if (mediaToken) void startDriveMaterialize(finalRootUrl, mediaToken);
     // Documento/PDF/Drive: espera o primeiro vídeo real materializar
@@ -3469,6 +3686,7 @@ function sourceFromFound(finalRootUrl: string, rootPage: PageResult | null, foun
     (isPdf ? 'PDF' : host);
   const now = Date.now();
   const foundItems = [...found.values()]
+    .filter((video) => !video.needsProbe || video.provenVideo)
     .sort((a, b) => a.order - b.order)
     .map((video) => itemFromFoundVideo(video, sourceId, siteTitle, now))
     .filter(isRealSourceWork);
@@ -3534,7 +3752,8 @@ export function rewriteHlsManifest(manifest: string, manifestUrl: string, mediaT
       const trimmed = line.trim();
       if (!trimmed) return line;
       if (trimmed.startsWith('#')) {
-        return line.replace(/URI="([^"]*)"/gi, (_m, uri: string) => `URI="${rewrite(uri)}"`);
+        return line.replace(/URI=(?:"([^"]*)"|'([^']*)'|([^\s,]+))/gi,
+          (_m, dq: string, sq: string, bare: string) => `URI="${rewrite(dq ?? sq ?? bare ?? '')}"`);
       }
       return rewrite(trimmed);
     })
@@ -3542,28 +3761,169 @@ export function rewriteHlsManifest(manifest: string, manifestUrl: string, mediaT
 }
 
 export function rewriteDashManifest(manifest: string, manifestUrl: string, mediaToken: string, refererUrl = '', originUrl = ''): string {
-  const rewrite = (raw: string): string => {
-    const value = decodeHtmlEntities(raw.trim());
-    if (!value || value.startsWith('data:')) return raw;
-    // Templates DASH ($Number$, $RepresentationID$...) precisam continuar
-    // visíveis para o player substituir antes de pedir o segmento.
+  // BaseURL hierárquico (MPD > Period > AdaptationSet > Representation)
+  // é resolvido aqui, antes do proxy: template de segmento nunca pode
+  // cair depois da query da URL do proxy. SegmentTemplate/SegmentList/
+  // SegmentBase saem com media/initialization/sourceURL já absolutos
+  // pelo proxy (placeholder $Number$ visível para o player trocar) e
+  // os BaseURL de diretório são removidos para o player não resolver
+  // de novo contra o endereço errado.
+  const protect = (value: string) => {
     const placeholders: string[] = [];
     const protectedValue = value.replace(/\$[A-Za-z]+(?:%[^$]+)?\$/g, (match) => {
       placeholders.push(match);
       return `__YC_DASH_${placeholders.length - 1}__`;
     });
-    const resolved = resolveUrl(protectedValue, manifestUrl);
-    if (!resolved) return raw;
-    let proxied = proxyStreamUrl(resolved.toString(), mediaToken, refererUrl || manifestUrl, originUrl);
-    placeholders.forEach((placeholder, index) => {
-      proxied = proxied.replaceAll(`__YC_DASH_${index}__`, placeholder);
-    });
-    return proxied.replace(/&/g, '&amp;');
+    return { protectedValue, placeholders };
   };
-  return String(manifest || '')
-    .replace(/<BaseURL>\s*([^<\s]+)\s*<\/BaseURL>/gi, (_m, uri: string) => `<BaseURL>${rewrite(uri)}</BaseURL>`)
-    .replace(/\b(media|initialization|sourceURL|href)\s*=\s*"([^"]*)"/gi,
-      (_m, name: string, uri: string) => `${name}="${rewrite(uri)}"`);
+  const restore = (value: string, placeholders: string[]) => {
+    let out = value;
+    placeholders.forEach((placeholder, index) => {
+      out = out.replaceAll(`__YC_DASH_${index}__`, placeholder);
+    });
+    return out;
+  };
+  const resolveAgainst = (raw: string, base: string): string => {
+    const value = decodeHtmlEntities(raw.trim());
+    if (!value || value.startsWith('data:')) return '';
+    const { protectedValue, placeholders } = protect(value);
+    const baseProtected = protect(base);
+    const resolved = resolveUrl(protectedValue, baseProtected.protectedValue);
+    if (!resolved) return '';
+    // BaseURL de diretório com token na query: o segmento herda a
+    // query quando o template não traz a própria.
+    try {
+      const baseUrl = new URL(baseProtected.protectedValue);
+      if (baseUrl.search && !resolved.search
+        && !/^[a-z][a-z0-9+.-]*:/i.test(protectedValue)
+        && !protectedValue.startsWith('//')) {
+        resolved.search = baseUrl.search;
+      }
+    } catch { /* base já validada pelo resolveUrl */ }
+    return restore(resolved.toString(), [...placeholders, ...baseProtected.placeholders]);
+  };
+  const rewriteAgainst = (raw: string, base: string): string => {
+    const absolute = resolveAgainst(raw, base);
+    if (!absolute) return raw;
+    const { protectedValue, placeholders } = protect(absolute);
+    const proxied = proxyStreamUrl(protectedValue, mediaToken, refererUrl || manifestUrl, originUrl);
+    return restore(proxied, placeholders).replace(/&/g, '&amp;');
+  };
+
+  interface DashNode {
+    name: string;
+    attrs: string;
+    children: Array<DashNode | string>;
+    selfClosing: boolean;
+  }
+  const text = String(manifest || '');
+  const root: DashNode = { name: '#root', attrs: '', children: [], selfClosing: false };
+  const stack: DashNode[] = [root];
+  const tokenRe = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<![^>]*>|<\/([A-Za-z0-9_:-]+)\s*>|<([A-Za-z0-9_:-]+)((?:\s+[^<>]*?)?)(\/?)>|[^<]+|</g;
+  for (const m of text.matchAll(tokenRe)) {
+    const token = m[0];
+    const parent = stack[stack.length - 1];
+    if (m[1]) {
+      // Fecha o elemento correspondente (tolera manifesto imperfeito).
+      for (let k = stack.length - 1; k > 0; k--) {
+        if (stack[k].name.toLowerCase() === m[1].toLowerCase()) {
+          stack.length = k;
+          break;
+        }
+      }
+      continue;
+    }
+    if (m[2]) {
+      const node: DashNode = {
+        name: m[2], attrs: m[3] || '', children: [], selfClosing: m[4] === '/',
+      };
+      parent.children.push(node);
+      if (!node.selfClosing) stack.push(node);
+      continue;
+    }
+    parent.children.push(token);
+  }
+
+  const localName = (name: string) => name.split(':').pop()?.toLowerCase() || '';
+  const nodeText = (node: DashNode): string =>
+    node.children.filter((child): child is string => typeof child === 'string').join('').trim();
+  const hasDescendant = (node: DashNode, names: string[]): boolean =>
+    node.children.some((child) => typeof child !== 'string'
+      && (names.includes(localName(child.name)) || hasDescendant(child, names)));
+
+  // SegmentTemplate compartilhado com BaseURL diferente embaixo
+  // (Representation com diretório próprio): desce uma cópia do
+  // template para cada nível até a Representation, para cada cópia
+  // resolver contra a BaseURL certa em vez de uma só para todas.
+  const pushTemplatesDown = (node: DashNode): void => {
+    for (const child of node.children) {
+      if (typeof child !== 'string') pushTemplatesDown(child);
+    }
+    const templateIndex = node.children.findIndex((child) =>
+      typeof child !== 'string' && localName(child.name) === 'segmenttemplate');
+    if (templateIndex < 0) return;
+    const targets = node.children.filter((child): child is DashNode =>
+      typeof child !== 'string'
+      && ['period', 'adaptationset', 'representation'].includes(localName(child.name)));
+    if (!targets.length) return;
+    const descendantBase = targets.some((target) => hasDescendant(target, ['baseurl']));
+    if (!descendantBase) return;
+    const template = node.children[templateIndex] as DashNode;
+    for (const target of targets) {
+      const hasOwn = target.children.some((child) =>
+        typeof child !== 'string' && localName(child.name) === 'segmenttemplate');
+      if (!hasOwn) {
+        target.children.push(JSON.parse(JSON.stringify(template)) as DashNode);
+      }
+      pushTemplatesDown(target);
+    }
+    node.children.splice(templateIndex, 1);
+  };
+  pushTemplatesDown(root);
+
+  const serialize = (node: DashNode, parentBase: string, ancestorHasTemplate: boolean): string => {
+    if (node.name === '#root') {
+      return node.children.map((child) =>
+        typeof child === 'string' ? child : serialize(child, parentBase, false)).join('');
+    }
+    const name = localName(node.name);
+    // BaseURL filho direto define a base deste nível para os filhos.
+    let effectiveBase = parentBase;
+    const baseChildren = node.children.filter((child): child is DashNode =>
+      typeof child !== 'string' && localName(child.name) === 'baseurl');
+    if (baseChildren.length) {
+      const resolved = resolveAgainst(nodeText(baseChildren[0]), parentBase);
+      if (resolved) effectiveBase = resolved;
+    }
+    const ownTemplate = ['segmenttemplate', 'segmentlist', 'segmentbase'].includes(name)
+      || hasDescendant(node, ['segmenttemplate', 'segmentlist', 'segmentbase']);
+    let attrs = node.attrs;
+    if (['segmenttemplate', 'segmenturl', 'initialization'].includes(name)) {
+      attrs = attrs.replace(/\b(media|initialization|sourceURL)\s*=\s*"([^"]*)"/gi,
+        (_m, attrName: string, uri: string) =>
+          `${attrName}="${rewriteAgainst(uri, effectiveBase)}"`);
+      attrs = attrs.replace(/\b(media|initialization|sourceURL)\s*=\s*'([^']*)'/gi,
+        (_m, attrName: string, uri: string) =>
+          `${attrName}="${rewriteAgainst(uri, effectiveBase)}"`);
+    }
+    if (name === 'baseurl') {
+      // Representation sem template: o BaseURL é o próprio arquivo,
+      // sai absoluto pelo proxy. Diretório de nível superior some,
+      // porque os segmentos já foram resolvidos contra ele.
+      const isMediaFile = !ancestorHasTemplate
+        && /\.[a-z0-9]{2,8}(?:[?#]|$)/i.test(nodeText(node));
+      if (!isMediaFile) return '';
+      const rewritten = rewriteAgainst(nodeText(node), parentBase);
+      return `<${node.name}${attrs}>${rewritten}</${node.name}>`;
+    }
+    const inner = node.children.map((child) =>
+      typeof child === 'string'
+        ? child
+        : serialize(child, effectiveBase, ancestorHasTemplate || ownTemplate)).join('');
+    if (node.selfClosing && !inner) return `<${node.name}${attrs}/>`;
+    return `<${node.name}${attrs}>${inner}</${node.name}>`;
+  };
+  return serialize(root, manifestUrl, false);
 }
 
 function inferContentType(url: URL, upstreamType: string): string {
@@ -3655,11 +4015,15 @@ export async function streamWebSource(
     rememberPlayerCookies(upstream.url.toString(), refererUrl, upstream.headers);
     const upstreamType = String(upstream.headers['content-type'] || '');
     const contentType = inferContentType(upstream.url, upstreamType);
-    const isHlsManifest =
+    let isHlsManifest =
       upstream.url.pathname.toLowerCase().endsWith('.m3u8') || contentType.toLowerCase().includes('mpegurl');
-    const isDashManifest =
+    let isDashManifest =
       upstream.url.pathname.toLowerCase().endsWith('.mpd') || contentType.toLowerCase().includes('dash+xml');
-    const isManifest = isHlsManifest || isDashManifest;
+    let isManifest = isHlsManifest || isDashManifest;
+    let preloadedManifestText = '';
+    let peekedBuffer: Buffer | null = null;
+    let peekedRest: AsyncIterator<Buffer> | null = null;
+    let peekDecoded = false;
 
     if (upstream.status !== 200 && upstream.status !== 206) {
       upstream.body.destroy();
@@ -3667,7 +4031,79 @@ export async function streamWebSource(
       return;
     }
     const bareType = contentType.split(';')[0].trim().toLowerCase();
-    if (!isManifest && (hasNonVideoExtension(upstream.url.pathname) || isNonVideoMime(bareType)
+    // Manifesto sem extensão, servido como text/plain/octet-stream:
+    // fareja o começo do corpo. Se não for manifesto, o pedaço lido
+    // volta para o pipe (vídeo sem extensão continua tocando).
+    const sniffableType = !bareType
+      || ['text/plain', 'application/octet-stream', 'binary/octet-stream',
+        'application/xml', 'text/xml', 'application/x-mpegurl'].includes(bareType);
+    const rangeFromStart = !range || /^bytes=0-/.test(range);
+    if (!isManifest && sniffableType && rangeFromStart
+      && !hasNonVideoExtension(upstream.url.pathname)) {
+      if (isHead) {
+        upstream.body.destroy();
+        const { Range: _range, 'If-Range': _ifRange, ...getHeaders } = headers;
+        upstream = await fetchPublic(upstream.url.toString(), {
+          method: 'GET', headers: getHeaders,
+          timeoutMs: WEB_SOURCE_LIMITS.streamHeaderTimeoutMs,
+        });
+        rememberPlayerCookies(upstream.url.toString(), refererUrl, upstream.headers);
+        if (upstream.status !== 200 && upstream.status !== 206) {
+          upstream.body.destroy();
+          res.status(502).json({ error: 'Esse vídeo não está mais disponível no site.' });
+          return;
+        }
+      }
+      const encoding = String(upstream.headers['content-encoding'] || '').toLowerCase();
+      let source: NodeJS.ReadableStream = upstream.body;
+      if (encoding.includes('gzip') || encoding.includes('x-gzip')) {
+        source = upstream.body.pipe(zlib.createGunzip()); peekDecoded = true;
+      } else if (encoding.includes('deflate')) {
+        source = upstream.body.pipe(zlib.createInflate()); peekDecoded = true;
+      } else if (encoding.includes('br')) {
+        source = upstream.body.pipe(zlib.createBrotliDecompress()); peekDecoded = true;
+      }
+      const iterator = (source as AsyncIterable<Buffer>)[Symbol.asyncIterator]();
+      const chunks: Buffer[] = [];
+      let peeked = 0;
+      while (peeked < 8192) {
+        const next = await iterator.next();
+        if (next.done) break;
+        const chunk = Buffer.from(next.value as Buffer);
+        chunks.push(chunk);
+        peeked += chunk.length;
+      }
+      peekedBuffer = Buffer.concat(chunks);
+      peekedRest = iterator;
+      const kind = sniffManifestKind(decodeText(peekedBuffer, upstreamType));
+      if (kind) {
+        isHlsManifest = kind === 'hls';
+        isDashManifest = kind === 'dash';
+        isManifest = true;
+        const rest: Buffer[] = [peekedBuffer];
+        let total = peekedBuffer.length;
+        while (total < WEB_SOURCE_LIMITS.manifestBytes) {
+          const next = await iterator.next();
+          if (next.done) break;
+          const chunk = Buffer.from(next.value as Buffer);
+          rest.push(chunk);
+          total += chunk.length;
+        }
+        upstream.body.destroy();
+        preloadedManifestText = decodeText(Buffer.concat(rest), upstreamType);
+        peekedBuffer = null;
+        peekedRest = null;
+      } else if (bareType.startsWith('text/') || bareType.endsWith('/xml')) {
+        // Texto que não é manifesto nem vídeo: não vira stream.
+        if (!looksLikeVideoMagic(peekedBuffer) && !isVideoUrl(upstream.url)) {
+          upstream.body.destroy();
+          res.status(502).json({ error: 'Esse link não devolveu um vídeo. Talvez ele tenha expirado no site.' });
+          return;
+        }
+      }
+    }
+    const peekedVideo = Boolean(peekedBuffer && looksLikeVideoMagic(peekedBuffer));
+    if (!isManifest && !peekedVideo && (hasNonVideoExtension(upstream.url.pathname) || isNonVideoMime(bareType)
       || (!isVideoUrl(upstream.url) && (bareType === 'text/html' || bareType === 'application/json')))) {
       upstream.body.destroy();
       res.status(502).json({ error: 'Esse link não devolveu um vídeo. Talvez ele tenha expirado no site.' });
@@ -3677,7 +4113,7 @@ export async function streamWebSource(
     if (isManifest) {
       // Manifest e texto pequeno: le com teto, reescreve e devolve. No HEAD
       // o corpo nao vem, entao busca o manifest para saber o tamanho final.
-      if (isHead) {
+      if (isHead && !preloadedManifestText) {
         upstream.body.destroy();
         upstream = await fetchPublic(upstream.url.toString(), {
           method: 'GET',
@@ -3690,8 +4126,10 @@ export async function streamWebSource(
           return;
         }
       }
-      const { buffer } = await readBodyCapped(upstream, WEB_SOURCE_LIMITS.manifestBytes, Date.now() + 20000);
-      const text = decodeText(buffer, upstreamType);
+      const text = preloadedManifestText || decodeText(
+        (await readBodyCapped(upstream, WEB_SOURCE_LIMITS.manifestBytes, Date.now() + 20000)).buffer,
+        upstreamType,
+      );
       const validManifest = isDashManifest
         ? /<MPD[\s>]/i.test(text)
         : text.trimStart().startsWith('#EXTM3U');
@@ -3723,13 +4161,15 @@ export async function streamWebSource(
       return;
     }
 
-    res.status(upstream.status === 206 ? 206 : 200);
+    res.status(!peekDecoded && upstream.status === 206 ? 206 : 200);
     res.setHeader('Content-Type', contentType);
     res.setHeader('Accept-Ranges', String(upstream.headers['accept-ranges'] || 'bytes'));
     res.setHeader('Cache-Control', 'private, max-age=3600');
     res.setHeader('Content-Disposition', 'inline');
     res.setHeader('X-Accel-Buffering', 'no');
     for (const name of ['content-range', 'content-length', 'etag', 'last-modified', 'content-encoding']) {
+      if (peekDecoded && (name === 'content-range' || name === 'content-length'
+        || name === 'content-encoding')) continue;
       const value = upstream.headers[name];
       if (value) res.setHeader(name, value);
     }
@@ -3741,6 +4181,21 @@ export async function streamWebSource(
     // Pipe direto com backpressure; fechar a aba derruba o upstream junto.
     upstream.body.setTimeout?.(WEB_SOURCE_LIMITS.streamIdleTimeoutMs, () => upstream.body.destroy());
     res.on('close', () => { if (!res.writableFinished) upstream.body.destroy(); });
+    if (peekedBuffer && peekedRest) {
+      const first = peekedBuffer;
+      const rest = peekedRest;
+      const body = Readable.from((async function* () {
+        yield first;
+        for (;;) {
+          const next = await rest.next();
+          if (next.done) break;
+          yield Buffer.from(next.value as Buffer);
+        }
+      })());
+      body.on('error', () => { if (!res.writableEnded) res.end(); });
+      body.pipe(res);
+      return;
+    }
     upstream.body.on('error', () => { if (!res.writableEnded) res.end(); });
     upstream.body.pipe(res);
   } catch (err) {
@@ -3809,8 +4264,31 @@ const TITLE_STOPWORDS = new Set([
   'as', 'um', 'uma', 'para', 'com', 'em', 'no', 'na', 'nos', 'nas', 'ao', 'aos',
 ]);
 function normalizedWords(text: string): string[] {
+  // Número de um dígito fica: é o que separa "Esqueceram de Mim" da
+  // continuação "Esqueceram de Mim 2".
   return text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
-    .split(/[^a-z0-9]+/).filter((word) => word.length > 1 && !TITLE_STOPWORDS.has(word));
+    .split(/[^a-z0-9]+/)
+    .filter((word) => (word.length > 1 || /^\d$/.test(word)) && !TITLE_STOPWORDS.has(word));
+}
+
+/**
+ * Título procurado seguido de número/parte N no texto candidato é
+ * continuação, não a obra base: subconjunto não casa.
+ */
+export function sequelAfterTitle(wanted: string[], candidateText: string): boolean {
+  let decoded = candidateText;
+  try { decoded = decodeURIComponent(candidateText); } catch { /* texto cru */ }
+  const sequence = normalizedWords(decoded.replace(/[-_]+/g, ' '));
+  for (let i = 0; i + wanted.length <= sequence.length; i++) {
+    if (!wanted.every((word, j) => sequence[i + j] === word)) continue;
+    const next = sequence[i + wanted.length];
+    const afterNext = sequence[i + wanted.length + 1];
+    if (next && (/^\d+$/.test(next) || /^[ivxlcdm]+$/.test(next))) return true;
+    if (next && ['parte', 'part', 'capitulo', 'chapter', 'volume', 'vol'].includes(next)
+      && afterNext && (/^\d+$/.test(afterNext) || /^[ivxlcdm]+$/.test(afterNext))) return true;
+    return false;
+  }
+  return false;
 }
 
 export async function findInWebSource(rawUrl: string, terms: string[], mediaToken = '', suppliedIndex: DriveIndexEntry[] = []): Promise<VideoItem[]> {
@@ -3834,8 +4312,13 @@ export async function findInWebSource(rawUrl: string, terms: string[], mediaToke
   const strongMatch = (text: string) => {
     let decoded = text;
     try { decoded = decodeURIComponent(text); } catch { /* texto cru mesmo */ }
-    const words = new Set(normalizedWords(decoded.replace(/[-_]+/g, ' ')));
+    const sequence = normalizedWords(decoded.replace(/[-_]+/g, ' '));
+    const words = new Set(sequence);
+    // Subconjunto não casa continuação: título procurado seguido de
+    // número/romano ou "parte N" é outra obra ("Esqueceram de Mim 2",
+    // "Filme Parte 2" não entram no card base).
     return termWords.some((wanted) => {
+      if (sequelAfterTitle(wanted, text)) return false;
       const matched = wanted.filter((word) => words.has(word)).length;
       return matched === wanted.length
         || (wanted.length >= 4 && matched >= wanted.length - 1);
@@ -3848,6 +4331,7 @@ export async function findInWebSource(rawUrl: string, terms: string[], mediaToke
   };
 
   const found = new Map<string, FoundVideo>();
+  const pendingProbe: FoundVideo[] = [];
   let order = 0;
   const addMatching = (candidates: VideoCandidate[], page: PageResult) => {
     // Página da obra (não página de busca, cujo título repete a procura)
@@ -3862,7 +4346,7 @@ export async function findInWebSource(rawUrl: string, terms: string[], mediaToke
       const url = new URL(candidate.url);
       const key = canonicalUrlKey(url);
       if (found.has(key)) continue;
-      found.set(key, {
+      const entry: FoundVideo = {
         url: candidate.url,
         title: usableTitle(candidate.title)
           || (pageMatches ? usableTitle(page.meta.title) : '')
@@ -3881,7 +4365,12 @@ export async function findInWebSource(rawUrl: string, terms: string[], mediaToke
         serverIndex: candidate.serverIndex,
         refererUrl: candidate.refererUrl,
         originUrl: candidate.originUrl,
-      });
+        needsProbe: candidate.needsProbe || undefined,
+      };
+      // Endpoint provável que casa com a obra: prova leve antes de
+      // virar item, mas não é descartado antes da prova.
+      if (entry.needsProbe && !entry.provenVideo) pendingProbe.push(entry);
+      else found.set(key, entry);
     }
   };
 
@@ -4021,6 +4510,9 @@ export async function findInWebSource(rawUrl: string, terms: string[], mediaToke
   }
 
   let pages = 0;
+  let batches = 0;
+  let stagnantBatches = 0;
+  let lastFoundSize = found.size + pendingProbe.length;
   while (queue.length && Date.now() < deadline - 800) {
     queue.sort((a, b) => b.score - a.score);
     // Depois das sementes, link sem relacao com o titulo nao entra.
@@ -4041,7 +4533,27 @@ export async function findInWebSource(rawUrl: string, terms: string[], mediaToke
       enqueue(result.feeds, job.depth + 1, 12);
       enqueue(result.scripts, job.depth + 1, 10);
     }
-    if (found.size || matchedSnapshot().length) break;
+    batches += 1;
+    const currentSize = found.size + pendingProbe.length;
+    stagnantBatches = currentSize > lastFoundSize ? 0 : stagnantBatches + 1;
+    lastFoundSize = currentSize;
+    // Match parcial não encerra: servidor 2 e episódios costumam vir
+    // nos lotes seguintes (playerLinks enfileirados). Continua lotes
+    // razoáveis até estabilizar, sem varrer o site inteiro à toa.
+    if ((found.size || pendingProbe.length || matchedSnapshot().length)
+      && (pages >= 48 || batches >= 8 || stagnantBatches >= 3)) break;
+  }
+  // Prova leve dos endpoints prováveis que casaram com a obra.
+  for (let i = 0; i < pendingProbe.length; i += 8) {
+    await Promise.all(pendingProbe.slice(i, i + 8).map(async (video) => {
+      const probe = await probeWebStream(
+        video.url, video.refererUrl || '', video.originUrl || '', 3000,
+      ).catch(() => ({ valid: false } as StreamProbeResult));
+      if (!probe.valid) return;
+      video.provenVideo = true;
+      video.needsProbe = undefined;
+      found.set(canonicalUrlKey(new URL(video.url)), video);
+    }));
   }
   const { host: sourceHost, sourceId: webSourceId } = sourceIdentity(finalRootUrl);
   const channelName = rootPage?.meta.siteName || driveIndexState(finalRootUrl).rootTitle || sourceHost;
