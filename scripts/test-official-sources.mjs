@@ -242,7 +242,8 @@ const json = (data) => new Response(JSON.stringify(data), {
     assert.ok(sources.includes(label), `Fontes sem "${label}"`);
   }
   assert.ok(sources.includes('grid grid-cols-4'), 'favoritas/adicionar em 4 por linha');
-  assert.ok(sources.includes('Não carregou como fonte interna'), 'interna que falha não vira navegador');
+  assert.equal(sources.includes('Não carregou como fonte interna'), false, 'sem mensagem proibida de falha interna');
+  assert.ok(sources.includes('Procurando vídeos'), 'interna tentando em segundo plano, sem virar navegador');
   assert.equal(/Resumo|4 opções|Conectar conta|Site oficial|Abrir fora/i.test(sources), false);
   assert.equal(/Conectar conta|Site oficial|Abrir fora/i.test(official), false);
   assert.ok(official.includes('yc-internal-browser-open'), 'navegador esconde a nav do app');
@@ -255,7 +256,8 @@ const json = (data) => new Response(JSON.stringify(data), {
   assert.ok(official.includes('allow="autoplay; fullscreen; encrypted-media; picture-in-picture'), 'vídeo dentro do site');
   assert.equal(webSource.includes('onOpenSite({'), false, 'fonte interna sem saída para navegador');
   assert.equal(/Assistir no site/i.test(webSource), false);
-  assert.ok(webSource.includes('Nenhum vídeo carregou nesta fonte'));
+  assert.equal(webSource.includes('Nenhum vídeo carregou nesta fonte'), false, 'sem mensagem proibida na fonte');
+  assert.ok(webSource.includes('Procurando vídeos nesta fonte'));
   assert.equal(settings.includes("id: 'sources'"), false, 'sem Fontes em Configurações');
   assert.equal(settings.includes('<SourcesScreen'), false, 'sem tela de Fontes em Configurações');
   for (const [name, text] of [['Fontes', sources], ['Canais', channels], ['Perfil', profile], ['Configurações', settings]]) {

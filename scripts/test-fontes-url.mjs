@@ -137,7 +137,8 @@ assert.equal(
     assert.equal(byId.get(id).mode, 'external', `${id} external`);
   }
   assert.ok(OFFICIAL_FREE_SITE_SOURCES.every((entry) =>
-    entry.url.startsWith('https://') && entry.subtitle && entry.aliases.length));
+    entry.url.startsWith('https://') && entry.aliases.length &&
+    !/site oficial|login só/i.test(entry.subtitle || '')));
   // Pago/biblioteca estrangeira/marketing não entra como grátis.
   for (const banned of ['kanopy', 'hoopla', 'samsung-tv-plus', 'crunchyroll', 'mubi']) {
     assert.equal(byId.has(banned), false, `fora: ${banned}`);

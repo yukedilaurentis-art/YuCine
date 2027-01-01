@@ -154,8 +154,10 @@ for (const bad of [
   assert.ok(!screen.includes('não deixa abrir'), 'sem mensagem de bloqueio');
   assert.ok(screen.includes('data-yc-browser-header-toggle'), 'botãozinho lateral');
   assert.ok(screen.includes("aria-label={headerVisible ? 'Ocultar cabeçalho' : 'Mostrar cabeçalho'}"));
-  assert.ok(screen.includes("sandbox: 'allow-scripts"), 'sandbox no proxy');
-  assert.ok(!/sandbox: '[^']*allow-same-origin/.test(screen), 'sandbox sem allow-same-origin');
+  assert.ok(screen.includes("sandbox={engine === 'proxy'"), 'sandbox por motor');
+  assert.ok(screen.includes("'allow-scripts allow-forms allow-modals allow-downloads allow-presentation'"), 'proxy origem opaca sem allow-same-origin/popups');
+  assert.ok(!screen.includes('allow-popups-to-escape-sandbox'), 'popup não escapa do sandbox');
+  assert.ok(!/sandbox[^>]*allow-top-navigation/.test(screen), 'frame-busting não navega janela de cima');
   assert.ok(screen.includes("engine === 'proxy'"), 'motor proxy');
   assert.ok(screen.includes('fetchBrowserProxyUrl'));
   assert.ok(screen.includes('youtube-nocookie.com/embed'), 'YouTube pelo embed oficial');

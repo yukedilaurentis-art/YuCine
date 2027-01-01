@@ -42,7 +42,7 @@ ok('voltar: uma camada por vez, topo primeiro');
 const css = readFileSync(new URL('../src/index.css', import.meta.url), 'utf8');
 assert.ok(css.includes('@media (display-mode: standalone)'), 'standalone media');
 assert.ok(css.includes('html.yc-standalone'), 'standalone iOS class');
-assert.ok(css.includes('--yc-safe-top: calc(env(safe-area-inset-top, 0px) + 12px)'), 'baixa só web app');
+assert.ok(css.includes('--yc-safe-top: calc(env(safe-area-inset-top, 0px) + 18px)'), 'baixa só web app');
 assert.ok(css.includes('.yc-player-top'), 'player safe top');
 assert.ok(css.includes('content-visibility: auto'), 'cards fora da tela baratos');
 const webSource = readFileSync(new URL('../src/components/WebSourceScreen.tsx', import.meta.url), 'utf8');
