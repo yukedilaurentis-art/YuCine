@@ -116,6 +116,7 @@ service cloud.firestore {
         (!('accentColor' in data) || data.accentColor in ['purple', 'pink', 'blue', 'orange', 'green', 'red']) &&
         (!('hiddenChannels' in data) || data.hiddenChannels is list) &&
         (!('hiddenDriveFiles' in data) || (data.hiddenDriveFiles is list && data.hiddenDriveFiles.size() <= 1000)) &&
+        (!('favoriteSources' in data) || (data.favoriteSources is list && data.favoriteSources.size() <= 100)) &&
         (!('webSources' in data) || (data.webSources is list && data.webSources.size() <= 20)) &&
         (!('seriesOverrides' in data) || (data.seriesOverrides is list && data.seriesOverrides.size() <= 300)) &&
         (!('telegramSources' in data) || (data.telegramSources is map &&
@@ -299,7 +300,7 @@ service cloud.firestore {
         isOwner(userId) &&
         isValidUserProfile(incoming()) &&
         incoming().keys().hasAll(['ownerId', 'displayName', 'theme', 'autoNextEpisode', 'defaultSpeed', 'defaultQuality', 'wifiOnlyDownloads', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['ownerId', 'displayName', 'photoUrl', 'username', 'hiddenChannels', 'hiddenDriveFiles', 'webSources', 'telegramSources', 'seriesOverrides', 'theme', 'themeUpdatedAt', 'accentColor', 'autoNextEpisode', 'defaultSpeed', 'defaultQuality', 'wifiOnlyDownloads', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['ownerId', 'displayName', 'photoUrl', 'username', 'hiddenChannels', 'hiddenDriveFiles', 'favoriteSources', 'webSources', 'telegramSources', 'seriesOverrides', 'theme', 'themeUpdatedAt', 'accentColor', 'autoNextEpisode', 'defaultSpeed', 'defaultQuality', 'wifiOnlyDownloads', 'createdAt', 'updatedAt']) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isSignedIn() &&
@@ -309,7 +310,7 @@ service cloud.firestore {
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'username', 'hiddenChannels', 'hiddenDriveFiles', 'webSources', 'telegramSources', 'seriesOverrides', 'theme', 'themeUpdatedAt', 'accentColor', 'autoNextEpisode', 'defaultSpeed', 'defaultQuality', 'wifiOnlyDownloads', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'username', 'hiddenChannels', 'hiddenDriveFiles', 'favoriteSources', 'webSources', 'telegramSources', 'seriesOverrides', 'theme', 'themeUpdatedAt', 'accentColor', 'autoNextEpisode', 'defaultSpeed', 'defaultQuality', 'wifiOnlyDownloads', 'updatedAt']);
       allow delete: if isSignedIn() && isValidId(userId) && isOwner(userId);
 
       // Conexões privadas cifradas vinculadas à conta (só dono logado):
