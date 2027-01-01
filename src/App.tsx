@@ -49,6 +49,9 @@ import {
   attachGoogleTokenAuthListener,
   clearGoogleAccessToken,
   getGoogleAccessToken,
+  persistBrowserSession,
+  restoreBrowserSession,
+  restoreGoogleWorkspace,
   syncGoogleTokenToServer,
   type ParsedGoogleDocLink,
 } from './lib/googleWorkspace';
@@ -607,12 +610,30 @@ function YuCineApp() {
   // Clear in-memory Google Workspace OAuth token whenever auth signs out.
   useEffect(() => attachGoogleTokenAuthListener(), []);
 
-  // Sync in-memory Google OAuth token to server memory for authenticated video streaming.
+  // Conexões vinculadas à conta: ao logar, Drive/Docs e sessão do
+  // navegador voltam sozinhos (sair do app, deslogar/logar, reinstalar).
   useEffect(() => {
+    if (!user || user.isAnonymous) return;
     const token = getGoogleAccessToken();
-    if (user && token) {
-      void syncGoogleTokenToServer(token);
-    }
+    if (token) void syncGoogleTokenToServer(token);
+    else void restoreGoogleWorkspace().catch(() => false);
+    void restoreBrowserSession().catch(() => false);
+  }, [user]);
+
+  // Guarda a sessão do navegador na conta de tempos em tempos e ao
+  // esconder o app, para login em site não se perder no restart.
+  useEffect(() => {
+    if (!user || user.isAnonymous) return;
+    const save = () => { void persistBrowserSession().catch(() => false); };
+    const timer = window.setInterval(save, 60000);
+    const onVisibility = () => { if (document.visibilityState === 'hidden') save(); };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', save);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', save);
+    };
   }, [user]);
 
   useEffect(() => { userRef.current = user; }, [user]);
@@ -2915,7 +2936,7 @@ function YuCineApp() {
             }
             setLocalGuest(false);
             clearGoogleAccessToken();
-            void syncGoogleTokenToServer(null);
+            // Logout não desconecta Drive/Docs: conexão fica na conta.
             if (user) void logoutUser();
           }}
         />
@@ -2965,7 +2986,7 @@ function YuCineApp() {
             }
             setLocalGuest(false);
             clearGoogleAccessToken();
-            void syncGoogleTokenToServer(null);
+            // Logout não desconecta Drive/Docs: conexão fica na conta.
             if (user) void logoutUser();
           }}
           onSendTelegramCode={handleSendTelegramCode}
