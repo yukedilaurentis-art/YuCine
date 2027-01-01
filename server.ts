@@ -36,11 +36,18 @@ import {
 } from './server/telegram.js';
 import { isDriveId, proxyDrivePoster, streamDriveVideo, transcodeDriveVideo } from './server/drive.js';
 import {
-  clearUserGoogleToken,
+  buildGoogleOAuthUrl,
+  exportEncryptedGoogle,
   getUserGoogleToken,
+  handleGoogleOAuthCallback,
+  hasUserGoogleConnection,
+  importEncryptedGoogle,
+  isGoogleOAuthConfigured,
   proxyOAuthDrivePoster,
+  revokeUserGoogle,
   setUserGoogleToken,
   streamOAuthDriveVideo,
+  takePendingGoogle,
   transcodeOAuthDriveVideo,
 } from './server/googleDriveOAuth.js';
 import { markPlaybackActive } from './server/playbackPriority.js';
@@ -55,7 +62,10 @@ import {
 import { browseYouTubeWorks } from './server/youtubeSource.js';
 import { OFFICIAL_FREE_SITE_SOURCES, browseOfficialSource, type OfficialSourceId } from './server/officialSources.js';
 import {
+  clearBrowserSession,
+  exportEncryptedBrowserSession,
   handleBrowserCookie,
+  importEncryptedBrowserSession,
   handleBrowserProxy,
   handleBrowserStorageGet,
   handleBrowserStorageSet,
@@ -313,24 +323,81 @@ async function bootstrap() {
     await transcodeDriveVideo(req, res, fileId);
   });
 
-  // Google Drive (OAuth do usuário): token curto fica só em memória no
-  // servidor, nunca em URL de vídeo, disco ou log.
-  app.post('/api/google-drive/token', requireFirebaseAuth, (req: AuthedRequest, res) => {
+  // Google Drive/Docs vinculados à conta: servidor devolve blob cifrado
+  // para o cliente guardar em users/{uid}/private/googleWorkspace e
+  // restaurar ao logar em qualquer aparelho. Só Desconectar apaga.
+  app.post('/api/google-drive/token', requireFirebaseAuth, requireNonAnonymous, (req: AuthedRequest, res) => {
     const token = typeof req.body?.accessToken === 'string' ? req.body.accessToken : '';
     if (!setUserGoogleToken(req.user!.uid, token)) {
       res.status(400).json({ ok: false, error: 'Token inválido.' });
       return;
     }
-    res.json({ ok: true });
+    res.json({ ok: true, encryptedSession: exportEncryptedGoogle(req.user!.uid) });
   });
 
-  app.delete('/api/google-drive/token', requireFirebaseAuth, (req: AuthedRequest, res) => {
-    clearUserGoogleToken(req.user!.uid);
+  app.post('/api/google-drive/restore', requireFirebaseAuth, requireNonAnonymous, async (req: AuthedRequest, res) => {
+    const blob = typeof req.body?.encryptedSession === 'string' ? req.body.encryptedSession : '';
+    const restored = await importEncryptedGoogle(req.user!.uid, blob);
+    if (!restored) {
+      res.json({ ok: false, connected: false });
+      return;
+    }
+    res.json({ ok: true, connected: true, ...restored });
+  });
+
+  // Desconectar manual (nunca chamado no logout): revoga e apaga servidor.
+  app.delete('/api/google-drive/token', requireFirebaseAuth, requireNonAnonymous, async (req: AuthedRequest, res) => {
+    await revokeUserGoogle(req.user!.uid);
     res.json({ ok: true });
   });
 
   app.get('/api/google-drive/status', requireFirebaseAuth, (req: AuthedRequest, res) => {
-    res.json({ connected: Boolean(getUserGoogleToken(req.user!.uid)) });
+    res.json({
+      connected: hasUserGoogleConnection(req.user!.uid),
+      oauthConfigured: isGoogleOAuthConfigured(),
+    });
+  });
+
+  const googleRedirectUri = (req: AuthedRequest) =>
+    `${req.protocol}://${req.get('host')}/api/google-oauth/callback`;
+
+  app.get('/api/google-oauth/start', requireFirebaseAuth, requireNonAnonymous, (req: AuthedRequest, res) => {
+    const url = buildGoogleOAuthUrl(req.user!.uid, googleRedirectUri(req));
+    if (!url) {
+      res.status(501).json({ ok: false, error: 'OAuth do servidor não configurado.' });
+      return;
+    }
+    res.json({ ok: true, url });
+  });
+
+  app.get('/api/google-oauth/callback', async (req, res) => {
+    const ok = await handleGoogleOAuthCallback(
+      String(req.query.code || ''),
+      String(req.query.state || ''),
+      `${req.protocol}://${req.get('host')}/api/google-oauth/callback`,
+    );
+    res.type('html').send(`<!doctype html><meta charset="utf-8"><title>YuCine</title>`
+      + `<body style="background:#000;color:#fff;font-family:sans-serif;text-align:center;padding-top:40vh">`
+      + (ok ? 'Google conectado. Pode fechar esta janela.' : 'Não foi possível conectar. Feche e tente de novo.')
+      + `<script>setTimeout(()=>window.close(),800)</script></body>`);
+  });
+
+  app.get('/api/google-oauth/pending', requireFirebaseAuth, requireNonAnonymous, (req: AuthedRequest, res) => {
+    const pending = takePendingGoogle(req.user!.uid);
+    res.json(pending ? { ok: true, ...pending } : { ok: false });
+  });
+
+  // Sessão do navegador interno vinculada à conta (blob cifrado).
+  app.get('/api/browser-session/export', requireFirebaseAuth, requireNonAnonymous, (req: AuthedRequest, res) => {
+    res.json({ ok: true, encryptedSession: exportEncryptedBrowserSession(req.user!.uid) });
+  });
+  app.post('/api/browser-session/import', requireFirebaseAuth, requireNonAnonymous, (req: AuthedRequest, res) => {
+    const blob = typeof req.body?.encryptedSession === 'string' ? req.body.encryptedSession : '';
+    res.json({ ok: importEncryptedBrowserSession(req.user!.uid, blob) });
+  });
+  app.delete('/api/browser-session', requireFirebaseAuth, requireNonAnonymous, (req: AuthedRequest, res) => {
+    clearBrowserSession(req.user!.uid);
+    res.json({ ok: true });
   });
 
   app.get('/internal/gdrive-raw/:fileId', async (req, res) => {

@@ -155,6 +155,19 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidPrivateConnection(data, maxSize) {
+      return data.ownerId is string &&
+        data.ownerId.size() <= 128 &&
+        data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.ownerId == request.auth.uid &&
+        data.encryptedSession is string &&
+        data.encryptedSession.size() >= 16 &&
+        data.encryptedSession.size() <= maxSize &&
+        data.encryptedSession.matches('^v1:[A-Za-z0-9_\\-+/=]+:[A-Za-z0-9_\\-+/=]+:[A-Za-z0-9_\\-+/=]+$') &&
+        data.connectedAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidFavoriteItem(data) {
       return data.ownerId is string &&
         data.ownerId.size() <= 128 &&
@@ -297,33 +310,52 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'username', 'hiddenChannels', 'webSources', 'telegramSources', 'seriesOverrides', 'theme', 'accentColor', 'autoNextEpisode', 'defaultSpeed', 'defaultQuality', 'wifiOnlyDownloads', 'updatedAt']);
       allow delete: if isSignedIn() && isValidId(userId) && isOwner(userId);
 
-      // Private encrypted Telegram connection (strictly non-anonymous owners only)
+      // Conexões privadas cifradas vinculadas à conta (só dono logado):
+      // telegram, googleWorkspace (Drive/Docs) e browser (navegador).
       match /private/{docId} {
-        allow get: if isSignedIn() && isNonAnonymous() && isValidId(userId) && isValidId(docId) && docId == 'telegram' && isOwner(userId);
+        allow get: if isSignedIn() && isNonAnonymous() && isValidId(userId) && isValidId(docId) &&
+          docId in ['telegram', 'googleWorkspace', 'browser'] && isOwner(userId);
         allow list: if false;
         allow create: if isSignedIn() &&
           isNonAnonymous() &&
           isValidId(userId) &&
           isValidId(docId) &&
-          docId == 'telegram' &&
           isOwner(userId) &&
-          isValidTelegramConnection(incoming()) &&
-          incoming().keys().hasAll(['ownerId', 'encryptedSession', 'phoneMasked', 'accountName', 'username', 'connectedAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['ownerId', 'encryptedSession', 'phoneMasked', 'accountName', 'username', 'connectedAt', 'updatedAt']) &&
           incoming().connectedAt == request.time &&
-          incoming().updatedAt == request.time;
+          incoming().updatedAt == request.time &&
+          ((docId == 'telegram' &&
+            isValidTelegramConnection(incoming()) &&
+            incoming().keys().hasAll(['ownerId', 'encryptedSession', 'phoneMasked', 'accountName', 'username', 'connectedAt', 'updatedAt']) &&
+            incoming().keys().hasOnly(['ownerId', 'encryptedSession', 'phoneMasked', 'accountName', 'username', 'connectedAt', 'updatedAt']))
+          || (docId == 'googleWorkspace' &&
+            isValidPrivateConnection(incoming(), 8192) &&
+            incoming().keys().hasAll(['ownerId', 'encryptedSession', 'connectedAt', 'updatedAt']) &&
+            incoming().keys().hasOnly(['ownerId', 'encryptedSession', 'connectedAt', 'updatedAt']))
+          || (docId == 'browser' &&
+            isValidPrivateConnection(incoming(), 900000) &&
+            incoming().keys().hasAll(['ownerId', 'encryptedSession', 'connectedAt', 'updatedAt']) &&
+            incoming().keys().hasOnly(['ownerId', 'encryptedSession', 'connectedAt', 'updatedAt'])));
         allow update: if isSignedIn() &&
           isNonAnonymous() &&
           isValidId(userId) &&
           isValidId(docId) &&
-          docId == 'telegram' &&
           isOwner(userId) &&
-          isValidTelegramConnection(incoming()) &&
           incoming().ownerId == existing().ownerId &&
           incoming().updatedAt == request.time &&
           (incoming().connectedAt == request.time || incoming().connectedAt == existing().connectedAt) &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['encryptedSession', 'phoneMasked', 'accountName', 'username', 'connectedAt', 'updatedAt']);
-        allow delete: if isSignedIn() && isNonAnonymous() && isValidId(userId) && isValidId(docId) && docId == 'telegram' && isOwner(userId);
+          ((docId == 'telegram' &&
+            isValidTelegramConnection(incoming()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['encryptedSession', 'phoneMasked', 'accountName', 'username', 'connectedAt', 'updatedAt']))
+          || (docId == 'googleWorkspace' &&
+            isValidPrivateConnection(incoming(), 8192) &&
+            incoming().keys().hasOnly(['ownerId', 'encryptedSession', 'connectedAt', 'updatedAt']) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['encryptedSession', 'connectedAt', 'updatedAt']))
+          || (docId == 'browser' &&
+            isValidPrivateConnection(incoming(), 900000) &&
+            incoming().keys().hasOnly(['ownerId', 'encryptedSession', 'connectedAt', 'updatedAt']) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['encryptedSession', 'connectedAt', 'updatedAt'])));
+        allow delete: if isSignedIn() && isNonAnonymous() && isValidId(userId) && isValidId(docId) &&
+          docId in ['telegram', 'googleWorkspace', 'browser'] && isOwner(userId);
       }
 
       // User favorites subcollection
