@@ -39,6 +39,7 @@ import {
   buildGoogleOAuthUrl,
   exportEncryptedGoogle,
   getUserGoogleToken,
+  hasGoogleRefreshToken,
   handleGoogleOAuthCallback,
   hasUserGoogleConnection,
   importEncryptedGoogle,
@@ -62,15 +63,19 @@ import {
 import { browseYouTubeWorks } from './server/youtubeSource.js';
 import { OFFICIAL_FREE_SITE_SOURCES, browseOfficialSource, type OfficialSourceId } from './server/officialSources.js';
 import {
+  applyBrowserCors,
   clearBrowserSession,
   exportEncryptedBrowserSession,
   handleBrowserCookie,
+  handleBrowserVisibleCookies,
   importEncryptedBrowserSession,
   handleBrowserProxy,
   handleBrowserStorageGet,
   handleBrowserStorageSet,
   handleBrowserWsUpgrade,
+  isBrowserPreflight,
   parseBrowserPath,
+  sendBrowserRetry,
 } from './server/browserProxy.js';
 
 // Erro de fundo (varredura/materialização/Telegram) nunca derruba o
@@ -332,7 +337,11 @@ async function bootstrap() {
       res.status(400).json({ ok: false, error: 'Token inválido.' });
       return;
     }
-    res.json({ ok: true, encryptedSession: exportEncryptedGoogle(req.user!.uid) });
+    res.json({
+      ok: true,
+      encryptedSession: exportEncryptedGoogle(req.user!.uid),
+      hasRefreshToken: hasGoogleRefreshToken(req.user!.uid),
+    });
   });
 
   app.post('/api/google-drive/restore', requireFirebaseAuth, requireNonAnonymous, async (req: AuthedRequest, res) => {
@@ -549,14 +558,30 @@ async function bootstrap() {
   // SSRF validado a cada requisição no handler. Corpo cru (formulário,
   // JSON, multipart) com teto; nada de corpo/cookie é logado.
   const browserRawBody = express.raw({ type: () => true, limit: '32mb' });
+  // Página proxied em sandbox de origem opaca: fetch/XHR/beacon dela
+  // para cookie/storage/proxy precisa de CORS, senão o navegador
+  // bloqueia antes de chegar aqui.
+  app.use(/^\/api\/browser(?:\/|-(?:cookie|storage)\/)/, (req, res, next) => {
+    applyBrowserCors(req, res);
+    if (isBrowserPreflight(req)) {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
   app.all('/api/browser/*', browserRawBody, async (req, res) => {
     const parsed = parseBrowserPath(req.originalUrl || '');
     const uid = parsed ? verifyMediaToken(parsed.mediaToken) : null;
     if (!uid) {
-      res.status(401).json({ error: 'Sessão necessária.' });
+      sendBrowserRetry(req, res, 401);
       return;
     }
     await handleBrowserProxy(req, res, uid);
+  });
+  app.get('/api/browser-cookie/:mt', (req, res) => {
+    const uid = verifyMediaToken(String(req.params.mt || ''));
+    if (!uid) { res.status(401).end(); return; }
+    res.json({ ok: true, cookies: handleBrowserVisibleCookies(uid, String(req.query.url || '')) });
   });
   app.post('/api/browser-cookie/:mt', express.json({ limit: '64kb' }), (req, res) => {
     const uid = verifyMediaToken(String(req.params.mt || ''));

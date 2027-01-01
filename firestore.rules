@@ -115,6 +115,7 @@ service cloud.firestore {
         (!('username' in data) || (data.username is string && data.username.matches('^[a-z0-9][a-z0-9._]{1,22}[a-z0-9]$'))) &&
         (!('accentColor' in data) || data.accentColor in ['purple', 'pink', 'blue', 'orange', 'green', 'red']) &&
         (!('hiddenChannels' in data) || data.hiddenChannels is list) &&
+        (!('hiddenDriveFiles' in data) || (data.hiddenDriveFiles is list && data.hiddenDriveFiles.size() <= 1000)) &&
         (!('webSources' in data) || (data.webSources is list && data.webSources.size() <= 20)) &&
         (!('seriesOverrides' in data) || (data.seriesOverrides is list && data.seriesOverrides.size() <= 300)) &&
         (!('telegramSources' in data) || (data.telegramSources is map &&
@@ -124,6 +125,7 @@ service cloud.firestore {
           (!('saved' in data.telegramSources) || data.telegramSources.saved is bool))) &&
         data.theme is string &&
         data.theme in ['oled-blue', 'black', 'light', 'oled-pro'] &&
+        (!('themeUpdatedAt' in data) || (data.themeUpdatedAt is number && data.themeUpdatedAt >= 0 && data.themeUpdatedAt <= 4102444800000)) &&
         data.autoNextEpisode is bool &&
         data.defaultSpeed is number &&
         data.defaultSpeed >= 0.5 &&
@@ -297,7 +299,7 @@ service cloud.firestore {
         isOwner(userId) &&
         isValidUserProfile(incoming()) &&
         incoming().keys().hasAll(['ownerId', 'displayName', 'theme', 'autoNextEpisode', 'defaultSpeed', 'defaultQuality', 'wifiOnlyDownloads', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['ownerId', 'displayName', 'photoUrl', 'username', 'hiddenChannels', 'webSources', 'telegramSources', 'seriesOverrides', 'theme', 'accentColor', 'autoNextEpisode', 'defaultSpeed', 'defaultQuality', 'wifiOnlyDownloads', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['ownerId', 'displayName', 'photoUrl', 'username', 'hiddenChannels', 'hiddenDriveFiles', 'webSources', 'telegramSources', 'seriesOverrides', 'theme', 'themeUpdatedAt', 'accentColor', 'autoNextEpisode', 'defaultSpeed', 'defaultQuality', 'wifiOnlyDownloads', 'createdAt', 'updatedAt']) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isSignedIn() &&
@@ -307,7 +309,7 @@ service cloud.firestore {
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'username', 'hiddenChannels', 'webSources', 'telegramSources', 'seriesOverrides', 'theme', 'accentColor', 'autoNextEpisode', 'defaultSpeed', 'defaultQuality', 'wifiOnlyDownloads', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'username', 'hiddenChannels', 'hiddenDriveFiles', 'webSources', 'telegramSources', 'seriesOverrides', 'theme', 'themeUpdatedAt', 'accentColor', 'autoNextEpisode', 'defaultSpeed', 'defaultQuality', 'wifiOnlyDownloads', 'updatedAt']);
       allow delete: if isSignedIn() && isValidId(userId) && isOwner(userId);
 
       // Conexões privadas cifradas vinculadas à conta (só dono logado):
