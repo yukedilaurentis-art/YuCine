@@ -1,0 +1,15 @@
+import assert from 'node:assert';
+import fs from 'node:fs';
+const fb = fs.readFileSync('src/lib/firebase.ts', 'utf8');
+assert.match(fb, /hostname === 'yucine-yuapps\.pages\.dev'/);
+assert.match(fb, /authDomain: sameDomainAuthHost/);
+assert.match(fb, /getRedirectResult\(auth\)/);
+assert.match(fb, /signInWithRedirect\(auth, provider\)/);
+assert.match(fb, /auth\/popup-blocked/);
+const worker = fs.readFileSync('public/_worker.js', 'utf8');
+assert.match(worker, /yucine-production\.up\.railway\.app/);
+assert.match(worker, /gen-lang-client-0722806825\.firebaseapp\.com/);
+assert.match(worker, /\/__\/auth\//);
+const routes = JSON.parse(fs.readFileSync('public/_routes.json', 'utf8'));
+assert.deepEqual(routes.include, ['/api/*', '/__/auth/*', '/__/firebase/init.json']);
+console.log('test-login-google ok');
