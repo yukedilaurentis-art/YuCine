@@ -5,7 +5,12 @@ import {
   signInWithPopup,
   type User,
 } from 'firebase/auth';
-import { auth } from './firebase';
+import {
+  auth,
+  deleteEncryptedConnectionFromCloud,
+  getEncryptedConnectionFromCloud,
+  saveEncryptedConnectionToCloud,
+} from './firebase';
 import {
   GOOGLE_WORKSPACE_SCOPES,
   clearGoogleAccessToken,
@@ -39,22 +44,115 @@ export function addWorkspaceScopesToProvider(provider: GoogleAuthProvider): Goog
 
 let isConnecting = false;
 
-export async function syncGoogleTokenToServer(token: string | null): Promise<boolean> {
+async function authedFetch(path: string, init: RequestInit = {}): Promise<Response | null> {
   const user = auth.currentUser;
-  if (!user) return false;
+  if (!user || user.isAnonymous) return null;
   try {
     const idToken = await user.getIdToken();
-    const res = await fetch('/api/google-drive/token', {
-      method: token ? 'POST' : 'DELETE',
+    return await fetch(path, {
+      ...init,
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${idToken}`,
+        ...(init.headers || {}),
       },
-      body: token ? JSON.stringify({ accessToken: token }) : undefined,
     });
-    return res.ok;
+  } catch {
+    return null;
+  }
+}
+
+// token=null aqui é só limpar memória do servidor NUNCA: logout não
+// desconecta. Desconectar de verdade é disconnectGoogleWorkspace().
+export async function syncGoogleTokenToServer(token: string | null): Promise<boolean> {
+  if (!token) return true;
+  const user = auth.currentUser;
+  const res = await authedFetch('/api/google-drive/token', {
+    method: 'POST',
+    body: JSON.stringify({ accessToken: token }),
+  });
+  if (!res?.ok) return false;
+  try {
+    const data = (await res.json()) as { encryptedSession?: string };
+    if (user && data.encryptedSession) {
+      await saveEncryptedConnectionToCloud(user, 'googleWorkspace', data.encryptedSession)
+        .catch(() => undefined);
+    }
+  } catch { /* blob é bônus, token já está no servidor */ }
+  return true;
+}
+
+// Restaura Drive/Docs da conta ao logar (qualquer aparelho/reinstalação).
+export async function restoreGoogleWorkspace(): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || user.isAnonymous) return false;
+  if (getGoogleAccessToken()) return true;
+  const blob = await getEncryptedConnectionFromCloud(user, 'googleWorkspace')
+    .catch(() => null);
+  if (!blob) return false;
+  const res = await authedFetch('/api/google-drive/restore', {
+    method: 'POST',
+    body: JSON.stringify({ encryptedSession: blob }),
+  });
+  if (!res?.ok) return false;
+  try {
+    const data = (await res.json()) as {
+      ok?: boolean; accessToken?: string; encryptedSession?: string;
+    };
+    if (!data.ok || !data.accessToken) return false;
+    setGoogleAccessToken(data.accessToken);
+    if (data.encryptedSession && data.encryptedSession !== blob) {
+      await saveEncryptedConnectionToCloud(user, 'googleWorkspace', data.encryptedSession)
+        .catch(() => undefined);
+    }
+    return true;
   } catch {
     return false;
+  }
+}
+
+export async function disconnectGoogleWorkspace(): Promise<void> {
+  const user = auth.currentUser;
+  clearGoogleAccessToken();
+  await authedFetch('/api/google-drive/token', { method: 'DELETE' }).catch(() => null);
+  if (user) {
+    await deleteEncryptedConnectionFromCloud(user, 'googleWorkspace').catch(() => undefined);
+  }
+}
+
+// Sessão do navegador interno vinculada à conta.
+export async function restoreBrowserSession(): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || user.isAnonymous) return false;
+  const blob = await getEncryptedConnectionFromCloud(user, 'browser').catch(() => null);
+  if (!blob) return false;
+  const res = await authedFetch('/api/browser-session/import', {
+    method: 'POST',
+    body: JSON.stringify({ encryptedSession: blob }),
+  });
+  return Boolean(res?.ok);
+}
+
+export async function persistBrowserSession(): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || user.isAnonymous) return false;
+  const res = await authedFetch('/api/browser-session/export');
+  if (!res?.ok) return false;
+  try {
+    const data = (await res.json()) as { encryptedSession?: string | null };
+    if (!data.encryptedSession) return false;
+    await saveEncryptedConnectionToCloud(user, 'browser', data.encryptedSession);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function disconnectBrowserSession(): Promise<void> {
+  const user = auth.currentUser;
+  await authedFetch('/api/browser-session', { method: 'DELETE' }).catch(() => null);
+  if (user) {
+    await deleteEncryptedConnectionFromCloud(user, 'browser').catch(() => undefined);
   }
 }
 
@@ -66,7 +164,62 @@ export function attachGoogleTokenAuthListener(): () => void {
   });
 }
 
+async function connectViaServerOAuth(): Promise<string | null> {
+  const start = await authedFetch('/api/google-oauth/start');
+  if (!start?.ok) return null;
+  const { url } = (await start.json().catch(() => ({}))) as { url?: string };
+  if (!url) return null;
+  const popup = window.open(url, 'yucine-google-oauth', 'width=520,height=720');
+  if (!popup) return null;
+  const deadline = Date.now() + 5 * 60 * 1000;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 1500));
+    const res = await authedFetch('/api/google-oauth/pending');
+    if (res?.ok) {
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean; accessToken?: string; encryptedSession?: string;
+      };
+      if (data.ok && data.accessToken) {
+        const user = auth.currentUser;
+        if (user && data.encryptedSession) {
+          await saveEncryptedConnectionToCloud(user, 'googleWorkspace', data.encryptedSession)
+            .catch(() => undefined);
+        }
+        try { popup.close(); } catch { /* já fechou */ }
+        return data.accessToken;
+      }
+    }
+    if (popup.closed) {
+      // Última chance: callback pode ter terminado junto com o fechar.
+      const res = await authedFetch('/api/google-oauth/pending');
+      const data = res?.ok
+        ? (await res.json().catch(() => ({}))) as { ok?: boolean; accessToken?: string; encryptedSession?: string }
+        : {};
+      if (data.ok && data.accessToken) {
+        const user = auth.currentUser;
+        if (user && data.encryptedSession) {
+          await saveEncryptedConnectionToCloud(user, 'googleWorkspace', data.encryptedSession)
+            .catch(() => undefined);
+        }
+        return data.accessToken;
+      }
+      return null;
+    }
+  }
+  return null;
+}
+
 export async function connectGoogleWorkspace(): Promise<{ user: User; accessToken: string }> {
+  isConnecting = true;
+  try {
+    const serverToken = await connectViaServerOAuth().catch(() => null);
+    if (serverToken && auth.currentUser) {
+      setGoogleAccessToken(serverToken);
+      return { user: auth.currentUser, accessToken: serverToken };
+    }
+  } finally {
+    isConnecting = false;
+  }
   const provider = addWorkspaceScopesToProvider(new GoogleAuthProvider());
   provider.setCustomParameters({ prompt: 'consent select_account' });
   isConnecting = true;
@@ -102,7 +255,17 @@ async function workspaceFetch(url: string, init: RequestInit = {}): Promise<Resp
   });
   if (res.status === 401) {
     clearGoogleAccessToken();
-    void syncGoogleTokenToServer(null);
+    // Access vencido não desconecta: tenta renovar da conta antes de
+    // pedir login de novo. Blob salvo nunca é apagado aqui.
+    if (await restoreGoogleWorkspace().catch(() => false)) {
+      const retryToken = getGoogleAccessToken();
+      if (retryToken) {
+        return fetch(url, {
+          ...init,
+          headers: { ...(init.headers || {}), Authorization: `Bearer ${retryToken}` },
+        });
+      }
+    }
     throw new GoogleWorkspaceAuthError('Sua conexão com o Google expirou. Conecte novamente.', 401);
   }
   return res;

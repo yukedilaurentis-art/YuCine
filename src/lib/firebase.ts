@@ -7,8 +7,10 @@ import {
   linkWithCredential,
   reauthenticateWithCredential,
   reauthenticateWithPopup,
+  getRedirectResult,
   sendPasswordResetEmail,
   signInAnonymously,
+  signInWithRedirect,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
@@ -55,9 +57,21 @@ import type {
   DriveIndexEntry,
 } from '../../shared/types';
 
-const app = initializeApp(firebaseConfig);
+// authDomain no mesmo domínio do site publicado: sem isso o iOS/PWA
+// particiona o sessionStorage e o login Google morre em
+// "missing initial state". Proxy /__/auth/* no _worker.js.
+const sameDomainAuthHost =
+  typeof window !== 'undefined' && window.location.hostname === 'yucine-yuapps.pages.dev'
+    ? window.location.hostname
+    : firebaseConfig.authDomain;
+const app = initializeApp({ ...firebaseConfig, authDomain: sameDomainAuthHost });
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+// Completa login Google por redirect ao voltar para o app.
+void getRedirectResult(auth).then((cred) => {
+  const oauthCred = cred ? GoogleAuthProvider.credentialFromResult(cred) : null;
+  if (oauthCred?.accessToken) setGoogleAccessToken(oauthCred.accessToken);
+}).catch(() => undefined);
 
 export enum OperationType {
   CREATE = 'create',
@@ -169,12 +183,22 @@ export async function loginWithGoogle(): Promise<User> {
     provider.addScope(scope);
   }
   provider.setCustomParameters({ prompt: 'select_account' });
-  const cred = await signInWithPopup(auth, provider);
-  const oauthCred = GoogleAuthProvider.credentialFromResult(cred);
-  if (oauthCred?.accessToken) {
-    setGoogleAccessToken(oauthCred.accessToken);
+  try {
+    const cred = await signInWithPopup(auth, provider);
+    const oauthCred = GoogleAuthProvider.credentialFromResult(cred);
+    if (oauthCred?.accessToken) {
+      setGoogleAccessToken(oauthCred.accessToken);
+    }
+    return cred.user;
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'auth/popup-blocked'
+      || code === 'auth/operation-not-supported-in-this-environment'
+      || code === 'auth/web-storage-unsupported') {
+      await signInWithRedirect(auth, provider);
+    }
+    throw err;
   }
-  return cred.user;
 }
 
 export async function loginWithEmail(email: string, password: string): Promise<User> {
@@ -831,6 +855,57 @@ export async function deleteEncryptedTelegramFromCloud(user: User): Promise<void
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
+}
+
+// Conexões vinculadas à conta (Drive/Docs e navegador interno): blob
+// cifrado pelo servidor em users/{uid}/private/{googleWorkspace,browser}.
+// Sobrevive a sair do app, deslogar/logar e reinstalar; só o botão
+// Desconectar apaga. Falha de rede nunca apaga o documento.
+export type PrivateConnectionKind = 'googleWorkspace' | 'browser';
+const PRIVATE_BLOB_MAX: Record<PrivateConnectionKind, number> = {
+  googleWorkspace: 8192,
+  browser: 900000,
+};
+
+export async function getEncryptedConnectionFromCloud(
+  user: User,
+  kind: PrivateConnectionKind,
+): Promise<string | null> {
+  if (user.isAnonymous) return null;
+  try {
+    const snap = await getDoc(doc(db, 'users', user.uid, 'private', kind));
+    if (!snap.exists()) return null;
+    const blob = snap.data().encryptedSession;
+    return typeof blob === 'string' && blob.startsWith('v1:')
+      && blob.length <= PRIVATE_BLOB_MAX[kind] ? blob : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveEncryptedConnectionToCloud(
+  user: User,
+  kind: PrivateConnectionKind,
+  encryptedSession: string,
+): Promise<void> {
+  if (user.isAnonymous || !encryptedSession.startsWith('v1:')
+    || encryptedSession.length > PRIVATE_BLOB_MAX[kind]) return;
+  const ref = doc(db, 'users', user.uid, 'private', kind);
+  const existing = await getDoc(ref).catch(() => null);
+  await setDoc(ref, {
+    ownerId: user.uid,
+    encryptedSession,
+    connectedAt: existing?.exists() ? existing.data().connectedAt : serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+}
+
+export async function deleteEncryptedConnectionFromCloud(
+  user: User,
+  kind: PrivateConnectionKind,
+): Promise<void> {
+  if (user.isAnonymous) return;
+  await deleteDoc(doc(db, 'users', user.uid, 'private', kind));
 }
 
 
