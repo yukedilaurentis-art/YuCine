@@ -702,7 +702,7 @@ export async function driveItemsFromLinks(args: {
     }
   }
   for (let i = 0; i < folderLinks.length && items.length < max; i += 4) {
-    await Promise.all(folderLinks.slice(i, i + 4).map((link) => resolveFolder(link).catch(() => undefined)));
+    await Promise.all(folderLinks.slice(i, i + 16).map((link) => resolveFolder(link).catch(() => undefined)));
   }
   return items.filter(isRealSourceWork);
 }

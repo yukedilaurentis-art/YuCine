@@ -112,7 +112,7 @@ export class WebSourceError extends Error {
 export const WEB_SOURCE_LIMITS = {
   maxPages: Number.POSITIVE_INFINITY,
   maxDepth: Number.POSITIVE_INFINITY,
-  concurrency: 8,
+  concurrency: 24,
   maxItems: Number.POSITIVE_INFINITY,
   maxCandidatesPerPage: Number.POSITIVE_INFINITY,
   maxLinksPerPage: Number.POSITIVE_INFINITY,
@@ -3478,7 +3478,7 @@ export async function scanWebSource(rawUrl: string, quick = false, mediaToken = 
     // Endpoint provável: prova leve antes de virar item, mesmo sozinho.
     const pending = [...found.values()].filter((video) => video.needsProbe && !video.officialOnly);
     for (let i = 0; i < pending.length; i += 8) {
-      await Promise.all(pending.slice(i, i + 8).map(async (video) => {
+      await Promise.all(pending.slice(i, i + 24).map(async (video) => {
         const probe = await probeWebStream(
           video.url, video.refererUrl || '', video.originUrl || '', 3000,
         ).catch(() => ({ valid: false } as StreamProbeResult));
@@ -4590,7 +4590,7 @@ export async function findInWebSource(rawUrl: string, terms: string[], mediaToke
   }
   // Prova leve dos endpoints prováveis que casaram com a obra.
   for (let i = 0; i < pendingProbe.length; i += 8) {
-    await Promise.all(pendingProbe.slice(i, i + 8).map(async (video) => {
+    await Promise.all(pendingProbe.slice(i, i + 24).map(async (video) => {
       const probe = await probeWebStream(
         video.url, video.refererUrl || '', video.originUrl || '', 3000,
       ).catch(() => ({ valid: false } as StreamProbeResult));
@@ -4630,7 +4630,7 @@ export async function findInWebSource(rawUrl: string, terms: string[], mediaToke
   const sourceId = webSourceId;
   const driveItems: VideoItem[] = [];
   for (let i = 0; i < matchedEntries.length; i += 16) {
-    const lists = await Promise.all(matchedEntries.slice(i, i + 16).map((entry) =>
+    const lists = await Promise.all(matchedEntries.slice(i, i + 32).map((entry) =>
       driveItemsFromLinks({
         links: [{ kind: entry.kind, id: entry.id }],
         caption: entry.title || '',

@@ -786,8 +786,8 @@ async function driveItemsInMessages(
   if (!withLinks.length) return [];
   // Todas as mensagens com link, em lotes paralelos (antes cortava em 12).
   const groups: VideoItem[][] = [];
-  for (let i = 0; i < withLinks.length; i += 6) {
-    const batch = withLinks.slice(i, i + 6);
+  for (let i = 0; i < withLinks.length; i += 24) {
+    const batch = withLinks.slice(i, i + 24);
     groups.push(...await Promise.all(batch.map(({ msg, links }) =>
       driveItemsFromLinks({
         links, caption: msg.message || '', channelId, channelName, mediaToken,
@@ -815,7 +815,7 @@ const driveScanInFlight = new Map<string, Promise<VideoItem[]>>();
 let driveScanActive = 0;
 const driveScanWaiters: Array<() => void> = [];
 async function withDriveScanSlot<T>(fn: () => Promise<T>): Promise<T> {
-  if (driveScanActive >= 3) await new Promise<void>((r) => driveScanWaiters.push(r));
+  if (driveScanActive >= 8) await new Promise<void>((r) => driveScanWaiters.push(r));
   driveScanActive += 1;
   try { return await fn(); } finally {
     driveScanActive -= 1;
