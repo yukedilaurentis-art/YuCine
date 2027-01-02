@@ -31,7 +31,7 @@ service cloud.firestore {
     }
 
     function isValidSource(source) {
-      return source is string && source in ['telegram', 'drive', 'archive', 'wikimedia', 'mec', 'nasa', 'pexels', 'pixabay', 'catalog', 'website'];
+      return source is string && source in ['telegram', 'drive', 'archive', 'wikimedia', 'mec', 'nasa', 'pexels', 'pixabay', 'catalog', 'website', 'youtube', 'admin'];
     }
 
     function isValidSafeUrl(url) {
@@ -117,7 +117,7 @@ service cloud.firestore {
         (!('hiddenChannels' in data) || data.hiddenChannels is list) &&
         (!('hiddenDriveFiles' in data) || (data.hiddenDriveFiles is list && data.hiddenDriveFiles.size() <= 1000)) &&
         (!('favoriteSources' in data) || (data.favoriteSources is list && data.favoriteSources.size() <= 100)) &&
-        (!('webSources' in data) || (data.webSources is list && data.webSources.size() <= 20)) &&
+        (!('webSources' in data) || (data.webSources is list && data.webSources.size() <= 200)) &&
         (!('seriesOverrides' in data) || (data.seriesOverrides is list && data.seriesOverrides.size() <= 300)) &&
         (!('telegramSources' in data) || (data.telegramSources is map &&
           data.telegramSources.keys().hasOnly(['channels', 'groups', 'saved']) &&
@@ -359,6 +359,50 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['encryptedSession', 'connectedAt', 'updatedAt'])));
         allow delete: if isSignedIn() && isNonAnonymous() && isValidId(userId) && isValidId(docId) &&
           docId in ['telegram', 'googleWorkspace', 'browser'] && isOwner(userId);
+      }
+
+      // Fontes completas da conta em pedaços: o perfil guarda só a
+      // identidade, então fonte grande não estoura o documento nem some.
+      match /webSources/{sourceId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(sourceId) && isOwner(userId);
+        allow list: if isSignedIn() && isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create, update: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(sourceId) &&
+          isOwner(userId) &&
+          incoming().keys().hasAll(['ownerId', 'sourceId', 'chunkCount', 'updatedAtMs', 'updatedAt']) &&
+          incoming().keys().hasOnly(['ownerId', 'sourceId', 'chunkCount', 'updatedAtMs', 'updatedAt']) &&
+          incoming().ownerId == request.auth.uid &&
+          incoming().sourceId == sourceId &&
+          incoming().chunkCount is number &&
+          incoming().chunkCount >= 1 &&
+          incoming().chunkCount <= 10000 &&
+          incoming().updatedAtMs is number &&
+          incoming().updatedAtMs >= 0 &&
+          incoming().updatedAtMs <= 4102444800000 &&
+          incoming().updatedAt == request.time;
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(sourceId) && isOwner(userId);
+
+        match /chunks/{chunkId} {
+          allow get: if isSignedIn() && isValidId(userId) && isValidId(sourceId) && isValidId(chunkId) && isOwner(userId);
+          allow list: if isSignedIn() && isOwner(userId) && existing().ownerId == request.auth.uid;
+          allow create, update: if isSignedIn() &&
+            isValidId(userId) &&
+            isValidId(sourceId) &&
+            isValidId(chunkId) &&
+            isOwner(userId) &&
+            incoming().keys().hasAll(['ownerId', 'sourceId', 'index', 'data', 'updatedAt']) &&
+            incoming().keys().hasOnly(['ownerId', 'sourceId', 'index', 'data', 'updatedAt']) &&
+            incoming().ownerId == request.auth.uid &&
+            incoming().sourceId == sourceId &&
+            incoming().index is number &&
+            incoming().index >= 0 &&
+            incoming().index <= 10000 &&
+            incoming().data is string &&
+            incoming().data.size() <= 700000 &&
+            incoming().updatedAt == request.time;
+          allow delete: if isSignedIn() && isValidId(userId) && isValidId(sourceId) && isValidId(chunkId) && isOwner(userId);
+        }
       }
 
       // User favorites subcollection

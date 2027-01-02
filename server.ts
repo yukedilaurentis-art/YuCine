@@ -43,6 +43,7 @@ import {
   handleGoogleOAuthCallback,
   hasUserGoogleConnection,
   importEncryptedGoogle,
+  inspectEncryptedGoogle,
   isGoogleOAuthConfigured,
   proxyOAuthDrivePoster,
   revokeUserGoogle,
@@ -342,6 +343,12 @@ async function bootstrap() {
       encryptedSession: exportEncryptedGoogle(req.user!.uid),
       hasRefreshToken: hasGoogleRefreshToken(req.user!.uid),
     });
+  });
+
+  app.post('/api/google-drive/inspect-blob', requireFirebaseAuth, requireNonAnonymous, (req: AuthedRequest, res) => {
+    const blob = typeof req.body?.encryptedSession === 'string' ? req.body.encryptedSession : '';
+    const inspected = inspectEncryptedGoogle(req.user!.uid, blob);
+    res.json(inspected ? { ok: true, ...inspected } : { ok: false });
   });
 
   app.post('/api/google-drive/restore', requireFirebaseAuth, requireNonAnonymous, async (req: AuthedRequest, res) => {

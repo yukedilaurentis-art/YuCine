@@ -421,6 +421,7 @@ function dedupeCatalog(items: VideoItem[]): VideoItem[] {
       posterSearchTitle: original || current.posterSearchTitle,
       posterUrl: current.posterIsCustom ? current.posterUrl : current.posterUrl || item.posterUrl,
       backdropUrl: current.backdropUrl || item.backdropUrl,
+      logoUrl: current.logoUrl || item.logoUrl,
       overview: [current.overview, item.overview].find((text) => text && looksPortuguese(text))
         || current.overview || item.overview,
       genre: current.genre || item.genre,
@@ -664,7 +665,7 @@ function tmdbItem(entry: TmdbEntry, kind: MediaKind, listBonus = 0, requirePoste
     posterSearchTitle: rawTitle,
     catalogKind: kind,
     posterUrl: entry.poster_path ? `https://image.tmdb.org/t/p/w342${entry.poster_path}` : '',
-    backdropUrl: entry.backdrop_path ? `https://image.tmdb.org/t/p/w780${entry.backdrop_path}` : undefined,
+    backdropUrl: entry.backdrop_path ? `https://image.tmdb.org/t/p/w1280${entry.backdrop_path}` : undefined,
     year: yearOf(dateText),
     date: dateText ? Math.floor(Date.parse(dateText) / 1000) : undefined,
     genre: (entry.genre_ids || []).map((id) => TMDB_GENRES[id]).filter(Boolean).slice(0, 3).join(' · ') || undefined,
@@ -1600,6 +1601,7 @@ export function mergeCatalogSearchResults(items: VideoItem[]): VideoItem[] {
       rawTitle: original,
       posterSearchTitle: original || primary.title,
       backdropUrl: primary.backdropUrl || sorted.find((item) => item.backdropUrl)?.backdropUrl,
+    logoUrl: primary.logoUrl || sorted.find((item) => item.logoUrl)?.logoUrl,
       rating: primary.rating || sorted.find((item) => item.rating)?.rating,
       posterUrl: primary.posterIsCustom
         ? primary.posterUrl

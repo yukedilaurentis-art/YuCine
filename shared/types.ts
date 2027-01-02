@@ -67,6 +67,9 @@ export interface VideoItem {
   channelPhotoUrl?: string;
   posterUrl: string;
   backdropUrl?: string;
+  // Logo oficial transparente do filme/série (arte do título), quando
+  // a fonte de metadado traz; sem ela a tela usa logo tipográfica.
+  logoUrl?: string;
   rating?: number;
   streamUrl: string;
   duration: number;

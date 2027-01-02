@@ -155,6 +155,25 @@ export async function importEncryptedGoogle(
   } : null;
 }
 
+// Só diz se o blob salvo tem refresh/vencimento, sem devolver token:
+// blob antigo só com access vencido não pode bloquear um login novo.
+export function inspectEncryptedGoogle(
+  uid: string,
+  envelope: string,
+): { hasRefreshToken: boolean; expiresAt: number } | null {
+  if (!envelope || envelope.length > 8192 || !isEncryptionConfigured()) return null;
+  try {
+    const entry = JSON.parse(decryptSessionFor('googleWorkspace', envelope, uid)) as StoredToken;
+    if (!entry || typeof entry.accessToken !== 'string') return null;
+    return {
+      hasRefreshToken: Boolean(entry.refreshToken),
+      expiresAt: Number(entry.expiresAt || 0),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function revokeUserGoogle(uid: string): Promise<void> {
   const entry = userTokens.get(uid);
   userTokens.delete(uid);
